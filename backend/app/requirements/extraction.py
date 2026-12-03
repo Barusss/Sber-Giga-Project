@@ -87,6 +87,10 @@ _PREAMBLE_RE = re.compile(
     r"устанавлива\w*|предъявля\w*|должн\w*|необходим\w*)\b",
     re.IGNORECASE,
 )
+_LEADING_DIRECTIVE_RE = re.compile(
+    r"^(?:предусмотр\w*|обеспеч\w*|выполн\w*|установить|не\s+допуска\w*)\b",
+    re.IGNORECASE,
+)
 _TITLE_PREAMBLE_RE = re.compile(
     r"(?im)^\s*(?:утверждаю|согласовано|задание\s+на\s+проектирование|"
     r"технические\s+условия|номер\s+ту|дата\s+выдачи)\b"
@@ -364,7 +368,8 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             if compact_number:
                 clause_number = compact_number.group(1)
         if (not clause_number and skip_section
-                and _unnumbered_pdf_technical(fragment, text)):
+                and (_unnumbered_pdf_technical(fragment, text)
+                     or (block_type == "paragraph" and _LEADING_DIRECTIVE_RE.match(text)))):
             # Do not exit the skipped service block for subsequent fragments,
             # and do not glue this statement to either adjacent requirement.
             drafts.append(_Draft(
@@ -467,8 +472,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
                     sections=[(fragment, text)], section_path=fragment.section_path,
                 )
                 for fragment, text in preamble.sections
-                if re.match(r"^(?:предусмотр\w*|обеспеч\w*|выполн\w*|"
-                            r"установить|не\s+допуска\w*)\b", text, re.I)
+                if _LEADING_DIRECTIVE_RE.match(text)
             ]
             drafts[0:0] = directives
 

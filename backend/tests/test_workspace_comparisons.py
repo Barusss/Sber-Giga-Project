@@ -404,7 +404,7 @@ def test_incomplete_primary_matching_preserves_current_snapshot(client, monkeypa
     }]}).json()[0]
     runs_url = f"{url}/{pair['id']}/runs"
     first = client.post(runs_url)
-    assert first.status_code == 200
+    assert first.status_code == 201
     def invalid_reply(self, **kwargs):
         return {"unexpected": True}
     monkeypatch.setattr("app.ai.deepseek.DeepSeekClient.complete_json", invalid_reply)
