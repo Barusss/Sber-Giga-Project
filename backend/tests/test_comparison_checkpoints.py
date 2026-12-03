@@ -244,3 +244,38 @@ def test_cancel_takes_precedence_over_pause_even_for_cached_response(database):
             system_prompt="x", user_prompt='{"znp_atom":{"id":"a1"}}',
         )
     assert provider.calls == 0
+
+
+
+def test_parallel_checkpoint_reservations_cannot_exceed_budget(database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+    from app.requirements.llm_tracking import TrackedRequirementsLLM, LLMCallLimitExceeded
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 3)
+
+    class ConcurrentSpy(Spy):
+        def __init__(self):
+            super().__init__()
+            self.lock = Lock()
+
+        def complete_json(self, **kwargs):
+            with self.lock:
+                return super().complete_json(**kwargs)
+
+    provider = ConcurrentSpy()
+    ledger = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, provider, Factory), max_calls=3)
+
+    def call(i):
+        try:
+            ledger.complete_json(system_prompt="compare", user_prompt='{"znp_atom":{"id":"a%d"}}' % i)
+            return True
+        except LLMCallLimitExceeded:
+            return False
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(call, range(16)))
+    assert sum(results) == provider.calls == 3
+    assert checkpoint_counts(job_id, Factory)["saved"] == 3
+    assert ledger.total == 3

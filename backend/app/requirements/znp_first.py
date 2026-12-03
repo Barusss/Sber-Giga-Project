@@ -11,6 +11,8 @@ import re
 import time
 from math import isfinite
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -116,6 +118,7 @@ class ZnPFirstAgent:
         batch_size: int = 6,
         max_batches: int = 5,
         targeted_enabled: bool = True,
+        parallelism: int = 1,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -124,6 +127,9 @@ class ZnPFirstAgent:
         self.batch_size = batch_size
         self.max_batches = max_batches
         self.targeted_enabled = targeted_enabled
+        if not 1 <= parallelism <= 50:
+            raise ValueError("parallelism must be between 1 and 50")
+        self.parallelism = parallelism
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -498,7 +504,38 @@ class ZnPFirstAgent:
         if progress_callback:
             progress_callback("verifying", 0, len(znp_clauses), None)
 
-        for number, atom in enumerate(znp_clauses, start=1):
+        def matching_inputs():
+            # Ranking, embedding and DB-facing progress stay in the coordinator.
+            # Only independent first-batch model calls run concurrently.
+            if self.parallelism == 1:
+                for atom in znp_clauses:
+                    yield atom, None, None, None
+                return
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                for offset in range(0, len(znp_clauses), self.parallelism):
+                    if not model_available:
+                        for atom in znp_clauses[offset:]:
+                            yield atom, None, None, None
+                        return
+                    wave = []
+                    for atom in znp_clauses[offset:offset + self.parallelism]:
+                        page, ranking = retriever.prepare(atom)
+                        candidates = page["candidates"]
+                        future = None
+                        if candidates and len(atom.text) <= 10000 and all(
+                            len(item["text"]) <= 10000 for item in candidates
+                        ):
+                            context, _ = retriever.matching_context(candidates)
+                            future = pool.submit(
+                                copy_context().run, self._judge, atom, candidates, context,
+                            )
+                        wave.append((atom, page, ranking, future))
+                    # Finish all HTTP/checkpoint writes before publishing progress
+                    # or performing any database work in the coordinator.
+                    wait([entry[3] for entry in wave if entry[3] is not None])
+                    yield from wave
+
+        for number, (atom, prepared_page, ranking, prefetched) in enumerate(matching_inputs(), start=1):
             atom_trace: dict[str, Any] = {
                 "atom_id": atom.id,
                 "clause_number": atom.clause_number,
@@ -517,7 +554,7 @@ class ZnPFirstAgent:
                 atom_sha=diagnostics.sha(atom.id), atom_chars=len(atom.text),
                 source_fragments=len(atom.sources), warnings=len(atom.warnings),
             )
-            page = retriever.search(atom)
+            page = prepared_page if prepared_page is not None else retriever.search(atom)
             diagnostics.record(
                 "matching.retrieval",
                 ordinal=number, found=len(page["candidates"]),
@@ -540,7 +577,7 @@ class ZnPFirstAgent:
             } for candidate in page["candidates"]]
             batches = 0
             while page["candidates"] and batches < self.max_batches:
-                if (hasattr(self.ai, "phase_exhausted")
+                if (prefetched is None and hasattr(self.ai, "phase_exhausted")
                         and self.ai.phase_exhausted("matching")):
                     matching_limited = True
                     atom_trace["steps"].append({
@@ -549,7 +586,7 @@ class ZnPFirstAgent:
                     break
                 batches += 1
                 candidates = page["candidates"]
-                if not model_available:
+                if not model_available and prefetched is None:
                     break
                 if len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates):
                     atom_trace["steps"].append({
@@ -566,7 +603,11 @@ class ZnPFirstAgent:
                     text_chars=sum(len(row["text"]) for row in candidates),
                 )
                 try:
-                    reply = self._judge(atom, candidates, context)
+                    if prefetched is not None:
+                        future, prefetched = prefetched, None
+                        reply = future.result()
+                    else:
+                        reply = self._judge(atom, candidates, context)
                 except DeepSeekError as exc:
                     if isinstance(exc, LLMCallLimitExceeded) and exc.scope == "phase":
                         matching_limited = True
@@ -656,7 +697,7 @@ class ZnPFirstAgent:
                 # explicitly requests them. An empty links[] is a valid answer.
                 if not page["has_more"] or not reply.get("search_more", False):
                     break
-                page = retriever.search(atom, offset=batches * self.batch_size)
+                page = retriever.search(atom, offset=batches * self.batch_size, ranking=ranking)
             if page["has_more"] and not matching_limited:
                 limited_atoms.append(atom.id)
             atom_trace["rejected_links"] = {
@@ -1216,6 +1257,7 @@ class ZnPFirstAgent:
                     "links": atom_links.get(atom.id, []),
                 } for atom, trace in zip(znp_clauses, traces)],
                 "matching_limit_reached": matching_limited,
+                "primary_parallelism": self.parallelism,
                 "comparison_stages": {
                     "matching": matching_summary,
                     "coverage": coverage_summary,

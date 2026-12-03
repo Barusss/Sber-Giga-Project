@@ -30,15 +30,20 @@ class RequirementRetriever:
                            'query_embeddings': 0.0, 'ranking': 0.0}
         self.vectors = vectors if len(vectors) == len(self.requirements) and vectors else None
 
-    def search(self, atom, *, query=None, offset=0):
+    def prepare(self, atom):
+        page = self.search(atom)
+        return page, self._last_ranking
+
+    def search(self, atom, *, query=None, offset=0, ranking=None):
         if offset < 0:
             raise ValueError("offset must be nonnegative")
         actual_query = atom.text if query is None else query
         ranking_key = (atom.id, actual_query)
         if offset:
-            if self._last_ranking is None or self._last_ranking[0] != ranking_key:
+            snapshot = self._last_ranking if ranking is None else ranking
+            if snapshot is None or snapshot[0] != ranking_key:
                 raise ValueError("Pagination requires restarting this query at offset zero")
-            _, ranked, status, degradation_reason, channels = self._last_ranking
+            _, ranked, status, degradation_reason, channels = snapshot
         else:
             started = perf_counter()
             vector = self.embedder.embed_query(actual_query) if self.vectors is not None else None

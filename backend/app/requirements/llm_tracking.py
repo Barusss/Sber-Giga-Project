@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
+from threading import RLock
 
 from app.ai import diagnostics
 from typing import Any
@@ -34,6 +35,7 @@ class TrackedRequirementsLLM:
         coverage_limit: int = 65,
         contradictions_limit: int = 15,
     ) -> None:
+        self._lock = RLock()
         self.model = model
         if hasattr(model, "bind_ledger"):
             model.bind_ledger(self)
@@ -92,15 +94,17 @@ class TrackedRequirementsLLM:
 
     @property
     def total(self) -> int:
-        return sum(self.attempted.values())
+        with self._lock:
+            return sum(self.attempted.values())
 
     @property
     def exhausted(self) -> bool:
         return self.total >= self.max_calls
 
     def phase_exhausted(self, phase: str) -> bool:
-        cap = self.phase_limits.get(phase)
-        return self.exhausted or (cap is not None and self.attempted[phase] >= cap)
+        with self._lock:
+            cap = self.phase_limits.get(phase)
+            return self.exhausted or (cap is not None and self.attempted[phase] >= cap)
 
     def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict:
         phase = self.phase(user_prompt)
@@ -120,42 +124,44 @@ class TrackedRequirementsLLM:
             except (ValueError, TypeError):
                 pass
         with diagnostics.phase_scope(phase, subject):
-            if hasattr(self.model, "checkpoint_lookup"):
-                saved = self.model.checkpoint_lookup(
-                    system_prompt=system_prompt, user_prompt=user_prompt,
-                )
-                if saved is not None:
-                    self.replayed[phase] += 1
-                    return saved
-            if self.exhausted:
-                self.rejected_by_limit[phase] += 1
-                diagnostics.record(
-                    "ledger.limit", scope="global", used=self.total,
-                    limit=self.max_calls, attempted_phase=self.attempted[phase],
-                )
-                raise LLMCallLimitExceeded(phase, "global")
-            if self.phase_exhausted(phase):
-                self.rejected_by_limit[phase] += 1
-                diagnostics.record(
-                    "ledger.limit", scope="phase", used=self.attempted[phase],
-                    limit=self.phase_limits[phase], attempted_total=self.total,
-                )
-                raise LLMCallLimitExceeded(phase, "phase")
+            with self._lock:
+                if hasattr(self.model, "checkpoint_lookup"):
+                    saved = self.model.checkpoint_lookup(
+                        system_prompt=system_prompt, user_prompt=user_prompt,
+                    )
+                    if saved is not None:
+                        self.replayed[phase] += 1
+                        return saved
+                if self.exhausted:
+                    self.rejected_by_limit[phase] += 1
+                    diagnostics.record(
+                        "ledger.limit", scope="global", used=self.total,
+                        limit=self.max_calls, attempted_phase=self.attempted[phase],
+                    )
+                    raise LLMCallLimitExceeded(phase, "global")
+                if self.phase_exhausted(phase):
+                    self.rejected_by_limit[phase] += 1
+                    diagnostics.record(
+                        "ledger.limit", scope="phase", used=self.attempted[phase],
+                        limit=self.phase_limits[phase], attempted_total=self.total,
+                    )
+                    raise LLMCallLimitExceeded(phase, "phase")
 
-            self.attempted[phase] += 1
-            started = time.monotonic()
-            diagnostics.record(
-                "ledger.request", phase_index=self.attempted[phase],
-                total_index=self.total, candidate_count=candidate_count,
-                prompt_chars=len(user_prompt), phase_cap=self.phase_limits.get(phase),
-                total_cap=self.max_calls,
-            )
+                self.attempted[phase] += 1
+                started = time.monotonic()
+                diagnostics.record(
+                    "ledger.request", phase_index=self.attempted[phase],
+                    total_index=self.total, candidate_count=candidate_count,
+                    prompt_chars=len(user_prompt), phase_cap=self.phase_limits.get(phase),
+                    total_cap=self.max_calls,
+                )
             try:
                 response = self.model.complete_json(
                     system_prompt=system_prompt, user_prompt=user_prompt,
                 )
             except Exception as exc:
-                self.errors[phase] += 1
+                with self._lock:
+                    self.errors[phase] += 1
                 diagnostics.record(
                     "ledger.failure", error_type=type(exc).__name__,
                     truncated="truncated" in str(exc).casefold(),
@@ -163,8 +169,10 @@ class TrackedRequirementsLLM:
                 )
                 raise
             finally:
-                self.elapsed_ms[phase] += (time.monotonic() - started)*1000
-            self.succeeded[phase] += 1
+                with self._lock:
+                    self.elapsed_ms[phase] += (time.monotonic() - started)*1000
+            with self._lock:
+                self.succeeded[phase] += 1
             diagnostics.record(
                 "ledger.success", response_keys=sorted(response) if isinstance(response, dict) else [],
                 elapsed_ms=round((time.monotonic() - started) * 1000),
@@ -174,15 +182,16 @@ class TrackedRequirementsLLM:
             return response
 
     def trace(self) -> dict:
-        return {
-            "model_calls_total": self.total,
-            "model_calls_limit": self.max_calls,
-            "attempted_by_phase": dict(self.attempted),
-            "responses_by_phase": dict(self.succeeded),
-            "replayed_by_phase": dict(self.replayed),
-            "errors_by_phase": dict(self.errors),
-            "blocked_by_limit": dict(self.rejected_by_limit),
-            "limit_reached": self.exhausted or bool(self.rejected_by_limit),
-            "limits_by_phase": self.phase_limits,
-            "elapsed_ms_by_phase": {k: round(v, 3) for k, v in self.elapsed_ms.items()},
-        }
+        with self._lock:
+            return {
+                "model_calls_total": self.total,
+                "model_calls_limit": self.max_calls,
+                "attempted_by_phase": dict(self.attempted),
+                "responses_by_phase": dict(self.succeeded),
+                "replayed_by_phase": dict(self.replayed),
+                "errors_by_phase": dict(self.errors),
+                "blocked_by_limit": dict(self.rejected_by_limit),
+                "limit_reached": self.exhausted or bool(self.rejected_by_limit),
+                "limits_by_phase": self.phase_limits,
+                "elapsed_ms_by_phase": {k: round(v, 3) for k, v in self.elapsed_ms.items()},
+            }

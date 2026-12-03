@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
+from threading import RLock
 
 from sqlalchemy import case, func, select
 
@@ -122,12 +123,14 @@ class CheckpointedDeepSeek:
         self.model = model
         self.session_factory = session_factory or SessionLocal
         self.ledger = None
+        self._lock = RLock()
+        self._active: set[str] = set()
 
     def bind_ledger(self, ledger) -> None:
         self.ledger = ledger
 
     def check_control(self) -> None:
-        with self.session_factory() as db:
+        with self._lock, self.session_factory() as db:
             _control(db, self.job_id)
 
     def _identity(self, system_prompt: str, user_prompt: str):
@@ -138,8 +141,10 @@ class CheckpointedDeepSeek:
 
     def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str):
         fingerprint, phase = self._identity(system_prompt, user_prompt)
-        with self.session_factory() as db:
+        with self._lock, self.session_factory() as db:
             job = _control(db, self.job_id)
+            if fingerprint in self._active:
+                raise ComparisonInterrupted("Identical model request is already in flight")
             row = db.scalar(select(ComparisonLLMCheckpoint).where(
                 ComparisonLLMCheckpoint.job_id == self.job_id,
                 ComparisonLLMCheckpoint.fingerprint == fingerprint,
@@ -170,105 +175,111 @@ class CheckpointedDeepSeek:
             return None
 
     def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict:
-        cached = self.checkpoint_lookup(
-            system_prompt=system_prompt, user_prompt=user_prompt,
-        )
-        if cached is not None:
-            return cached
-        fingerprint, phase = self._identity(system_prompt, user_prompt)
-        with self.session_factory() as db:
-            job = _control(db, self.job_id)
-            attempted = db.scalar(select(
-                func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
-            ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
-            if attempted >= settings.requirements_llm_max_calls:
-                raise ComparisonInterrupted(
-                    f"Общий лимит платных запросов исчерпан ({attempted}). "
-                    "Увеличьте его осознанно и возобновите работу."
-                )
-            if self.ledger is not None:
-                phase_count = db.scalar(select(
-                    func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
-                ).where(
-                    ComparisonLLMCheckpoint.job_id == self.job_id,
-                    ComparisonLLMCheckpoint.phase == phase,
-                )) or 0
-                cap = self.ledger.phase_limits.get(phase)
-                if cap is not None and phase_count >= cap:
-                    raise ComparisonInterrupted(
-                        f"Лимит этапа {phase} исчерпан ({phase_count}/{cap})"
-                    )
-            row = db.scalar(select(ComparisonLLMCheckpoint).where(
-                ComparisonLLMCheckpoint.job_id == self.job_id,
-                ComparisonLLMCheckpoint.fingerprint == fingerprint,
-            ))
-            if row is None:
-                row = ComparisonLLMCheckpoint(
-                    job_id=self.job_id, fingerprint=fingerprint, phase=phase,
-                    status="sent", attempts=0,
-                )
-                db.add(row)
-            elif not bool(job.params.get("retry_uncertain", False)):
-                raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
-            row.status = "sent"
-            row.response = None
-            row.last_error = None
-            row.attempts += 1
-            db.commit()
-        diagnostics.record(
-            "checkpoint.sent", fingerprint=fingerprint[:16], phase=phase,
-        )
-        try:
-            result = self.model.complete_json(
+        with self._lock:
+            cached = self.checkpoint_lookup(
                 system_prompt=system_prompt, user_prompt=user_prompt,
             )
-            if not isinstance(result, dict):
-                raise ValueError("DeepSeek must return a JSON object")
-            validate_phase_reply(phase, result)
-        except Exception as exc:
-            split_targeted = (
-                phase == "targeted"
-                and isinstance(exc, DeepSeekResponseError)
-                and "truncated" in str(exc).casefold()
-            )
+            if cached is not None:
+                return cached
+            fingerprint, phase = self._identity(system_prompt, user_prompt)
             with self.session_factory() as db:
+                job = _control(db, self.job_id)
+                attempted = db.scalar(select(
+                    func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
+                ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
+                if attempted >= settings.requirements_llm_max_calls:
+                    raise ComparisonInterrupted(
+                        f"Общий лимит платных запросов исчерпан ({attempted}). "
+                        "Увеличьте его осознанно и возобновите работу."
+                    )
+                if self.ledger is not None:
+                    phase_count = db.scalar(select(
+                        func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
+                    ).where(
+                        ComparisonLLMCheckpoint.job_id == self.job_id,
+                        ComparisonLLMCheckpoint.phase == phase,
+                    )) or 0
+                    cap = self.ledger.phase_limits.get(phase)
+                    if cap is not None and phase_count >= cap:
+                        raise ComparisonInterrupted(
+                            f"Лимит этапа {phase} исчерпан ({phase_count}/{cap})"
+                        )
                 row = db.scalar(select(ComparisonLLMCheckpoint).where(
                     ComparisonLLMCheckpoint.job_id == self.job_id,
                     ComparisonLLMCheckpoint.fingerprint == fingerprint,
                 ))
-                if row is not None:
-                    row.status = "truncated" if split_targeted else "failed"
-                    row.last_error = f"{type(exc).__name__}: {str(exc)[:250]}"
-                    db.commit()
+                if row is None:
+                    row = ComparisonLLMCheckpoint(
+                        job_id=self.job_id, fingerprint=fingerprint, phase=phase,
+                        status="sent", attempts=0,
+                    )
+                    db.add(row)
+                elif not bool(job.params.get("retry_uncertain", False)):
+                    raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
+                row.status = "sent"
+                row.response = None
+                row.last_error = None
+                row.attempts += 1
+                db.commit()
+            self._active.add(fingerprint)
+        try:
             diagnostics.record(
-                "checkpoint.failed", fingerprint=fingerprint[:16],
-                phase=phase, error_type=type(exc).__name__,
-                split_targeted=split_targeted,
+                "checkpoint.sent", fingerprint=fingerprint[:16], phase=phase,
             )
-            if split_targeted:
-                raise
-            raise ComparisonInterrupted(
-                f"DeepSeek: {type(exc).__name__}. Ранее сохранённые ответы не потеряны. "
-                "Повтор запроса требует подтверждения из-за возможного списания."
-            ) from exc
+            try:
+                result = self.model.complete_json(
+                    system_prompt=system_prompt, user_prompt=user_prompt,
+                )
+                if not isinstance(result, dict):
+                    raise ValueError("DeepSeek must return a JSON object")
+                validate_phase_reply(phase, result)
+            except Exception as exc:
+                split_targeted = (
+                    phase == "targeted"
+                    and isinstance(exc, DeepSeekResponseError)
+                    and "truncated" in str(exc).casefold()
+                )
+                with self._lock, self.session_factory() as db:
+                    row = db.scalar(select(ComparisonLLMCheckpoint).where(
+                        ComparisonLLMCheckpoint.job_id == self.job_id,
+                        ComparisonLLMCheckpoint.fingerprint == fingerprint,
+                    ))
+                    if row is not None:
+                        row.status = "truncated" if split_targeted else "failed"
+                        row.last_error = f"{type(exc).__name__}: {str(exc)[:250]}"
+                        db.commit()
+                diagnostics.record(
+                    "checkpoint.failed", fingerprint=fingerprint[:16],
+                    phase=phase, error_type=type(exc).__name__,
+                    split_targeted=split_targeted,
+                )
+                if split_targeted:
+                    raise
+                raise ComparisonInterrupted(
+                    f"DeepSeek: {type(exc).__name__}. Ранее сохранённые ответы не потеряны. "
+                    "Повтор запроса требует подтверждения из-за возможного списания."
+                ) from exc
 
-        with self.session_factory() as db:
-            row = db.scalar(select(ComparisonLLMCheckpoint).where(
-                ComparisonLLMCheckpoint.job_id == self.job_id,
-                ComparisonLLMCheckpoint.fingerprint == fingerprint,
-            ))
-            if row is None:
-                raise ComparisonInterrupted("Checkpoint disappeared before save")
-            row.status = "succeeded"
-            row.response = deepcopy(result)
-            row.last_error = None
-            db.commit()
+            with self._lock, self.session_factory() as db:
+                row = db.scalar(select(ComparisonLLMCheckpoint).where(
+                    ComparisonLLMCheckpoint.job_id == self.job_id,
+                    ComparisonLLMCheckpoint.fingerprint == fingerprint,
+                ))
+                if row is None:
+                    raise ComparisonInterrupted("Checkpoint disappeared before save")
+                row.status = "succeeded"
+                row.response = deepcopy(result)
+                row.last_error = None
+                db.commit()
 
-        diagnostics.record(
-            "checkpoint.saved", fingerprint=fingerprint[:16], phase=phase,
-        )
-        self.check_control()
-        return result
+            diagnostics.record(
+                "checkpoint.saved", fingerprint=fingerprint[:16], phase=phase,
+            )
+            self.check_control()
+            return result
+        finally:
+            with self._lock:
+                self._active.discard(fingerprint)
 
     def close(self) -> None:
         if hasattr(self.model, "close"):

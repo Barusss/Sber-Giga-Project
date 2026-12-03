@@ -151,3 +151,40 @@ def test_matching_prompt_uses_retrieved_source_fragments():
     agent = ZnPFirstAgent(ai_client=CapturingAI(), embedder=embedder)
     candidates = RequirementRetriever([tu], embedder).search(zn)["candidates"]
     assert agent._judge(zn, candidates, []) == {"links": []}
+
+
+
+def test_parallel_matching_keeps_links_and_overlaps_requests():
+    from threading import Barrier, Lock
+
+    class ParallelAI(PositiveAI):
+        def __init__(self):
+            self.barrier = Barrier(4, timeout=5)
+            self.lock = Lock()
+            self.active = 0
+            self.peak = 0
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "znp_atom" not in payload:
+                return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+            with self.lock:
+                self.active += 1
+                self.peak = max(self.peak, self.active)
+            try:
+                self.barrier.wait()
+                return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+            finally:
+                with self.lock:
+                    self.active -= 1
+
+    model = ParallelAI()
+    result = ZnPFirstAgent(
+        ai_client=model, embedder=EmbeddingService(enabled=False), parallelism=4,
+    ).verify_all([requirement()], [atom(i) for i in range(1, 9)])
+    assert model.peak == 4
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 8
+    assert [row["atom_id"] for row in result.trace_info["znp_atom_results"]] == [
+        f"znp-{i}" for i in range(1, 9)
+    ]
+    assert len(result.checked_requirements[0].validation_details["matches"]) == 8

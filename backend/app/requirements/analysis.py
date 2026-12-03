@@ -672,6 +672,7 @@ def analyze_project_requirements(
         targeted_limit=settings.requirements_llm_targeted_calls,
     )
     agent.ai = llm_ledger
+    agent.parallelism = settings.requirements_llm_parallelism
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
