@@ -338,6 +338,34 @@ def _apply_quote_provenance(
             item.znp_fragment_text = None
 
 
+def _clause_from_atom(atom) -> Clause:
+    first = atom.sources[0]
+    return Clause(
+        clause_number=atom.clause_number,
+        text=atom.text,
+        page=first.page,
+        fragment_id=first.fragment_id,
+        fragment_ids=[source.fragment_id for source in atom.sources],
+        section_path=atom.section_path,
+        fragment_text=first.text,
+    )
+
+
+def _znp_schema(clause_id: str, clause: Clause, atom=None) -> ZNPClause:
+    return ZNPClause(
+        id=clause_id,
+        clause_number=clause.clause_number,
+        text=clause.text,
+        fragment_id=clause.fragment_id,
+        page=clause.page,
+        fragment_text=clause.fragment_text,
+        section_path=clause.section_path,
+        sources=[asdict(source) for source in atom.sources] if atom else [],
+        context_sources=[asdict(source) for source in atom.context_sources] if atom else [],
+        warnings=list(atom.warnings) if atom else [],
+    )
+
+
 def _analyze_test_subset(
     tu_doc: Document,
     znp_doc: Document,
@@ -431,28 +459,9 @@ def _analyze_test_subset(
     znp_schemas: list[ZNPClause] = []
     znp_by_id: dict[str, Clause] = {}
     for atom in chosen_atoms:
-        first = atom.sources[0]
-        znp_by_id[atom.id] = Clause(
-            clause_number=atom.clause_number,
-            text=atom.text,
-            page=first.page,
-            fragment_id=first.fragment_id,
-            fragment_ids=[source.fragment_id for source in atom.sources],
-            section_path=atom.section_path,
-            fragment_text=first.text,
-        )
-        znp_schemas.append(ZNPClause(
-            id=atom.id,
-            clause_number=atom.clause_number,
-            text=atom.text,
-            fragment_id=first.fragment_id,
-            page=first.page,
-            fragment_text=first.text,
-            section_path=atom.section_path,
-            sources=[asdict(source) for source in atom.sources],
-            context_sources=[asdict(source) for source in atom.context_sources],
-            warnings=list(atom.warnings),
-        ))
+        clause = _clause_from_atom(atom)
+        znp_by_id[atom.id] = clause
+        znp_schemas.append(_znp_schema(atom.id, clause, atom))
 
     if progress_callback:
         progress_callback("preparing", 0, len(tu_schemas), None)
@@ -697,18 +706,7 @@ def analyze_project_requirements(
         conservative_atoms = semantic_result.atoms
         atomization_trace = semantic_result.trace()
         diagnostics.record("comparison.atomization_complete", **atomization_trace)
-        znp_raw = [
-            Clause(
-                clause_number=atom.clause_number,
-                text=atom.text,
-                page=atom.sources[0].page,
-                fragment_id=atom.sources[0].fragment_id,
-                fragment_ids=[source.fragment_id for source in atom.sources],
-                section_path=atom.section_path,
-                fragment_text=atom.sources[0].text,
-            )
-            for atom in conservative_atoms
-        ]
+        znp_raw = [_clause_from_atom(atom) for atom in conservative_atoms]
         if not znp_raw:
             raise HTTPException(
                 422, "No traceable ZnP statements extracted; check document structure"
@@ -865,22 +863,7 @@ def analyze_project_requirements(
         atom = conservative_atoms[idx - 1] if conservative_atoms else None
         clause_id = atom.id if atom else f"znp-{idx}"
         znp_clauses[clause_id] = clause
-        znp_schemas.append(
-            ZNPClause(
-                id=clause_id,
-                clause_number=clause.clause_number,
-                text=clause.text,
-                fragment_id=clause.fragment_id,
-                page=clause.page,
-                fragment_text=clause.fragment_text,
-                section_path=clause.section_path,
-                sources=[asdict(source) for source in atom.sources] if atom else [],
-                context_sources=(
-                    [asdict(source) for source in atom.context_sources] if atom else []
-                ),
-                warnings=list(atom.warnings) if atom else [],
-            )
-        )
+        znp_schemas.append(_znp_schema(clause_id, clause, atom))
 
     llm_ledger.configure_full_run_limits(
         atom_count=len(znp_schemas),
