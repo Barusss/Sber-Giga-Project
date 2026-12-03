@@ -2,6 +2,7 @@ import {useEffect, useMemo, useRef, useState} from 'react'
 import {useOperations} from '../operations/OperationsPanel'
 import {Link} from 'react-router-dom'
 import {Document, json, request} from '../api/client'
+import type {RequirementStats} from '../api/client'
 
 export type RunSummary = {
   id: string
@@ -9,7 +10,7 @@ export type RunSummary = {
   is_current: boolean
   test_mode?: boolean
   confirmed: number
-  stats: {total?: number; fulfilled?: number; missing?: number; needs_review?: number}
+  stats: Partial<RequirementStats>
 }
 
 export type ComparisonPair = {

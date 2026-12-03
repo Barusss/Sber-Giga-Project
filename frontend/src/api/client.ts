@@ -8,6 +8,7 @@ export type Finding = {id:string;project_id:string;module:string;type:string;sev
 export type Normative = {id:string;code:string;title:string;status:'active'|'obsolete'|'unknown';replacement?:string|null;source_url?:string|null;registry_status?:string|null;checked_at?:string|null;updated_at?:string|null}
 
 export type RequirementStatus = 'fulfilled' | 'missing' | 'needs_review'
+export type RequirementStats = Record<RequirementStatus | 'total', number>
 export type RequirementCategory =
   | 'power'
   | 'reliability'

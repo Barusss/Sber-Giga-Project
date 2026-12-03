@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Document, Project, json, request } from '../api/client'
-import type { RequirementStatus, RequirementCategory, RequirementCheckItem } from '../api/client'
+import type { RequirementStatus, RequirementCategory, RequirementCheckItem, RequirementStats } from '../api/client'
 
 type RequirementVerification = {
   id: string
@@ -15,12 +15,7 @@ type RequirementVerification = {
 
 type CheckRequirementsResponse = {
   checked_requirements: RequirementCheckItem[]
-  stats: {
-    fulfilled?: number
-    missing?: number
-    needs_review?: number
-    total?: number
-  }
+  stats: Partial<RequirementStats>
   trace_info?: {
     degraded?: boolean
     execution_time_ms?: number

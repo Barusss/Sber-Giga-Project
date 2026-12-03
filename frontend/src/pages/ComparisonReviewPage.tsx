@@ -2,14 +2,14 @@ import {useEffect, useMemo, useRef, useState} from 'react'
 import {useOperations} from '../operations/OperationsPanel'
 import {Link, useParams, useSearchParams} from 'react-router-dom'
 import {json, request} from '../api/client'
-import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem} from '../api/client'
+import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats} from '../api/client'
 import {ComparisonPair, RunSummary} from './ComparisonsPage'
 import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} from '../components/AnalysisQuality'
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 
 type AnalysisResult = {
   checked_requirements: VerificationItem[]
-  stats: {total: number; fulfilled: number; missing: number; needs_review: number}
+  stats: RequirementStats
   trace_info?: AnalysisTrace|null
 }
 type RunDetail = {run: RunSummary; result: AnalysisResult}

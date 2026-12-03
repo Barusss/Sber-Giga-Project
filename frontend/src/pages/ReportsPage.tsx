@@ -1,6 +1,7 @@
 import {useEffect,useState} from 'react'
 import {useSearchParams} from 'react-router-dom'
 import {Document,Finding,Project,request,json} from '../api/client'
+import type {RequirementCheckItem,RequirementStats} from '../api/client'
 
 type Quote={fragment_id:string;page:number|null;pagination_kind?:string;quote:string;context:string|null}
 type Review={id:string;review_status:'pending'|'accepted'|'rejected';severity:string;explanation:string;suggested_action:string|null}
@@ -19,13 +20,8 @@ type NormativeReport={
  unverified:number;active:number;items:Standard[]
 }
 type Pair={tu_document_id:string;znp_document_id:string;tu_filename:string;znp_filename:string;completed_at:string}
-type RequirementResult={
- id:string;status:string;automatic_status:string|null;reasoning:string|null;historical_reasoning?:string|null;is_confirmed_by_human:boolean;human_comment:string|null
- requirement:{id:string;clause_number:string;text:string};tu_quote:string|null;tu_page:number|null
- matched_clause:{clause_number:string;text:string}|null;znp_quote:string|null;znp_page:number|null
- validation_details?:{model_reasoning?:string;items?:Array<{item_id:number;text:string;status:string;evidence:Array<{fragment_id?:string;clause_number:string;quote:string;page:number|null}>}>}|null
-}
-type RequirementsReport={available_pairs:Pair[];pair:Pair|null;complete:boolean;stats:{total:number;fulfilled:number;missing:number;needs_review:number}|null;confirmed:number;items:RequirementResult[]}
+type RequirementResult=RequirementCheckItem & {historical_reasoning?:string|null}
+type RequirementsReport={available_pairs:Pair[];pair:Pair|null;complete:boolean;stats:RequirementStats|null;confirmed:number;items:RequirementResult[]}
 type ExpertReport={requirements:RequirementsReport;normatives:NormativeReport}
 
 const date=(value:string|null)=>value?new Date(value).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
