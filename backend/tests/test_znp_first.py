@@ -267,3 +267,49 @@ def test_parallel_coverage_runs_independent_obligations_concurrently():
     assert model.peak == 4
     assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 4
     assert result.stats["fulfilled"] == 4
+
+
+def test_optimistic_model_cannot_override_opposite_prescription_or_outage_scope():
+    cases = [
+        ("1.1. Не предусматривать защиту линии КЛ-12 110 кВ.",
+         "2.1. Предусмотреть защиту линии КЛ-12 110 кВ."),
+        ("1.1. Предусмотреть резервирование питания КЛ-12 при отключении основного ввода.",
+         "2.1. Предусмотреть резервирование питания КЛ-12 в штатном режиме."),
+        ("1.1. Предусмотреть защиту линии КЛ-12 110 кВ.",
+         "2.1. Защита линии КЛ-12 110 кВ не предусмотрена."),
+    ]
+    for tu_text, znp_text in cases:
+        req, zn = requirement(tu_text), atom(1, znp_text)
+        result = ZnPFirstAgent(ai_client=PositiveAI(),
+                               embedder=EmbeddingService(enabled=False),
+                               targeted_enabled=False).verify_all([req], [zn])
+        item = result.checked_requirements[0]
+        assert item.status.value != "fulfilled", (tu_text, znp_text)
+        assert item.validation_details["matches"]
+        assert all(m["relation"] != "supports" for m in item.validation_details["matches"])
+
+    for tu_text, znp_text in [
+        ("1.1. Не предусматривать защиту КЛ-12.", "2.1. Не предусматривать защиту КЛ-12."),
+        ("1.1. Предусмотреть защиту КЛ-12 в нормальном режиме.",
+         "2.1. Предусмотреть защиту КЛ-12 в штатном режиме."),
+        ("1.1. Предусмотреть резервирование КЛ-12 при отключении основного ввода.",
+         "2.1. Предусмотреть резервирование КЛ-12 при отключении основного ввода."),
+        ("1.1. Предусмотреть мощность не менее 150 кВт.",
+         "2.1. Предусмотреть мощность 150 кВт."),
+    ]:
+        result = ZnPFirstAgent(ai_client=PositiveAI(), embedder=EmbeddingService(enabled=False),
+                               targeted_enabled=False).verify_all(
+            [requirement(tu_text)], [atom(1, znp_text)]
+        )
+        assert result.checked_requirements[0].status.value == "fulfilled", (tu_text, znp_text)
+
+
+def test_coverage_independently_rejects_unsafe_link_even_if_scope_flag_is_true():
+    from app.requirements.coverage import assess_coverage, build_obligations
+    req = requirement("1.1. Не предусматривать защиту КЛ-12 110 кВ.")
+    zn = atom(1, "2.1. Предусмотреть защиту КЛ-12 110 кВ.")
+    entry = {"link_id": "test", "clause_number": zn.clause_number,
+             "tu_quote": req.text, "quote": zn.text, "atom_text": zn.text,
+             "scope_consistent": True, "warnings": []}
+    result = assess_coverage(req, build_obligations(req)[0], [entry], PositiveAI())
+    assert result["status"] == "needs_review"

@@ -27,7 +27,7 @@ from app.requirements.tools import (
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
     build_obligations, assess_coverage, all_obligations_covered,
-    conflict_candidates, assess_conflicts, scope_overlap, operating_mode_conflict,
+    conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -424,7 +424,7 @@ class ZnPFirstAgent:
                                       *requirement.warnings]))
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
-        scope_consistent = scope_overlap(requirement.text, atom.text) and not operating_mode_conflict(
+        scope_consistent = scope_overlap(requirement.text, atom.text) and not semantic_scope_conflict(
             "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)]),
             "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)]),
         )
@@ -443,6 +443,7 @@ class ZnPFirstAgent:
             "atom_id": atom.id,
             "clause_id": atom.id,
             "atom_text": atom.text,
+            "context_sources": atom.context_sources,
             "clause_number": atom.clause_number,
             "fragment_id": source_field(znp_source, "fragment_id"),
             "page": source_field(znp_source, "page"),

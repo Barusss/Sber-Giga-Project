@@ -20,6 +20,15 @@ class UnsupportedFile(ValueError):
 
 
 TABLE_REVIEW = "table_structure_unverified"
+OCR_OPERATOR_REVIEW = "ocr_numeric_operator_unverified"
+
+
+def ocr_operator_requires_review(fragment) -> bool:
+    # OCR may drop the lower stroke of ± and produce a perfectly plausible
+    # plus sign. A text span alone cannot certify this glyph. Preserve the
+    # recognised text (including a genuine plus); require visual verification.
+    return (fragment.extraction_method == "ocr"
+            and bool(re.search(r"\d\s*\+\s*[−-]?\s*\d", fragment.text or "")))
 
 
 def pdf_layout_version(version, blocks):

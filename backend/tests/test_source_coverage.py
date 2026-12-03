@@ -762,3 +762,23 @@ def test_unreadable_ocr_page_is_not_classified_as_empty_noise():
     assert not ledger["complete"]
     assert ledger["unclassified_count"] == 1
     assert ledger["records"][0]["reason"] == "ocr_page_without_recognized_text"
+
+
+@pytest.mark.parametrize("side", ["tu", "znp"])
+def test_ocr_numeric_plus_is_preserved_but_requires_review(side):
+    from app.documents.parser import OCR_OPERATOR_REVIEW
+    source = fragment("scan", 0, "1.1. Частота 50 + 0,2 Гц.", section_path=None)
+    source.extraction_method = "ocr"
+    atoms = atomize_fragments("doc", [source])
+    assert len(atoms) == 1 and atoms[0].text == source.text
+    assert OCR_OPERATOR_REVIEW in atoms[0].warnings
+    ledger = source_coverage_ledger([source], atoms, side=side)
+    assert not ledger["complete"]
+    assert ledger["unclassified_count"] == 1
+    assert ledger["records"][0]["reason"] == OCR_OPERATOR_REVIEW
+    assert ledger["review_hint_counts"][OCR_OPERATOR_REVIEW] == 1
+
+    source.extraction_method = "text"
+    native = atomize_fragments("doc", [source])
+    assert OCR_OPERATOR_REVIEW not in native[0].warnings
+    assert source_coverage_ledger([source], native, side=side)["complete"]

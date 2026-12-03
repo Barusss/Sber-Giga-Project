@@ -15,6 +15,7 @@ import re
 from typing import Sequence
 
 from app.core.models import Fragment
+from app.documents.parser import OCR_OPERATOR_REVIEW, ocr_operator_requires_review
 from app.requirements.atomization import DocumentAtom
 from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption, is_table_metadata
 from app.requirements.schemas import AtomSource
@@ -118,7 +119,11 @@ def source_coverage_ledger(
             not checked and not char.isspace()
             for checked, char in zip(covered, fragment.text)
         )
-        if partial:
+        if ocr_operator_requires_review(fragment):
+            role = "unclassified"
+            reason = OCR_OPERATOR_REVIEW
+            unclassified_by_block_type[fragment.block_type or "unknown"] += 1
+        elif partial:
             role = "unclassified"
             reason = "partial_source_coverage"
             unclassified_by_block_type[fragment.block_type or "unknown"] += 1
@@ -148,7 +153,8 @@ def source_coverage_ledger(
                 unclassified_by_block_type[fragment.block_type or "unknown"] += 1
             else:
                 excluded_by_reason[reason] += 1
-        hint = _review_hint(fragment) if role == "unclassified" else None
+        hint = (OCR_OPERATOR_REVIEW if reason == OCR_OPERATOR_REVIEW
+                else _review_hint(fragment) if role == "unclassified" else None)
         if hint is not None:
             review_hints[hint] += 1
         by_role[role] += 1
@@ -256,6 +262,9 @@ def tu_clause_sources(document, fragments, clauses, structural_atoms):
                 clause.section_path, tuple(spans), tuple(context.values()),
                 tuple(dict.fromkeys(warnings)),
             )
+        if any(ocr_operator_requires_review(by_id[source.fragment_id])
+               for source in (*atom.sources, *atom.context_sources)):
+            atom = replace(atom, warnings=tuple(dict.fromkeys((*atom.warnings, OCR_OPERATOR_REVIEW))))
         result[key] = atom
         # A substantive omitted TU paragraph is not a classified requirement
         # merely because it was supplied as context to another requirement.

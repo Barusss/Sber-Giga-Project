@@ -7,7 +7,7 @@ from typing import Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from app.core.models import Fragment
-from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review
+from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review, OCR_OPERATOR_REVIEW, ocr_operator_requires_review
 from app.requirements.extraction import extract_clauses, is_table_header, is_table_description, is_table_caption
 from app.requirements.schemas import AtomSource
 
@@ -259,4 +259,12 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
                 str(uuid5(NAMESPACE_URL, identity)), document_id, number, text,
                 None, sources, (), (),
             ))
-    return atoms
+    # Apply after vector-cell replacement as well, so no alternate structural
+    # route can remove the OCR warning.
+    return [
+        replace(atom, warnings=tuple(dict.fromkeys((*atom.warnings, OCR_OPERATOR_REVIEW))))
+        if any(ocr_operator_requires_review(by_id[source.fragment_id])
+               for source in (*atom.sources, *atom.context_sources))
+        else atom
+        for atom in atoms
+    ]

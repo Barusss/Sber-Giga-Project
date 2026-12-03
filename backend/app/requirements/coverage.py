@@ -126,6 +126,7 @@ def assess_coverage(
             "tu_quote": entry["tu_quote"],
             "znp_quote": entry["quote"],
             "znp_text": entry["atom_text"],
+            "context_sources": entry.get("context_sources", []),
             "warnings": entry.get("warnings", []),
         } for entry in supports[:max_evidence]],
     }
@@ -165,7 +166,14 @@ def assess_coverage(
     selected_text = "\n".join(allowed[key]["atom_text"] for key in chosen)
     from app.requirements.tools import tool_verify_engineering_params
     obligation_params = tool_verify_engineering_params(obligation.text, selected_text)
-    safe = safe and obligation_params["supports_safe"]
+    required_scope = "\n".join([obligation.text, obligation.scope,
+                                *(str(s.get("text", "")) for s in requirement.context_sources)])
+    safe = safe and obligation_params["supports_safe"] and not any(
+        semantic_scope_conflict(required_scope, "\n".join([
+            allowed[key]["atom_text"],
+            *(str(s.get("text", "")) for s in allowed[key].get("context_sources", [])),
+        ])) for key in chosen
+    )
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
@@ -202,15 +210,57 @@ def _object_ids(text: str) -> set[str]:
 
 
 _OPERATING_MODE_RE = re.compile(
-    r"\b(нормальн|послеаварийн|аварийн|ремонтн)\w*\s+режим\w*\b",
+    r"\b(нормальн|штатн|послеаварийн|аварийн|ремонтн)\w*\s+режим\w*\b",
+    re.IGNORECASE,
+)
+_MAIN_SUPPLY_OUTAGE_RE = re.compile(
+    r"\bпри\s+(?:отключени[ия]|отказе|потере|исчезновении)\s+"
+    r"(?:основн\w*|рабоч\w*)\s+(?:ввод\w*|питани\w*|источник\w*)\b",
+    re.IGNORECASE,
+)
+_ACTION_RE = re.compile(
+    r"\b(?:(не)\s+)?(предусмотр|установ|обеспеч|примен|использ|выполн)"
+    r"(?:еть|ивать|ять|ить|ать|ено|ена|ены|ен|ивается|иваются|ается|аются|ен[аоы]?)\b",
     re.IGNORECASE,
 )
 
 
+def _operating_modes(text: str) -> set[str]:
+    modes = {"нормальн" if mode == "штатн" else mode
+             for mode in (value.casefold() for value in _OPERATING_MODE_RE.findall(text))}
+    return modes
+
+
 def operating_mode_conflict(tu_text: str, znp_text: str) -> bool:
-    required = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(tu_text)}
-    stated = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(znp_text)}
-    return bool(required and stated and required.isdisjoint(stated))
+    required, stated = _operating_modes(tu_text), _operating_modes(znp_text)
+    if required and stated and required.isdisjoint(stated):
+        return True
+    # An explicit loss of the main supply is not ordinary operation. Do not
+    # infer that it is equivalent to every emergency or post-emergency mode.
+    return bool(
+        (_MAIN_SUPPLY_OUTAGE_RE.search(tu_text) and stated == {"нормальн"}
+         and not _MAIN_SUPPLY_OUTAGE_RE.search(znp_text))
+        or (_MAIN_SUPPLY_OUTAGE_RE.search(znp_text) and required == {"нормальн"}
+            and not _MAIN_SUPPLY_OUTAGE_RE.search(tu_text))
+    )
+
+
+def prescription_conflict(tu_text: str, znp_text: str) -> bool:
+    def actions(text):
+        result = {}
+        for negated, action in _ACTION_RE.findall(text):
+            result.setdefault(action.casefold(), set()).add(bool(negated))
+        return result
+
+    required, stated = actions(tu_text), actions(znp_text)
+    # Opposite explicit polarity of the same action is a reason to withhold
+    # automatic support, not proof of a conflict between every list member.
+    return any(len(polarity) == 1 and len(stated.get(action, ())) == 1
+               and polarity != stated[action] for action, polarity in required.items())
+
+
+def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
+    return operating_mode_conflict(tu_text, znp_text) or prescription_conflict(tu_text, znp_text)
 
 
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
@@ -220,7 +270,7 @@ def scope_overlap(tu_text: str, znp_text: str) -> bool:
     meaningful non-numeric words in common; do not infer object identity.
     """
     from app.requirements.tools import _content_tokens
-    if operating_mode_conflict(tu_text, znp_text):
+    if semantic_scope_conflict(tu_text, znp_text):
         return False
     tu_ids = _object_ids(tu_text)
     znp_ids = _object_ids(znp_text)
