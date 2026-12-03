@@ -190,18 +190,25 @@ def all_obligations_covered(items: list[dict[str, Any]]) -> bool:
     return bool(items) and all(item["status"] == "fulfilled" for item in items)
 
 
+_OBJECT_ID_RE = re.compile(r"^[а-яa-z]{1,8}-?\d{1,4}(?:[./-]\d+)?$", re.IGNORECASE)
+
+
+def _object_ids(text: str) -> set[str]:
+    from app.requirements.tools import _extract_identifiers
+
+    # Physical quantities (e.g. 150 кВт) are not object identifiers.
+    return {value for value in _extract_identifiers(text) if _OBJECT_ID_RE.fullmatch(value)}
+
+
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
     """Conservative subject gate for independent conflict candidates.
 
     Hard identifiers such as KL-1 should agree. Without explicit IDs, require
     meaningful non-numeric words in common; do not infer object identity.
     """
-    from app.requirements.tools import _extract_identifiers, _content_tokens
-    object_pattern = re.compile(r"^[а-яa-z]{1,8}-?\d{1,4}(?:[./-]\d+)?$", re.IGNORECASE)
-    # Numeric parameters such as '150 кВт' are NOT object identifiers:
-    # treating them as IDs would hide the very 150/200 kW conflicts we seek.
-    tu_ids = {x for x in _extract_identifiers(tu_text) if object_pattern.fullmatch(x)}
-    znp_ids = {x for x in _extract_identifiers(znp_text) if object_pattern.fullmatch(x)}
+    from app.requirements.tools import _content_tokens
+    tu_ids = _object_ids(tu_text)
+    znp_ids = _object_ids(znp_text)
     if tu_ids and not (tu_ids & znp_ids):
         return False
     shared = _content_tokens(tu_text) & _content_tokens(znp_text)
@@ -215,12 +222,10 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     mandatory where available. The model verifies any proposed contradiction.
     """
     from app.requirements.tools import (
-        _content_tokens, _extract_identifiers, tool_verify_engineering_params,
+        _content_tokens, tool_verify_engineering_params,
         equipment_type_comparison,
     )
-    object_id = re.compile(r"^[а-яa-z]{1,8}-?\d{1,4}(?:[./-]\d+)?$", re.IGNORECASE)
-    tu_ids = {x for x in _extract_identifiers(requirement.text)
-              if object_id.fullmatch(x)}
+    tu_ids = _object_ids(requirement.text)
     tu_words = _content_tokens(requirement.text)
     # A comparison must have a common technical subject.  'кВ' or 'ГОСТ'
     # alone is insufficient to claim a conflict candidate.
@@ -235,8 +240,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     )
     candidates = []
     for atom in atoms:
-        other_ids = {x for x in _extract_identifiers(atom.text)
-                     if object_id.fullmatch(x)}
+        other_ids = _object_ids(atom.text)
         shared_ids = tu_ids & other_ids
         # A model/type value is not the identity of the object whose type is
         # prescribed. Explicit different type values are a conflict candidate.

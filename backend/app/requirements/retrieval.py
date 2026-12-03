@@ -59,12 +59,7 @@ class RequirementRetriever:
         for item in ranked[offset:offset + self.batch_size]:
             requirement = self.requirements[item["position_index"]]
             candidates.append({**item, "requirement_id": requirement.id,
-                               "fragment_id": getattr(requirement, "fragment_id", None),
-                               "sources": _serialize_sources(getattr(requirement, "sources", ())),
-                               "context_sources": _serialize_sources(getattr(requirement, "context_sources", ())),
-                               "warnings": getattr(requirement, "warnings", ()),
-                               "page": getattr(requirement, "page", None),
-                               "section_path": getattr(requirement, "section_path", None)})
+                               **_source_metadata(requirement)})
         return {"atom_id": atom.id, "atom_sources": _serialize_sources(atom.sources),
                 "atom_context_sources": _serialize_sources(getattr(atom, "context_sources", ())),
                 "atom_warnings": atom.warnings,
@@ -114,16 +109,22 @@ class RequirementRetriever:
                     sections_skipped.append({"section_path": section, "size": len(section_indices),
                                              "limit": self.max_section_size})
         items = [{"requirement_id": item.id, "clause_number": item.clause_number,
-                 "text": item.text, "fragment_id": getattr(item, "fragment_id", None),
-                 "sources": _serialize_sources(getattr(item, "sources", ())),
-                 "context_sources": _serialize_sources(getattr(item, "context_sources", ())),
-                 "warnings": getattr(item, "warnings", ()),
-                 "page": getattr(item, "page", None),
-                 "section_path": getattr(item, "section_path", None)}
+                 "text": item.text, **_source_metadata(item)}
                 for index, item in enumerate(self.requirements)
                 if index in selected and item.id not in known]
         return {"items": items, "sections_skipped": sections_skipped,
                 "unknown_requirement_ids": sorted(targets - {item.id for item in self.requirements})}
+
+
+def _source_metadata(requirement):
+    return {
+        "fragment_id": getattr(requirement, "fragment_id", None),
+        "sources": _serialize_sources(getattr(requirement, "sources", ())),
+        "context_sources": _serialize_sources(getattr(requirement, "context_sources", ())),
+        "warnings": getattr(requirement, "warnings", ()),
+        "page": getattr(requirement, "page", None),
+        "section_path": getattr(requirement, "section_path", None),
+    }
 
 
 def _serialize_sources(sources):

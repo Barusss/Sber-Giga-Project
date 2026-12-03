@@ -417,10 +417,11 @@ class ZnPFirstAgent:
             warnings.append("table_structure_unverified")
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
+        scope_consistent = scope_overlap(requirement.text, atom.text)
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
                     or (required_type and type_status != "match")
-                    or not scope_overlap(requirement.text, atom.text)):
+                    or not scope_consistent):
                 relation = "partial"
         if relation == "conflicts" and (params["comparison_status"] != "mismatch"
                 or (required_type and (type_status == "unknown" or warnings
@@ -446,7 +447,7 @@ class ZnPFirstAgent:
             "search_score": round(float(similarity), 3),
             "reasoning": str(proposal.get("reasoning") or ""),
             "param_check": params,
-            "scope_consistent": scope_overlap(requirement.text, atom.text),
+            "scope_consistent": scope_consistent,
             "warnings": warnings,
         }
 
