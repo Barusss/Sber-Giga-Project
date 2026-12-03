@@ -249,3 +249,25 @@ def test_unnumbered_obligation_after_title_before_first_number_is_retained():
     assert any(c.text == fragments[1].text and c.fragment_id == fragments[1].id
                for c in clauses)
     assert any(c.clause_number == "1.1" for c in clauses)
+
+
+def test_unnumbered_docx_table_rows_do_not_disappear_or_merge():
+    header = make_fragment(1, 0, "Параметр | Значение", block_type="table_row")
+    a = make_fragment(1, 1, "Напряжение линии КЛ-7 | 110 кВ", block_type="table_row")
+    b = make_fragment(1, 2, "Мощность установки М-2 | 250 МВт", block_type="table_row")
+    for fragment in (header, a, b):
+        fragment.container_id = "docx-table-1"
+    for conservative in (False, True):
+        clauses = extract_clauses([header, a, b], conservative=conservative)
+        assert [c.text for c in clauses] == [a.text, b.text]
+
+
+def test_declarative_unnumbered_znp_after_title_remains_searchable():
+    fragments = [
+        make_fragment(1, 0, "Задание на проектирование"),
+        make_fragment(1, 1, "Независимое управление резервным генератором предусмотрено."),
+        make_fragment(1, 2, "2.1. Для Т-1 предусмотрена защита."),
+    ]
+    clauses = extract_clauses(fragments, conservative=True)
+    assert any(c.text == fragments[1].text for c in clauses)
+    assert any(c.text == fragments[2].text for c in clauses)

@@ -258,6 +258,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
     pending_heading: Fragment | None = None
     toc_mode = False
     skip_section = False
+    title_section = False
     pdf_approval = False
 
     for index, fragment in enumerate(ordered):
@@ -346,6 +347,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
 
         if block_type == "heading":
             current = None
+            title_section = text.casefold().strip(" .:") in ("технические условия", "задание на проектирование")
             pdf_approval = False
             if _skip_heading(text, conservative=conservative):
                 pending_heading = None
@@ -356,6 +358,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             continue
 
         if _skip_heading(text, conservative=conservative) and _looks_like_heading(text):
+            title_section = text.casefold().strip(" .:") in ("технические условия", "задание на проектирование")
             current = None
             pending_heading = None
             skip_section = True
@@ -369,7 +372,9 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
                 clause_number = compact_number.group(1)
         if (not clause_number and skip_section
                 and (_unnumbered_pdf_technical(fragment, text)
-                     or (block_type == "paragraph" and _LEADING_DIRECTIVE_RE.match(text)))):
+                     or (block_type == "paragraph" and _LEADING_DIRECTIVE_RE.match(text))
+                     or (conservative and title_section and block_type == "paragraph"
+                         and not _TITLE_PREAMBLE_RE.search(text)))):
             # Do not exit the skipped service block for subsequent fragments,
             # and do not glue this statement to either adjacent requirement.
             drafts.append(_Draft(
@@ -399,11 +404,26 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             # single-level appendix entries stay excluded.
             if clause_number and ("." in clause_number or pdf_approval) and block_type != "table_row":
                 skip_section = False
+                title_section = False
                 pdf_approval = False
             else:
                 current = None
                 pending_heading = None
                 continue
+
+        if (clause_number is None and block_type == "table_row"
+                and (fragment.container_id or "").startswith("docx-table-")
+                and len([cell for cell in text.split("|") if cell.strip()]) >= 2):
+            # DOCX supplies an actual row boundary. Keep each complete row,
+            # including unnumbered parameter/value tables before any clause.
+            current = _Draft(
+                clause_number=f"Строка {fragment.position}",
+                sections=[(fragment, text)],
+                section_path=fragment.section_path,
+            )
+            drafts.append(current)
+            pending_heading = None
+            continue
 
         if (conservative and clause_number is not None and current is not None
                 and clause_number.startswith(current.clause_number + ".")):

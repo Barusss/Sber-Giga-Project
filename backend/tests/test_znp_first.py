@@ -206,3 +206,16 @@ def test_different_explicit_operating_modes_cannot_support_requirement():
                    "tu_quote": tu.text, "znp_quote": same.text}, 1.0,
     )
     assert link is not None and link["scope_consistent"]
+
+
+def test_operating_mode_in_parent_context_blocks_support():
+    tu = requirement("1.1. Предусмотреть защиту КЛ-4.")
+    zn = atom(1, "2.1. Предусмотрена защита КЛ-4.")
+    tu.context_sources = [{"text": "Для послеаварийного режима:"}]
+    zn.context_sources = [{"text": "В нормальном режиме:"}]
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "supports", "confidence": 0.95,
+                 "tu_quote": tu.text, "znp_quote": zn.text}, 1.0,
+    )
+    assert link is not None and link["relation"] == "partial"
+    assert not link["scope_consistent"]

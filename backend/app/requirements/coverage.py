@@ -117,7 +117,8 @@ def assess_coverage(
             "checked": True,
         }
     payload = {
-        "tu_requirement": {"id": requirement.id, "text": requirement.text},
+        "tu_requirement": {"id": requirement.id, "text": requirement.text,
+                           "context_sources": requirement.context_sources},
         "obligation": obligation.as_dict(),
         "evidence": [{
             "link_id": entry["link_id"],
@@ -206,6 +207,12 @@ _OPERATING_MODE_RE = re.compile(
 )
 
 
+def operating_mode_conflict(tu_text: str, znp_text: str) -> bool:
+    required = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(tu_text)}
+    stated = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(znp_text)}
+    return bool(required and stated and required.isdisjoint(stated))
+
+
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
     """Conservative subject gate for independent conflict candidates.
 
@@ -213,9 +220,7 @@ def scope_overlap(tu_text: str, znp_text: str) -> bool:
     meaningful non-numeric words in common; do not infer object identity.
     """
     from app.requirements.tools import _content_tokens
-    required_modes = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(tu_text)}
-    stated_modes = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(znp_text)}
-    if required_modes and stated_modes and required_modes.isdisjoint(stated_modes):
+    if operating_mode_conflict(tu_text, znp_text):
         return False
     tu_ids = _object_ids(tu_text)
     znp_ids = _object_ids(znp_text)

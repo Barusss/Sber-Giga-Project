@@ -27,7 +27,7 @@ from app.requirements.tools import (
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
     build_obligations, assess_coverage, all_obligations_covered,
-    conflict_candidates, assess_conflicts, scope_overlap,
+    conflict_candidates, assess_conflicts, scope_overlap, operating_mode_conflict,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -418,12 +418,14 @@ class ZnPFirstAgent:
         except (ValueError, TypeError):
             confidence = 0.0
         params = tool_verify_engineering_params(requirement.text, atom.text)
-        warnings = list(getattr(atom, "warnings", ()) or ())
-        if "table_structure_unverified" in requirement.warnings and "table_structure_unverified" not in warnings:
-            warnings.append("table_structure_unverified")
+        warnings = list(dict.fromkeys([*(getattr(atom, "warnings", ()) or ()),
+                                      *requirement.warnings]))
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
-        scope_consistent = scope_overlap(requirement.text, atom.text)
+        scope_consistent = scope_overlap(requirement.text, atom.text) and not operating_mode_conflict(
+            "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)]),
+            "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)]),
+        )
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
                     or (required_type and type_status != "match")

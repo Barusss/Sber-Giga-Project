@@ -400,6 +400,15 @@ def _scan_dominates_page(page) -> bool:
     return False
 
 
+def _native_page_footer(text: str, bbox: list[float], page, page_idx: int) -> bool:
+    if _PAGE_FOOTER.fullmatch(text):
+        return True
+    # Standalone values are page furniture only with positional proof.
+    return (text == str(page_idx)
+            and bbox[1] >= page.rect.height * 0.92
+            and abs((bbox[0] + bbox[2]) / 2 - page.rect.width / 2) <= page.rect.width * 0.1)
+
+
 def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
     blocks: list[ExtractedBlock] = []
     if extension == ".pdf":
@@ -439,8 +448,18 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                 # Only a simple native text flow avoids the review barrier.
                 # Separate blocks, graphic rules and large inter-word gaps can
                 # carry field/value relationships absent from flattened text.
-                words = page.get_text("words", sort=True)
-                ambiguous = (len(native) != 1 or "\n" in native[0][0] or bool(page.get_drawings()) or bool(page.get_images())
+                body = [(text, box) for text, box in native
+                        if not _native_page_footer(text, box, page, page_idx)]
+                boxes = sorted((box for _, box in body), key=lambda box: box[1])
+                one_column = bool(boxes) and all(abs(box[0] - boxes[0][0]) <= 4 for box in boxes)
+                separated = all(current[1] >= previous[3] - 1
+                                for previous, current in zip(boxes, boxes[1:]))
+                words = [word for word in page.get_text("words", sort=True)
+                         if not any(box[0] <= word[0] and box[1] <= word[1]
+                                    and box[2] >= word[2] and box[3] >= word[3]
+                                    for text, box in native if _native_page_footer(text, box, page, page_idx))]
+                ambiguous = (not one_column or not separated or any("\n" in text for text, _ in body)
+                             or bool(page.get_drawings()) or bool(page.get_images())
                              or any(current[1] <= previous[3] and current[0] - previous[2] > 12
                                     for previous, current in zip(words, words[1:])))
                 marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous else None
@@ -449,7 +468,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                     # MuPDF; we do not modify the original source string.
                     stripped = content.strip()
                     block_type = "paragraph"
-                    if _PAGE_FOOTER.fullmatch(stripped):
+                    if _native_page_footer(stripped, bbox, page, page_idx):
                         block_type = "page_furniture"
                     level = _ocr_heading_level(stripped) if "\n" not in stripped else None
                     if level:

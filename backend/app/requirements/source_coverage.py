@@ -24,10 +24,10 @@ def _declares_incomplete(text: str) -> bool:
     return bool(re.search(r'не\s+полный\s+документ|показаны\s+только\s+выбранные\s+исходные\s+строки', text, re.I))
 
 
-def _skip_reason(fragment: Fragment) -> str | None:
+def _skip_reason(fragment: Fragment, *, side: str = "znp") -> str | None:
     text = (fragment.text or "").strip()
     if not text:
-        return "empty"
+        return None if fragment.extraction_method == "ocr" else "empty"
     if fragment.block_type == "page_furniture":
         return "page_furniture"
     if fragment.block_type == "toc" or is_toc_line(text):
@@ -36,6 +36,15 @@ def _skip_reason(fragment: Fragment) -> str | None:
         return "toc_heading"
     if text.casefold().strip(' .:') in ('задание на проектирование', 'технические условия'):
         return 'document_title'
+    if side == "tu":
+        # Explicit administrative reference, not a technical section with
+        # additional obligations. Never exclude the entire catalog by title.
+        if re.fullmatch(r"основание:\s*заявка\s*№\s*[\w/-]+\s+на\s+присоединение[.]?", text, re.I):
+            return "administrative_application_reference"
+        if re.fullmatch(r"(?:приложение\s+[А-ЯA-Z]\.\s*)?(?:перечень|список)\s+сокращений", text, re.I):
+            return "abbreviation_catalog_heading"
+        if fragment.block_type == "table_row" and re.fullmatch(r"сокращение\s*\|\s*расшифровка", text, re.I):
+            return "abbreviation_catalog_header"
     # A short table cell such as "10", "6" or "А" can be an electrical
     # parameter. Never classify it as disposable noise just because it is
     # short or numeric. The same applies to standalone numeric values.
@@ -131,8 +140,10 @@ def source_coverage_ledger(
                 reason = 'document_incompleteness_notice_unverified'
                 unclassified_by_block_type[fragment.block_type or "unknown"] += 1
         else:
-            reason = _skip_reason(fragment)
+            reason = _skip_reason(fragment, side=side)
             role = "excluded" if reason else "unclassified"
+            if role == "unclassified" and not (fragment.text or "").strip() and fragment.extraction_method == "ocr":
+                reason = "ocr_page_without_recognized_text"
             if role == "unclassified":
                 unclassified_by_block_type[fragment.block_type or "unknown"] += 1
             else:
