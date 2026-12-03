@@ -81,7 +81,8 @@ class AtomizationResult:
 
     def trace(self) -> dict[str, Any]:
         return {
-            "mode": "deepseek_conservative",
+            "mode": ("structural_only" if "disabled_by_config" in self.fallback_reasons
+                     else "deepseek_conservative"),
             "clauses_total": self.total_clauses,
             "model_calls": self.model_calls,
             "clauses_split": self.clauses_split,

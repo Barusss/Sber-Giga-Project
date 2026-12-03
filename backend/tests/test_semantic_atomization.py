@@ -155,4 +155,5 @@ def test_disabled_semantic_atomization_keeps_whole_clause_without_model_calls():
     assert result.atoms == [source]
     assert result.model_calls == model.calls == 0
     assert result.fallback_reasons == {"disabled_by_config": 1}
+    assert result.trace()["mode"] == "structural_only"
     assert not result.degraded

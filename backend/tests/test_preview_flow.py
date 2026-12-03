@@ -134,6 +134,9 @@ def test_queued_preview_explains_rejected_source_quote(flow, monkeypatch):
 
 
 def test_split_of_tenth_source_clause_is_not_silently_discarded(flow, monkeypatch):
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "requirements_semantic_atomization_enabled", True)
     client, _, _ = flow
     last = ("Для КЛ-10 предусмотреть алюминиевый кабель "
             "сечением не менее 120 мм² на напряжение 10 кВ.")
