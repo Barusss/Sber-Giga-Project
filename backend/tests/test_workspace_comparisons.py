@@ -453,3 +453,27 @@ def test_tu_preflight_audits_actual_extracted_requirements(client, monkeypatch):
     assert not result["trace_info"]["tu_source_coverage"]["complete"]
     assert result["trace_info"]["degraded"]
     assert result["stats"]["fulfilled"] == 0
+
+
+def test_short_unnumbered_znp_uses_structural_extraction_before_empty_check(client, monkeypatch):
+    from app.core.db import get_db
+    from app.core.models import Fragment
+    from app.main import app
+    from sqlalchemy import select
+
+    project_id, docs = prepare(client, monkeypatch)
+    session = app.dependency_overrides[get_db]()
+    db = next(session)
+    try:
+        fragment = db.scalar(select(Fragment).where(Fragment.document_id == docs["znp"][0]))
+        fragment.text = "Линия КЛ-1: 10 кВ."
+        db.commit()
+    finally:
+        session.close()
+    url = f"/api/v1/projects/{project_id}/comparisons"
+    pair = client.post(url, json={"pairs": [{
+        "tu_document_id": docs["tu"][0], "znp_document_id": docs["znp"][0],
+    }]}).json()[0]
+    run = client.post(f"{url}/{pair['id']}/runs?allow_incomplete_sources=true")
+    assert run.status_code == 201, run.text
+    assert run.json()["result"]["trace_info"]["znp_atoms_total"] == 1

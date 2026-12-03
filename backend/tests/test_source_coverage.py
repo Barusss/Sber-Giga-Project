@@ -751,3 +751,14 @@ def test_pdf_verified_rows_can_support_but_unverified_tu_cannot():
     assert ZnPFirstAgent._validated_link(znp, tu, proposal, 1)["relation"] == "supports"
     tu.warnings = ["table_structure_unverified"]
     assert ZnPFirstAgent._validated_link(znp, tu, proposal, 1)["relation"] == "partial"
+
+
+def test_unreadable_ocr_page_is_not_classified_as_empty_noise():
+    from app.core.models import Fragment
+    from app.requirements.source_coverage import source_coverage_ledger
+    fragment = Fragment(id="blank-scan", document_id="doc", page=7, position=0,
+                        text="", block_type="paragraph", extraction_method="ocr")
+    ledger = source_coverage_ledger([fragment], [])
+    assert not ledger["complete"]
+    assert ledger["unclassified_count"] == 1
+    assert ledger["records"][0]["reason"] == "ocr_page_without_recognized_text"

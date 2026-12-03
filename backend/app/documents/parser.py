@@ -246,10 +246,47 @@ def _ocr_lines(page, picture, page_idx: int, *, psm: int = 3):
         return paddle_lines(page, picture, page_idx)
     import pytesseract
 
-    data = pytesseract.image_to_data(
-        picture, lang="rus+eng", config=f"--oem 1 --psm {psm}",
-        output_type=pytesseract.Output.DICT, timeout=settings.ocr_timeout_seconds,
-    )
+    def read(image):
+        return pytesseract.image_to_data(
+            image, lang="rus+eng", config=f"--oem 1 --psm {psm}",
+            output_type=pytesseract.Output.DICT, timeout=settings.ocr_timeout_seconds,
+        )
+
+    data = read(picture)
+    # A vertically oriented line is observable evidence of a rotated scan.
+    # Do not rotate ordinary pages or replace symbols based on guesses.
+    line_indices = [i for i, level in enumerate(data.get("level", [])) if int(level) == 4]
+    vertical = line_indices and all(data["height"][i] > 1.5 * data["width"][i]
+                                    for i in line_indices)
+    if psm == 3 and vertical:
+        def score(result):
+            words = [(len(text.strip()), max(0.0, float(conf)))
+                     for text, conf in zip(result["text"], result.get("conf", []))
+                     if text.strip()]
+            return sum(length * conf for length, conf in words) / max(1, sum(length for length, _ in words))
+
+        best_score = score(data)
+        best = None
+        angle = None
+        for rotation in (90, 270):
+            try:
+                candidate = read(picture.rotate(rotation, expand=True))
+            except RuntimeError:
+                continue
+            candidate_score = score(candidate)
+            if candidate_score >= max(70.0, best_score + 15.0):
+                best, angle, best_score = candidate, rotation, candidate_score
+        if best is not None:
+            # Convert the selected recognition boxes back to the original
+            # raster coordinate system before mapping them to PDF points.
+            for i, (left, top, width, height) in enumerate(zip(
+                    best["left"], best["top"], best["width"], best["height"])):
+                if angle == 90:
+                    best["left"][i], best["top"][i] = picture.width - top - height, left
+                else:
+                    best["left"][i], best["top"][i] = top, picture.height - left - width
+                best["width"][i], best["height"][i] = height, width
+            data = best
     scale_x = float(page.rect.width) / picture.width
     scale_y = float(page.rect.height) / picture.height
     lines = []

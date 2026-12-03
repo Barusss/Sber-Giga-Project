@@ -591,7 +591,15 @@ def analyze_project_requirements(
     if pdf_review and payload.test_mode:
         raise HTTPException(422, f"{TABLE_REVIEW}: используйте полную проверку источников.")
     tu_raw, tu_atoms, tu_coverage = prepare_tu_sources(db, tu_doc)
-    znp_raw = _extract_clauses_from_doc(db, znp_doc)
+    znp_fragments = db.scalars(
+        select(Fragment).where(Fragment.document_id == znp_doc.id)
+        .order_by(Fragment.page, Fragment.position)
+    ).all()
+    original_atoms = atomize_document(znp_doc, znp_fragments) if znp_fragments else []
+    # The structural path is authoritative for indexed ZnP, including short
+    # unnumbered documents and tables that the legacy extractor drops.
+    znp_raw = ([_clause_from_atom(atom) for atom in original_atoms] if znp_fragments
+               else _extract_clauses_from_doc(db, znp_doc))
     diagnostics.record(
         "comparison.clauses_extracted",
         tu_clauses=len(tu_raw), znp_clauses=len(znp_raw),
@@ -630,14 +638,8 @@ def analyze_project_requirements(
     conservative_atoms = []
     atomization_trace = None
     source_coverage = None
-    znp_fragments = db.scalars(
-        select(Fragment)
-        .where(Fragment.document_id == znp_doc.id)
-        .order_by(Fragment.page, Fragment.position)
-    ).all()
     fragments_by_id.update({fragment.id: fragment for fragment in znp_fragments})
     if znp_fragments:
-        original_atoms = atomize_document(znp_doc, znp_fragments)
         source_coverage = source_coverage_ledger(znp_fragments, original_atoms)
         diagnostics.record(
             "comparison.source_coverage",
