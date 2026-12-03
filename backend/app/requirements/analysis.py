@@ -30,7 +30,7 @@ from app.ai import diagnostics
 from app.requirements.atomization import atomize_fragments, atomize_document
 from app.requirements.source_coverage import (
     source_coverage_ledger, source_coverage_summary,
-    apply_source_coverage_guard,
+    apply_source_coverage_guard, tu_clause_sources,
 )
 from app.requirements.semantic_atomization import semantic_atomize, atomization_workload
 from app.requirements.budget_planning import plan_full_run
@@ -352,6 +352,22 @@ def _clause_from_atom(atom) -> Clause:
     )
 
 
+def prepare_tu_sources(db: Session, document: Document):
+    clauses = [clause for clause in _extract_clauses_from_doc(db, document)
+               if not is_service_clause(clause.text)]
+    fragments = db.scalars(select(Fragment).where(
+        Fragment.document_id == document.id
+    ).order_by(Fragment.page, Fragment.position)).all()
+    if not fragments:
+        return clauses, {}, None
+    structural = atomize_document(document, fragments)
+    if requires_pdf_layout_review(document) and structural:
+        clauses = [_clause_from_atom(atom) for atom in structural
+                   if not is_service_clause(atom.text)]
+    atoms, ledger = tu_clause_sources(document, fragments, clauses, structural)
+    return clauses, atoms, ledger
+
+
 def _znp_schema(clause_id: str, clause: Clause, atom=None) -> ZNPClause:
     return ZNPClause(
         id=clause_id,
@@ -574,25 +590,7 @@ def analyze_project_requirements(
         raise HTTPException(422, "preview_znp_source_id requires test_mode=true")
     if pdf_review and payload.test_mode:
         raise HTTPException(422, f"{TABLE_REVIEW}: используйте полную проверку источников.")
-    tu_raw = [
-        clause
-        for clause in _extract_clauses_from_doc(db, tu_doc)
-        if not is_service_clause(clause.text)
-    ]
-    tu_atoms = {}
-    if requires_pdf_layout_review(tu_doc):
-        tu_fragments = db.scalars(select(Fragment).where(
-            Fragment.document_id == tu_doc.id
-        ).order_by(Fragment.page, Fragment.position)).all()
-        for atom in atomize_document(tu_doc, tu_fragments):
-            tu_atoms[(atom.clause_number, atom.text)] = atom
-        if tu_atoms:
-            tu_raw = [Clause(
-                clause_number=a.clause_number, text=a.text, page=a.sources[0].page,
-                fragment_id=a.sources[0].fragment_id,
-                fragment_ids=list(dict.fromkeys(s.fragment_id for s in a.sources)),
-                section_path=a.section_path, fragment_text=a.sources[0].text,
-            ) for a in tu_atoms.values() if not is_service_clause(a.text)]
+    tu_raw, tu_atoms, tu_coverage = prepare_tu_sources(db, tu_doc)
     znp_raw = _extract_clauses_from_doc(db, znp_doc)
     diagnostics.record(
         "comparison.clauses_extracted",
@@ -665,6 +663,10 @@ def analyze_project_requirements(
                 "allow_incomplete_sources=true to continue with "
                 "automatic fulfilled verdicts disabled.",
             )
+    if tu_coverage is not None and tu_coverage["unclassified_count"] and not payload.allow_incomplete_sources:
+        raise HTTPException(422, f"TU source coverage incomplete: {tu_coverage['unclassified_count']} unclassified fragments. "
+                            "No DeepSeek calls were made. Review source coverage or explicitly set "
+                            "allow_incomplete_sources=true to continue with automatic fulfilled verdicts disabled.")
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
@@ -827,7 +829,8 @@ def analyze_project_requirements(
                      "text": fragments_by_id[fid].text.strip()}
                     for fid in clause.fragment_ids if fid in fragments_by_id
                 ],
-                warnings=list(tu_atom.warnings) if tu_atom else ([TABLE_REVIEW] if requires_pdf_layout_review(tu_doc) else []),
+                context_sources=[asdict(s) for s in tu_atom.context_sources] if tu_atom else [],
+                warnings=list(tu_atom.warnings) if tu_atom else ([TABLE_REVIEW] if requires_pdf_layout_review(tu_doc) else list(clause.warnings)),
             )
         )
 
@@ -893,6 +896,7 @@ def analyze_project_requirements(
     if response.trace_info is None:
         response.trace_info = {}
     apply_source_coverage_guard(response, source_coverage)
+    apply_source_coverage_guard(response, tu_coverage, side="tu")
     if atomization_trace is not None:
         response.trace_info["atomization"] = atomization_trace
         if atomization_trace["degraded"]:

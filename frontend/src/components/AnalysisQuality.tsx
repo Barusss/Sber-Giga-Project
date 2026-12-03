@@ -1,4 +1,5 @@
 export type AnalysisTrace = {
+  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number}
   source_coverage?: {
     schema: string
     total_fragments: number
@@ -176,6 +177,7 @@ export function AnalysisFallbackNotice({trace, items}: {
   const modelCount = items.filter(item => item.method === 'llm').length
   const noValidatedLinks = trace?.validated_links === 0 && (trace.proposed_links ?? 0) > 0
   const missingSources = trace?.source_coverage?.unclassified_count ?? 0
+  const tuIncomplete = trace?.tu_source_coverage?.complete === false
   if (!trace?.degraded && fallbackCount === 0 && !noValidatedLinks && missingSources === 0) return null
   const reasons = discoveredCauses(trace)
   const title = missingSources > 0
@@ -187,6 +189,7 @@ export function AnalysisFallbackNotice({trace, items}: {
         : 'Часть требований не проходила анализ ИИ'
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>
+    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. Автоматические подтверждения отключены.</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.
       Не получили подтверждённой роли при извлечении: <strong>{missingSources}</strong>.

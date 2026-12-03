@@ -19,7 +19,7 @@ from app.core.models import (
     ComparisonPair, ComparisonRun, ComparisonAtomReview, Document, DocumentKind, Fragment, Finding, Project,
     RequirementAnalysis, RequirementVerification, TURequirement, ReviewState,
 )
-from app.requirements.analysis import analyze_project_requirements
+from app.requirements.analysis import analyze_project_requirements, prepare_tu_sources
 from app.requirements.storage import (
     analysis_lock, confirm_requirement, finding_in_pair,
     get_project, lock_project_for_analysis, load_project_requirements,
@@ -317,8 +317,13 @@ def get_source_coverage(project_id: str, pair_id: str,
     ledger = source_coverage_ledger(
         fragments, atomize_document(znp_document, fragments),
     )
-    return {"available": True, **source_coverage_summary(ledger),
-            "complete": ledger["complete"] and not review_ids, TABLE_REVIEW: review_ids}
+    tu_document = next(doc for doc in documents if doc.id == pair.tu_document_id)
+    _, _, tu_ledger = prepare_tu_sources(db, tu_document)
+    tu_summary = source_coverage_summary(tu_ledger) if tu_ledger is not None else None
+    return {"available": tu_summary is not None, **source_coverage_summary(ledger),
+            "tu_source_coverage": tu_summary,
+            "complete": ledger["complete"] and tu_ledger is not None
+                        and tu_ledger["complete"] and not review_ids, TABLE_REVIEW: review_ids}
 
 
 @router.get("/projects/{project_id}/comparisons/{pair_id}/runs")

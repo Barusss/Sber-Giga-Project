@@ -9,13 +9,15 @@ The ledger contains provenance hashes and IDs, never private source text.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from hashlib import sha256
 import re
 from typing import Sequence
 
 from app.core.models import Fragment
 from app.requirements.atomization import DocumentAtom
-from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption
+from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption, is_table_metadata
+from app.requirements.schemas import AtomSource
 
 
 def _declares_incomplete(text: str) -> bool:
@@ -32,7 +34,7 @@ def _skip_reason(fragment: Fragment) -> str | None:
         return "toc"
     if text.casefold().strip(" .:") in ("оглавление", "содержание"):
         return "toc_heading"
-    if text.casefold().strip(' .:') == 'задание на проектирование':
+    if text.casefold().strip(' .:') in ('задание на проектирование', 'технические условия'):
         return 'document_title'
     # A short table cell such as "10", "6" or "А" can be an electrical
     # parameter. Never classify it as disposable noise just because it is
@@ -71,6 +73,7 @@ def _review_hint(fragment: Fragment) -> str | None:
 def source_coverage_ledger(
     fragments: Sequence[Fragment],
     atoms: Sequence[DocumentAtom],
+    *, side: str = "znp",
 ) -> dict:
     """Classify each fragment as source, context, excluded, or unclassified.
 
@@ -162,7 +165,7 @@ def source_coverage_ledger(
     if sum(by_role.values()) != len(fragments):
         raise AssertionError("Source coverage must account for all parser fragments")
     return {
-        "schema": "znp-source-coverage-v1",
+        "schema": f"{side}-source-coverage-v1",
         "total_fragments": len(fragments),
         "atoms": len(atoms),
         "by_role": dict(by_role),
@@ -182,6 +185,77 @@ def source_coverage_ledger(
     }
 
 
+def tu_clause_sources(document, fragments, clauses, structural_atoms):
+    """Audit the clauses actually sent to matching, not an independent extraction.
+
+    A legacy clause can be shorter than its source fragment. Only its exact
+    intersection counts as covered; headings/table labels can supply context.
+    """
+    by_id = {fragment.id: fragment for fragment in fragments}
+    structural_by_id = {}
+    for atom in structural_atoms:
+        for source in atom.sources:
+            structural_by_id.setdefault(source.fragment_id, []).append(atom)
+    exact = {(atom.clause_number, atom.text): atom for atom in structural_atoms}
+    result = {}
+    ledger_atoms = []
+    for index, clause in enumerate(clauses):
+        key = (clause.clause_number, clause.text)
+        if key in exact:
+            atom = exact[key]
+        else:
+            pieces = []
+            offset = 0
+            for fid in clause.fragment_ids:
+                fragment = by_id.get(fid)
+                if fragment is None:
+                    continue
+                text = fragment.text.strip()
+                start = fragment.text.find(text)
+                pieces.append((fragment, text, start, offset))
+                offset += len(text) + 1
+            joined = "\n".join(piece[1] for piece in pieces)
+            start = joined.find(clause.text)
+            spans = []
+            if start >= 0:
+                end = start + len(clause.text)
+                for fragment, text, original, offset in pieces:
+                    left, right = max(start, offset), min(end, offset + len(text))
+                    if left < right:
+                        lo, hi = original + left - offset, original + right - offset
+                        spans.append(AtomSource(fragment.id, fragment.page, lo, hi, fragment.text[lo:hi]))
+            context = {}
+            warnings = list(clause.warnings)
+            for span in spans:
+                for parent in structural_by_id.get(span.fragment_id, []):
+                    warnings.extend(parent.warnings)
+                    for source in parent.context_sources:
+                        context[(source.fragment_id, source.start_offset, source.end_offset)] = source
+                    # A conservative group can contain earlier parent conditions
+                    # omitted by the legacy numbered TU split. Preserve them.
+                    for source in parent.sources:
+                        if source.fragment_id in clause.fragment_ids:
+                            break
+                        context[(source.fragment_id, source.start_offset, source.end_offset)] = source
+                        warnings.append("context_scope_requires_review")
+            if not spans:
+                warnings.append("tu_source_mapping_unverified")
+            atom = DocumentAtom(
+                f"tu-source-{index}", document.id, clause.clause_number, clause.text,
+                clause.section_path, tuple(spans), tuple(context.values()),
+                tuple(dict.fromkeys(warnings)),
+            )
+        result[key] = atom
+        # A substantive omitted TU paragraph is not a classified requirement
+        # merely because it was supplied as context to another requirement.
+        ledger_atoms.append(replace(atom, context_sources=tuple(
+            source for source in atom.context_sources
+            if by_id[source.fragment_id].block_type == "heading"
+            or is_table_metadata(source.text)
+        )))
+    return result, source_coverage_ledger(fragments, ledger_atoms, side="tu")
+
+
 def source_coverage_summary(ledger: dict) -> dict:
     """Compact report-safe summary, not a list of private fragment contents."""
     return {
@@ -196,7 +270,7 @@ def source_coverage_summary(ledger: dict) -> dict:
     }
 
 
-def apply_source_coverage_guard(response, ledger: dict | None) -> None:
+def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp") -> None:
     """Keep a finished AI pass visible, but NEVER auto-fulfill an incomplete ZnP.
 
     Unclassified fragments may contain crucial annex restrictions. They must
@@ -208,8 +282,10 @@ def apply_source_coverage_guard(response, ledger: dict | None) -> None:
     if response.trace_info is None:
         response.trace_info = {}
     unknown = ledger is None
-    response.trace_info["source_coverage"] = (
-        {"schema": "znp-source-coverage-v1", "status": "unknown", "complete": False,
+    key = "source_coverage" if side == "znp" else "tu_source_coverage"
+    label = "ЗнП" if side == "znp" else "ТУ"
+    response.trace_info[key] = (
+        {"schema": f"{side}-source-coverage-v1", "status": "unknown", "complete": False,
          "unclassified_count": None, "reason": "Source coverage was not calculated"}
         if unknown else source_coverage_summary(ledger)
     )
@@ -223,8 +299,8 @@ def apply_source_coverage_guard(response, ledger: dict | None) -> None:
         item.status = RequirementStatus.needs_review
         item.automatic_status = RequirementStatus.needs_review
         item.confidence_score = 0.0
-        suffix = "Полнота исходного ЗнП неизвестна: проверка покрытия источников отсутствует." if unknown else (
-            "Полнота исходного ЗнП не подтверждена: "
+        suffix = f"Полнота исходного {label} неизвестна: проверка покрытия источников отсутствует." if unknown else (
+            f"Полнота исходного {label} не подтверждена: "
             f"{ledger['unclassified_count']} фрагментов не классифицированы. "
             "Автоматическое соответствие отложено до проверки источников."
         )
@@ -232,8 +308,8 @@ def apply_source_coverage_guard(response, ledger: dict | None) -> None:
             suffix = 'В исходном документе явно указана неполнота/выборка. Автоматическое соответствие требует проверки полного исходного документа.'
         item.reasoning = ((item.reasoning or "").rstrip() + " " + suffix).strip()
         details = dict(item.validation_details or {})
-        details["source_coverage_incomplete"] = True
+        details["source_coverage_incomplete" if side == "znp" else "tu_source_coverage_incomplete"] = True
         item.validation_details = details
         downgraded += 1
-    response.trace_info["source_coverage"]["downgraded_fulfilled"] = downgraded
+    response.trace_info[key]["downgraded_fulfilled"] = downgraded
     response.stats = requirement_stats(item.status for item in response.checked_requirements)

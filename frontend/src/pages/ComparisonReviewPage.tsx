@@ -17,6 +17,7 @@ type SourceCoveragePreflight = {
   available: boolean
   complete: boolean
   total_fragments?: number
+  tu_source_coverage?: {complete: boolean; total_fragments: number; unclassified_count: number}|null
   unclassified_count: number
   unclassified_by_block_type?: Record<string, number>
   review_hint_counts?: Record<string, number>
@@ -260,15 +261,16 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
         setSourceCoverage(audit)
 
         if (!audit.available) throw new Error(
-          'Нет индексированных исходных фрагментов ЗнП. Сверку запускать нельзя.'
+          'Нет индексированных исходных фрагментов ТУ или ЗнП. Сверку запускать нельзя.'
         )
-        if (audit.unclassified_count > 0 && !window.confirm(
-          `В ЗнП осталось ${audit.unclassified_count} исходных фрагментов без проверенной роли. ` +
+        const unclassified = audit.unclassified_count + (audit.tu_source_coverage?.unclassified_count ?? 0)
+        if (unclassified > 0 && !window.confirm(
+          `В ТУ и ЗнП осталось ${unclassified} исходных фрагментов без проверенной роли. ` +
           'Они могут содержать технические требования. DeepSeek не проверит их автоматически, ' +
           'а результат не получит автоматические подтверждения соответствия. ' +
           'Продолжить платную сверку с этими ограничениями?'
         )) return
-        allowIncompleteSources = audit.unclassified_count > 0
+        allowIncompleteSources = unclassified > 0
       }
       await start({
         kind:'comparison', pair_ids:[pairId!], test_mode:testMode,
@@ -352,9 +354,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           а не разрешение исключить их.</>}
         Полная сверка потребует подтверждения этих ограничений перед платным запуском.
       </p>}
+    {sourceCoverage?.tu_source_coverage && !sourceCoverage.tu_source_coverage.complete &&
+      <p className="workspace-analysis-note">ТУ: {sourceCoverage.tu_source_coverage.unclassified_count} из {sourceCoverage.tu_source_coverage.total_fragments} фрагментов не классифицированы. Полнота ТУ не подтверждена.</p>}
     {sourceCoverage && !sourceCoverage.available &&
       <p className="workspace-analysis-note">
-        В ЗнП нет индексированных фрагментов. Проверьте загрузку и извлечение документа.
+        В ТУ или ЗнП нет индексированных фрагментов. Проверьте загрузку и извлечение документа.
       </p>}
     {error && <p role="alert" className="error">{error}</p>}
     {!pair ? <p className="muted">Загружаем сверку…</p> :

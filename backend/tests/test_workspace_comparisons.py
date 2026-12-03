@@ -413,3 +413,43 @@ def test_incomplete_primary_matching_preserves_current_snapshot(client, monkeypa
     assert "matching_incomplete:1" in response.json()["detail"]
     assert len(client.get(runs_url).json()) == 1
     assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == first.json()["run"]["id"]
+
+
+
+def test_tu_preflight_audits_actual_extracted_requirements(client, monkeypatch):
+    from app.core.db import get_db
+    from app.core.models import Fragment
+    from app.main import app
+
+    project_id, docs = prepare(client, monkeypatch)
+    session = app.dependency_overrides[get_db]()
+    db = next(session)
+    try:
+        # A catalog fragment must not vanish just because the legacy TU
+        # extractor skipped it. It is not automatically an obligation.
+        db.add(Fragment(document_id=docs["tu"][0], page=1, position=1,
+                        text="Перечень сокращений", block_type="heading"))
+        db.add(Fragment(document_id=docs["tu"][0], page=1, position=2,
+                        text="РЗА — релейная защита и автоматика",
+                        block_type="table_row"))
+        db.commit()
+    finally:
+        session.close()
+    url = f"/api/v1/projects/{project_id}/comparisons"
+    pair = client.post(url, json={"pairs": [{
+        "tu_document_id": docs["tu"][0], "znp_document_id": docs["znp"][0],
+    }]}).json()[0]
+    root = f"{url}/{pair['id']}"
+    audit = client.get(root + "/source-coverage").json()
+    assert not audit["complete"]
+    assert audit["tu_source_coverage"]["unclassified_count"] >= 1
+    refusal = client.post(root + "/runs")
+    assert refusal.status_code == 422
+    assert "TU source coverage incomplete" in refusal.json()["detail"]
+    assert client.get(root + "/runs").json() == []
+    run = client.post(root + "/runs?allow_incomplete_sources=true")
+    assert run.status_code == 201, run.text
+    result = run.json()["result"]
+    assert not result["trace_info"]["tu_source_coverage"]["complete"]
+    assert result["trace_info"]["degraded"]
+    assert result["stats"]["fulfilled"] == 0
