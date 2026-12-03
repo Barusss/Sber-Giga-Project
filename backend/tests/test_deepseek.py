@@ -132,11 +132,11 @@ def test_network_timeout_raises_without_key_leak():
                 system_prompt="S", user_prompt="U",
             )
         assert "fake-for-unit-tests" not in str(error.value)
-        assert calls == 2
+        assert calls == 1
 
 
 @pytest.mark.parametrize("exception_type", [httpx.ReadTimeout, httpx.RemoteProtocolError])
-def test_transient_response_failure_retries_once_then_uses_valid_response(exception_type):
+def test_lost_response_is_not_replayed_automatically(exception_type):
     calls = 0
 
     def handler(request):
@@ -149,12 +149,12 @@ def test_transient_response_failure_retries_once_then_uses_valid_response(except
         }]})
 
     with mock_client(handler) as http:
-        result = DeepSeekClient(config=cfg(), http_client=http).complete_json(
-            system_prompt="S", user_prompt="U",
-        )
+        with pytest.raises(DeepSeekAPIError, match="delivery is uncertain"):
+            DeepSeekClient(config=cfg(), http_client=http).complete_json(
+                system_prompt="S", user_prompt="U",
+            )
 
-    assert result == {"ok": True}
-    assert calls == 2
+    assert calls == 1
 
 
 def test_key_is_redacted_in_config_repr():

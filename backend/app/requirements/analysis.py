@@ -429,7 +429,7 @@ def _analyze_test_subset(
         contradictions_limit=3,
     )
     agent.ai = ledger
-    atomization = semantic_atomize(source_atoms, ledger)
+    atomization = semantic_atomize(source_atoms, ledger, enabled=settings.requirements_semantic_atomization_enabled)
     chosen_atoms = atomization.atoms
 
     tu_schemas: list[TURequirement] = []
@@ -681,7 +681,8 @@ def analyze_project_requirements(
     plan = plan_full_run(
         tu_clauses=tu_raw,
         znp_source_atoms=len(original_atoms) if znp_fragments else len(znp_raw),
-        atomization_eligible=atomization_workload(original_atoms)["eligible"] if znp_fragments else 0,
+        atomization_eligible=(atomization_workload(original_atoms)["eligible"]
+                              if znp_fragments and settings.requirements_semantic_atomization_enabled else 0),
         max_calls=llm_ledger.max_calls,
         atomization_limit=llm_ledger.phase_limits["atomization"],
         targeted_limit=llm_ledger.phase_limits["targeted"],
@@ -698,7 +699,7 @@ def analyze_project_requirements(
 
     if znp_fragments:
         atomization_started = perf_counter()
-        semantic_result = semantic_atomize(original_atoms, agent.ai)
+        semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=settings.requirements_semantic_atomization_enabled)
         atomization_ms = (perf_counter()-atomization_started)*1000
         conservative_atoms = semantic_result.atoms
         atomization_trace = semantic_result.trace()

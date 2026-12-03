@@ -211,12 +211,19 @@ def semantic_atomize(
     *,
     max_chars: int = 10000,
     max_atoms_per_clause: int = 8,
+    enabled: bool = True,
 ) -> AtomizationResult:
     """Process every clause, failing closed to original whole-clause atoms.
 
     Unavailability stops future model calls for this run, not the comparison.
     Invalid model spans never modify the source or silently drop facts.
     """
+    if not enabled:
+        return AtomizationResult(
+            atoms=list(parents), total_clauses=len(parents), model_calls=0,
+            clauses_split=0, fallback_clauses=len(parents), degraded=False,
+            fallback_reasons={"disabled_by_config": len(parents)},
+        )
     output: list[DocumentAtom] = []
     reasons: Counter[str] = Counter()
     model_calls = 0

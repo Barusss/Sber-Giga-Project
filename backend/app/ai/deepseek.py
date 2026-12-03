@@ -127,9 +127,9 @@ class DeepSeekClient:
         )
         # Body capture contains document text: never includes Authorization.
         diagnostics.capture(call_id, "request", body)
-        # Retry connection failures and one observed transient response failure.
+        # Retry connection setup only; a lost response may have been billed.
         # A timed-out request may already have been billed by the provider.
-        # Never replay WriteError, ReadError, or an HTTP response.
+        # Never replay a request with uncertain delivery or an HTTP response.
         for attempt in range(1, 4):
             started = time.monotonic()
             try:
@@ -161,20 +161,18 @@ class DeepSeekClient:
                 diagnostics.record(
                     "provider.network.error", call_id=call_id, stage="request",
                     error_type=type(exc).__name__, attempt=attempt,
-                    elapsed_ms=elapsed_ms, retrying=attempt == 1,
+                    elapsed_ms=elapsed_ms, retrying=False,
                 )
                 logger.warning(
-                    "DeepSeek network error: stage=request type=%s attempt=%d/2 elapsed_ms=%d",
+                    "DeepSeek network error: stage=request type=%s attempt=%d elapsed_ms=%d",
                     type(exc).__name__, attempt, elapsed_ms,
                 )
-                if attempt == 1:
-                    continue
                 reason = "connection closed unexpectedly"
                 if isinstance(exc, httpx.ReadTimeout):
                     reason = "timed out"
                 raise DeepSeekAPIError(
-                    f"DeepSeek request {reason} after {attempt} attempts "
-                    f"({type(exc).__name__})."
+                    f"DeepSeek request {reason} ({type(exc).__name__}); "
+                    "not retried because delivery is uncertain."
                 ) from exc
             except httpx.TimeoutException as exc:
                 logger.warning(
