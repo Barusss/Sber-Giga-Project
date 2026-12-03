@@ -219,3 +219,51 @@ def test_operating_mode_in_parent_context_blocks_support():
     )
     assert link is not None and link["relation"] == "partial"
     assert not link["scope_consistent"]
+
+
+def test_parallel_coverage_runs_independent_obligations_concurrently():
+    from threading import Barrier, Lock
+
+    class Model(PositiveAI):
+        def __init__(self):
+            self.barrier = Barrier(4, timeout=5)
+            self.lock = Lock()
+            self.active = self.peak = 0
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "obligation" in payload:
+                with self.lock:
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                try:
+                    self.barrier.wait()
+                    return {"covered": True, "object_consistent": True,
+                            "evidence_ids": [payload["evidence"][0]["link_id"]]}
+                finally:
+                    with self.lock:
+                        self.active -= 1
+            if "znp_atom" in payload:
+                atom_text = payload["znp_atom"]["text"]
+                return {"links": [{
+                    "requirement_id": candidate["requirement_id"],
+                    "relation": "supports", "tu_quote": candidate["text"],
+                    "znp_quote": atom_text, "confidence": 0.95,
+                } for candidate in payload["tu_candidates"]
+                   if candidate["text"].split(" ")[-2:] == atom_text.split(" ")[-2:]],
+                    "search_more": False}
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    requirements = [requirement(f"1.{i}. Для КЛ-{i} предусмотреть напряжение {i * 10} кВ.")
+                    for i in range(1, 5)]
+    for i, req in enumerate(requirements):
+        req.id = f"tu-{i}"
+        req.clause_number = f"1.{i+1}"
+    atoms = [atom(i, f"2.{i}. Для КЛ-{i} предусмотрено напряжение {i * 10} кВ.")
+             for i in range(1, 5)]
+    model = Model()
+    result = ZnPFirstAgent(ai_client=model, embedder=EmbeddingService(enabled=False),
+                           parallelism=4, targeted_enabled=False).verify_all(requirements, atoms)
+    assert model.peak == 4
+    assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 4
+    assert result.stats["fulfilled"] == 4

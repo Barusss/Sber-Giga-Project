@@ -185,6 +185,7 @@ class ZnPFirstAgent:
                 "id": requirement.id,
                 "clause_number": requirement.clause_number,
                 "text": requirement.text,
+                "context_sources": requirement.context_sources,
                 "source_fragments": [
                     {"fragment_id": source.get("fragment_id"),
                      "text": str(source.get("text", ""))[:1600]}
@@ -195,7 +196,8 @@ class ZnPFirstAgent:
             "znp_candidates": [{
                 "atom_id": item["clause_id"],
                 "clause_number": znp_by_id[item["clause_id"]].clause_number,
-                "text": znp_by_id[item["clause_id"]].text[:1800],
+                "text": znp_by_id[item["clause_id"]].text,
+                "context_sources": znp_by_id[item["clause_id"]].context_sources,
                 "source_fragments": [
                     {"fragment_id": source.get("fragment_id"),
                      "text": str(source.get("text", ""))[:1200]}
@@ -755,9 +757,92 @@ class ZnPFirstAgent:
         if len(znp_vectors) != len(znp_clauses) or not self.embedder.enabled:
             znp_vectors = None
 
+
+        def evidence_for(requirement):
+            return [entry for entry in links[requirement.id]
+                    if entry["relation"] in {"supports", "partial"}
+                    and entry.get("scope_consistent", True)]
+
+        def coverage_for(requirement, evidence):
+            return [assess_coverage(requirement, obligation, evidence, self.ai)
+                    for obligation in obligations[requirement.id]]
+
+        def gaps_for(requirement, initial):
+            return ([obligation.text for obligation, result in
+                     zip(obligations[requirement.id], initial)
+                     if result["status"] != "fulfilled"]
+                    if initial else [obligation.text for obligation in obligations[requirement.id]])
+
+        def select_targeted(requirement, gap_queries):
+            candidate_by_id: dict[str, dict[str, Any]] = {}
+            # Gather gaps into one bounded candidate batch per TU.
+            # This avoids an individual DeepSeek call for each pair.
+            for query in list(dict.fromkeys(gap_queries))[:6]:
+                query_vector = (
+                    self.embedder.embed_query(query) if znp_vectors is not None else None
+                )
+                suggestions = tool_search_znp_clauses(
+                    query, znp_clauses,
+                    top_k=min(len(znp_clauses), self.batch_size * 2),
+                    query_embedding=query_vector,
+                    clause_embeddings=znp_vectors if self.embedder.enabled else None,
+                )
+                for suggestion in suggestions:
+                    aid = suggestion["clause_id"]
+                    if (aid, requirement.id) in seen:
+                        continue
+                    previous = candidate_by_id.get(aid)
+                    if (previous is None or
+                            suggestion["similarity_score"] > previous["similarity_score"]):
+                        candidate_by_id[aid] = suggestion
+            selected = sorted(
+                candidate_by_id.values(),
+                key=lambda row: row["similarity_score"], reverse=True,
+            )[:max(8, self.batch_size * 2)]
+            return selected, len(candidate_by_id)
+
+        def coverage_inputs():
+            if self.parallelism == 1:
+                for requirement in tu_requirements:
+                    yield requirement, None, None, None
+                return
+            # Only model calls run on workers. Candidate ranking, the shared
+            # evidence graph, validation and progress callbacks stay here.
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                for offset in range(0, len(tu_requirements), self.parallelism):
+                    wave = tu_requirements[offset:offset + self.parallelism]
+                    if not model_available:
+                        for requirement in wave:
+                            yield requirement, None, None, None
+                        continue
+                    first = [pool.submit(copy_context().run, coverage_for,
+                                         requirement, evidence_for(requirement))
+                             for requirement in wave]
+                    wait(first)
+                    prepared = []
+                    for requirement, future in zip(wave, first):
+                        initial = future.result()
+                        gap_queries = gaps_for(requirement, initial)
+                        target = None
+                        pending = None
+                        if (self.targeted_enabled and gap_queries
+                                and not getattr(self.ai, "exhausted", False)
+                                and not (hasattr(self.ai, "phase_exhausted")
+                                         and self.ai.phase_exhausted("targeted"))):
+                            target = select_targeted(requirement, gap_queries)
+                            selected, _ = target
+                            if selected:
+                                pending = pool.submit(copy_context().run,
+                                                      self._judge_targeted_adaptive,
+                                                      requirement, selected, znp_by_id)
+                        prepared.append((requirement, initial, target, pending))
+                    wait([entry[3] for entry in prepared if entry[3] is not None])
+                    yield from prepared
+
+        deferred_coverage = []
         if progress_callback:
             progress_callback("coverage", 0, len(tu_requirements), None)
-        for requirement_index, requirement in enumerate(tu_requirements, start=1):
+        for requirement_index, (requirement, prepared_initial, prepared_target, target_future) in enumerate(coverage_inputs(), start=1):
             entries = links[requirement.id]
             diagnostics.record(
                 "coverage.requirement.begin",
@@ -768,18 +853,12 @@ class ZnPFirstAgent:
             evidence = [x for x in entries if x["relation"] in {"supports", "partial"}
                         and x.get("scope_consistent", True)]
             initial_evidence = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
-            initial = [
-                assess_coverage(requirement, obligation, evidence, self.ai)
-                for obligation in obligations[requirement.id]
-            ] if model_available else []
+            initial = (prepared_initial if prepared_initial is not None
+                       else coverage_for(requirement, evidence) if model_available else [])
             if getattr(self.ai, "exhausted", False):
                 model_available = False
                 model_error = "Достигнут лимит запросов DeepSeek для сверки"
-            gap_queries = [
-                obligation.text for obligation, result in
-                zip(obligations[requirement.id], initial)
-                if result["status"] != "fulfilled"
-            ] if initial else [o.text for o in obligations[requirement.id]]
+            gap_queries = gaps_for(requirement, initial)
             targeted: list[dict[str, Any]] = []
             targeted_candidates_count = 0
             targeted_candidates_total = 0
@@ -788,44 +867,23 @@ class ZnPFirstAgent:
             targeted_truncated_for_requirement = 0
             targeted_checked_count = 0
             targeted_failed_count = 0
-            if self.targeted_enabled and model_available and gap_queries:
-                if (hasattr(self.ai, "phase_exhausted")
+            if self.targeted_enabled and (model_available or prepared_target is not None) and gap_queries:
+                if (prepared_target is None and hasattr(self.ai, "phase_exhausted")
                         and self.ai.phase_exhausted("targeted")):
                     targeted_limit_hit = True
                     targeted_skipped_reason = "limit"
+                    incomplete_targeted_requirements.add(requirement.id)
                 else:
-                    candidate_by_id: dict[str, dict[str, Any]] = {}
-                    # Gather gaps into one bounded candidate batch per TU.
-                    # This avoids an individual DeepSeek call for each pair.
-                    for query in list(dict.fromkeys(gap_queries))[:6]:
-                        query_vector = (
-                            self.embedder.embed_query(query) if znp_vectors is not None else None
-                        )
-                        suggestions = tool_search_znp_clauses(
-                            query, znp_clauses,
-                            top_k=min(len(znp_clauses), self.batch_size * 2),
-                            query_embedding=query_vector,
-                            clause_embeddings=znp_vectors if self.embedder.enabled else None,
-                        )
-                        for suggestion in suggestions:
-                            aid = suggestion["clause_id"]
-                            if (aid, requirement.id) in seen:
-                                continue
-                            previous = candidate_by_id.get(aid)
-                            if (previous is None or
-                                    suggestion["similarity_score"] > previous["similarity_score"]):
-                                candidate_by_id[aid] = suggestion
-                    selected = sorted(
-                        candidate_by_id.values(),
-                        key=lambda row: row["similarity_score"], reverse=True,
-                    )[:max(8, self.batch_size * 2)]
+                    if prepared_target is not None:
+                        selected, targeted_candidates_total = prepared_target
+                    else:
+                        selected, targeted_candidates_total = select_targeted(requirement, gap_queries)
                     targeted_candidates_count = len(selected)
-                    targeted_candidates_total = len(candidate_by_id)
                     diagnostics.record(
                         "targeted.candidates_selected",
                         tu_sha=diagnostics.sha(requirement.id),
                         gap_queries=len(gap_queries),
-                        unique_candidates=len(candidate_by_id),
+                        unique_candidates=targeted_candidates_total,
                         selected=len(selected),
                         selected_chars=sum(
                             len(znp_by_id[row["clause_id"]].text) for row in selected
@@ -834,13 +892,13 @@ class ZnPFirstAgent:
                     )
                     if selected:
                         try:
-                            batch_result = self._judge_targeted_adaptive(
-                                requirement, selected, znp_by_id,
-                            )
+                            batch_result = (target_future.result() if target_future is not None
+                                            else self._judge_targeted_adaptive(requirement, selected, znp_by_id))
                         except DeepSeekError as exc:
                             model_error = str(exc)
                             model_failure_kind = type(exc).__name__
                             model_available = False
+                            incomplete_targeted_requirements.add(requirement.id)
                             for suggestion in selected:
                                 trace = traces_by_atom[suggestion["clause_id"]]
                                 trace["steps"].append({"tool": "targeted_error", "reason": model_error})
@@ -932,6 +990,8 @@ class ZnPFirstAgent:
                                     })
             elif self.targeted_enabled and not model_available:
                 targeted_skipped_reason = "model_unavailable"
+                if gap_queries:
+                    incomplete_targeted_requirements.add(requirement.id)
             targeted_diagnostics[requirement.id] = {
                 "candidates": targeted_candidates_count,
                 "candidates_total": targeted_candidates_total,
@@ -958,10 +1018,10 @@ class ZnPFirstAgent:
             if initial and initial_evidence == json.dumps(evidence, ensure_ascii=False, sort_keys=True):
                 coverage_results[requirement.id] = initial
             elif model_available:
-                coverage_results[requirement.id] = [
-                    assess_coverage(requirement, obligation, evidence, self.ai)
-                    for obligation in obligations[requirement.id]
-                ]
+                if self.parallelism > 1:
+                    deferred_coverage.append((requirement, evidence))
+                else:
+                    coverage_results[requirement.id] = coverage_for(requirement, evidence)
             else:
                 coverage_results[requirement.id] = [{
                 "obligation_id": obligation.id, "text": obligation.text,
@@ -974,9 +1034,34 @@ class ZnPFirstAgent:
                 model_error = "Достигнут лимит запросов DeepSeek для сверки"
             if progress_callback:
                 progress_callback(
-                    "coverage", requirement_index, len(tu_requirements),
+                    "coverage", len(coverage_results), len(tu_requirements),
                     requirement.clause_number,
                 )
+
+        # Targeted evidence has been merged in source order. Recheck only
+        # changed evidence, with the same shared cap and bounded concurrency.
+        if deferred_coverage:
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                for offset in range(0, len(deferred_coverage), self.parallelism):
+                    wave = deferred_coverage[offset:offset + self.parallelism]
+                    jobs = [
+                        pool.submit(copy_context().run, coverage_for, requirement, evidence)
+                        if model_available else None
+                        for requirement, evidence in wave
+                    ]
+                    wait([future for future in jobs if future is not None])
+                    for (requirement, _), future in zip(wave, jobs):
+                        coverage_results[requirement.id] = (future.result() if future is not None else [{
+                            "obligation_id": obligation.id, "text": obligation.text,
+                            "status": "needs_review", "evidence_ids": [],
+                            "reasoning": "Модель недоступна, покрытие не подтверждено", "checked": False,
+                        } for obligation in obligations[requirement.id]])
+                        if progress_callback:
+                            progress_callback("coverage", len(coverage_results), len(tu_requirements),
+                                              requirement.clause_number)
+                    if getattr(self.ai, "exhausted", False):
+                        model_available = False
+                        model_error = "Достигнут лимит запросов DeepSeek для сверки"
 
         for trace in traces:
             if trace["proposed_links"] and not trace["validated_links"] and trace["outcome"] == "no_links":
@@ -1000,12 +1085,34 @@ class ZnPFirstAgent:
         audit_failed = False
         if progress_callback:
             progress_callback("audit", 0, len(tu_requirements), None)
-        for audit_index, requirement in enumerate(tu_requirements, start=1):
+        def audit_candidates(requirement):
             covered = all_obligations_covered(coverage_results[requirement.id])
-            candidates = (
-                conflict_candidates(requirement, znp_clauses)
-                if covered and links.get(requirement.id) else []
-            )
+            return (conflict_candidates(requirement, znp_clauses)
+                    if covered and links.get(requirement.id) else [])
+
+        def audit_inputs():
+            if self.parallelism == 1:
+                for requirement in tu_requirements:
+                    yield requirement, audit_candidates(requirement), None
+                return
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                for offset in range(0, len(tu_requirements), self.parallelism):
+                    wave = []
+                    for requirement in tu_requirements[offset:offset + self.parallelism]:
+                        candidates = audit_candidates(requirement)
+                        future = None
+                        if candidates and model_available and not (
+                            hasattr(self.ai, "phase_exhausted")
+                            and self.ai.phase_exhausted("contradictions")
+                        ):
+                            future = pool.submit(copy_context().run, assess_conflicts,
+                                                 requirement, candidates[:10], self.ai)
+                        wave.append((requirement, candidates, future))
+                    wait([entry[2] for entry in wave if entry[2] is not None])
+                    yield from wave
+
+        for audit_index, (requirement, candidates, audit_future) in enumerate(audit_inputs(), start=1):
+            covered = all_obligations_covered(coverage_results[requirement.id])
             batch_limit = 10
             selected = candidates[:batch_limit]
             pending_count = len(candidates) - len(selected)
@@ -1013,12 +1120,13 @@ class ZnPFirstAgent:
             uncertain: list[str] = []
             failed_ids: set[str] = set()
             calls = 0
-            if selected and model_available and not (
+            if audit_future is not None or (selected and model_available and not (
                 hasattr(self.ai, "phase_exhausted")
                 and self.ai.phase_exhausted("contradictions")
-            ):
-                confirmed, uncertain, calls, audit_failures = assess_conflicts(
-                    requirement, selected, self.ai
+            )):
+                confirmed, uncertain, calls, audit_failures = (
+                    audit_future.result() if audit_future is not None
+                    else assess_conflicts(requirement, selected, self.ai)
                 )
                 failed_ids = {failure["atom_id"] for failure in audit_failures}
                 audit_failed = audit_failed or bool(audit_failures)
@@ -1051,7 +1159,7 @@ class ZnPFirstAgent:
                 "uncertain_atom_ids": uncertain,
                 "unreviewed_count": pending_count,
                 "llm_calls": calls,
-                "complete": not pending_count and not uncertain,
+                "complete": not pending_count and not uncertain and not failed_ids,
                 "skipped_uncovered": not covered,
             }
             if progress_callback:
@@ -1261,6 +1369,8 @@ class ZnPFirstAgent:
                 } for atom, trace in zip(znp_clauses, traces)],
                 "matching_limit_reached": matching_limited,
                 "primary_parallelism": self.parallelism,
+                "coverage_parallelism": self.parallelism,
+                "audit_parallelism": self.parallelism,
                 "comparison_stages": {
                     "matching": matching_summary,
                     "coverage": coverage_summary,

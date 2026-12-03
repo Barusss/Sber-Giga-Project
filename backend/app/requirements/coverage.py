@@ -283,6 +283,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
             "shared_subject_tokens": len(shared_words),
             "object_ids": list(shared_ids),
             "sources": getattr(atom, "sources", ()) or (),
+            "context_sources": getattr(atom, "context_sources", ()) or (),
             "fragment_id": getattr(atom, "fragment_id", None),
             "page": getattr(atom, "page", None),
         })
@@ -320,7 +321,8 @@ def assess_conflicts(
     for i in range(0, len(candidates), batch_size):
         batch = candidates[i:i + batch_size]
         payload = {
-            "requirement": {"id": requirement.id, "text": requirement.text},
+            "requirement": {"id": requirement.id, "text": requirement.text,
+                            "context_sources": requirement.context_sources},
             "candidates": batch,
         }
         calls += 1
