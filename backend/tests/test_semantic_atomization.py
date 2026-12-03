@@ -145,3 +145,14 @@ def test_full_original_parent_is_retained_on_unsplittable_clause():
     result = semantic_atomize([source], Model({"atoms": []}))
     assert result.atoms == [source]
     assert result.trace()["atoms_total"] == 1
+
+
+
+def test_disabled_semantic_atomization_keeps_whole_clause_without_model_calls():
+    source = parent()
+    model = Model(proposed())
+    result = semantic_atomize([source], model, enabled=False)
+    assert result.atoms == [source]
+    assert result.model_calls == model.calls == 0
+    assert result.fallback_reasons == {"disabled_by_config": 1}
+    assert not result.degraded
