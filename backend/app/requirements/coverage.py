@@ -200,6 +200,12 @@ def _object_ids(text: str) -> set[str]:
     return {value for value in _extract_identifiers(text) if _OBJECT_ID_RE.fullmatch(value)}
 
 
+_OPERATING_MODE_RE = re.compile(
+    r"\b(нормальн|послеаварийн|аварийн|ремонтн)\w*\s+режим\w*\b",
+    re.IGNORECASE,
+)
+
+
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
     """Conservative subject gate for independent conflict candidates.
 
@@ -207,6 +213,10 @@ def scope_overlap(tu_text: str, znp_text: str) -> bool:
     meaningful non-numeric words in common; do not infer object identity.
     """
     from app.requirements.tools import _content_tokens
+    required_modes = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(tu_text)}
+    stated_modes = {mode.casefold() for mode in _OPERATING_MODE_RE.findall(znp_text)}
+    if required_modes and stated_modes and required_modes.isdisjoint(stated_modes):
+        return False
     tu_ids = _object_ids(tu_text)
     znp_ids = _object_ids(znp_text)
     if tu_ids and not (tu_ids & znp_ids):

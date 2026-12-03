@@ -237,3 +237,15 @@ def test_service_clauses_are_recognised_but_not_removed_by_extraction():
         make_fragment(1, 0, "Основание: заявка на технологическое присоединение № 123."),
     ])
     assert len(clauses) == 1  # filtering is the caller's decision (router)
+
+
+def test_unnumbered_obligation_after_title_before_first_number_is_retained():
+    fragments = [
+        make_fragment(1, 0, "Технические условия"),
+        make_fragment(1, 1, "Предусмотреть независимое управление резервным генератором."),
+        make_fragment(1, 2, "1.1. Установить защиту трансформатора."),
+    ]
+    clauses = extract_clauses(fragments)
+    assert any(c.text == fragments[1].text and c.fragment_id == fragments[1].id
+               for c in clauses)
+    assert any(c.clause_number == "1.1" for c in clauses)

@@ -1134,6 +1134,7 @@ class ZnPFirstAgent:
                 all_obligations_covered(obligation_checks)
                 and bool(supported or partial)
                 and not matching_limited
+                and primary_checked == len(znp_clauses)
                 and requirement.id not in incomplete_targeted_requirements
                 # Each obligation was checked against its OWN cited evidence.
                 # Rechecking the concatenated text of different objects as one
@@ -1276,6 +1277,7 @@ class ZnPFirstAgent:
                 "embedding": self.embedder.status(),
                 "degraded": (
                     not model_available or targeted_limit_hit or matching_limited
+                    or primary_checked != len(znp_clauses)
                     or bool(incomplete_targeted_requirements) or audit_failed
                     or bool(coverage_summary["unreviewed"])
                 ),

@@ -188,3 +188,21 @@ def test_parallel_matching_keeps_links_and_overlaps_requests():
         f"znp-{i}" for i in range(1, 9)
     ]
     assert len(result.checked_requirements[0].validation_details["matches"]) == 8
+
+
+def test_different_explicit_operating_modes_cannot_support_requirement():
+    tu = requirement("1.1. Для линии КЛ-12 110 кВ предусмотреть защиту в послеаварийном режиме.")
+    zn = atom(1, "2.1. Для линии КЛ-12 110 кВ предусмотрена защита в нормальном режиме.")
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "supports", "confidence": 0.95,
+                 "tu_quote": tu.text, "znp_quote": zn.text}, 1.0,
+    )
+    assert link is not None
+    assert link["relation"] == "partial"
+    assert not link["scope_consistent"]
+    same = atom(2, "2.2. Для линии КЛ-12 110 кВ предусмотрена защита в послеаварийном режиме.")
+    link = ZnPFirstAgent._validated_link(
+        same, tu, {"relation": "supports", "confidence": 0.95,
+                   "tu_quote": tu.text, "znp_quote": same.text}, 1.0,
+    )
+    assert link is not None and link["scope_consistent"]

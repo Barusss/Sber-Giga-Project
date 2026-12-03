@@ -455,8 +455,22 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
                   if re.search(r"\bглавный\s+инженер\b", text, re.I)}
         if len(addressed & signed) >= 2:
             return []
-    if preamble is not None and (conservative or _keep_preamble(preamble)):
-        drafts.insert(0, preamble)
+    if preamble is not None:
+        if conservative or _keep_preamble(preamble):
+            drafts.insert(0, preamble)
+        elif not conservative:
+            # A title or a short lead-in must not suppress a standalone
+            # obligation before the first numbered clause.
+            directives = [
+                _Draft(
+                    clause_number=f"Без номера {fragment.position}",
+                    sections=[(fragment, text)], section_path=fragment.section_path,
+                )
+                for fragment, text in preamble.sections
+                if re.match(r"^(?:предусмотр\w*|обеспеч\w*|выполн\w*|"
+                            r"установить|не\s+допуска\w*)\b", text, re.I)
+            ]
+            drafts[0:0] = directives
 
     clauses: list[Clause] = []
     for draft in drafts:

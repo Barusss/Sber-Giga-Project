@@ -393,3 +393,23 @@ def test_pdf_layout_is_localized_in_full_routes(client, monkeypatch):
         assert len(client.get(f"{base}/{pair['id']}/runs").json()) == 2
     finally:
         session.close()
+
+
+def test_incomplete_primary_matching_preserves_current_snapshot(client, monkeypatch):
+    project_id, docs = prepare(client, monkeypatch)
+    url = f"/api/v1/projects/{project_id}/comparisons"
+    pair = client.post(url, json={"pairs": [{
+        "tu_document_id": docs["tu"][0],
+        "znp_document_id": docs["znp"][0],
+    }]}).json()[0]
+    runs_url = f"{url}/{pair['id']}/runs"
+    first = client.post(runs_url)
+    assert first.status_code == 200
+    def invalid_reply(self, **kwargs):
+        return {"unexpected": True}
+    monkeypatch.setattr("app.ai.deepseek.DeepSeekClient.complete_json", invalid_reply)
+    response = client.post(runs_url)
+    assert response.status_code == 503
+    assert "matching_incomplete:1" in response.json()["detail"]
+    assert len(client.get(runs_url).json()) == 1
+    assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == first.json()["run"]["id"]

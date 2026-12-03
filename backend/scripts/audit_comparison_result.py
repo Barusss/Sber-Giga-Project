@@ -100,7 +100,9 @@ def audit(raw, expected_tu=None, expected_znp=None):
                 errors.append(
                     f"Supports with parameter mismatch: {link.get('link_id')}"
                 )
-            quote = _normal(link.get("quote"))
+            quote = _normal(link.get("znp_quote") or link.get("quote"))
+            if "param_check" not in link or "warnings" not in link:
+                notes.append(f"Link diagnostics incomplete: {atom.get('atom_id')}")
             if not quote:
                 errors.append(f"Supports without ZnP quote: {link.get('link_id')}")
             elif sources and not any(

@@ -900,11 +900,10 @@ def analyze_project_requirements(
     response.trace_info["llm_usage"] = llm_ledger.trace()
     if response.trace_info["llm_usage"]["limit_reached"]:
         response.trace_info["degraded"] = True
-    coverage_unreviewed = (
-        (response.trace_info.get("comparison_stages") or {})
-        .get("coverage", {}).get("unreviewed", 0)
-    )
-    if coverage_unreviewed or response.trace_info.get("model_failure_kind") in {
+    stages = response.trace_info.get("comparison_stages") or {}
+    coverage_unreviewed = stages.get("coverage", {}).get("unreviewed", 0)
+    matching_unreviewed = stages.get("matching", {}).get("unreviewed", 0)
+    if coverage_unreviewed or matching_unreviewed or response.trace_info.get("model_failure_kind") in {
         "DeepSeekConnectionError", "DeepSeekAPIError", "DeepSeekResponseError"
     }:
         # Fail before any new result is committed, but preserve diagnostic
@@ -912,12 +911,16 @@ def analyze_project_requirements(
         detail = _report_failed_ai_comparison(
             response.trace_info, llm_ledger, mode="full",
         )
-        if coverage_unreviewed and not response.trace_info.get("model_failure_kind"):
-            detail = f"coverage_incomplete:{coverage_unreviewed}"
+        if not response.trace_info.get("model_failure_kind"):
+            if matching_unreviewed:
+                detail = f"matching_incomplete:{matching_unreviewed}"
+            elif coverage_unreviewed:
+                detail = f"coverage_incomplete:{coverage_unreviewed}"
         diagnostics.record(
             "comparison.persistence_blocked",
             failure_kind=response.trace_info.get("model_failure_kind"),
             coverage_unreviewed=coverage_unreviewed,
+            matching_unreviewed=matching_unreviewed,
             llm_usage=llm_ledger.trace(),
         )
         raise HTTPException(
