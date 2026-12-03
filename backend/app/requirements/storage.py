@@ -13,6 +13,7 @@ from app.core.models import (
 )
 from app.requirements.extraction import normalize_clause_text
 from app.requirements.schemas import (
+    requirement_stats,
     CheckRequirementsResponse, ConfirmRequirementRequest, RequirementCategory,
     RequirementCheckItem, RequirementStatus, TURequirement, ZNPClause,
 )
@@ -434,10 +435,5 @@ def load_project_requirements(db: Session, project_id: str, tu_document_id: str 
             )
         )
 
-    stats = {
-        "fulfilled": sum(1 for item in items if item.status == RequirementStatus.fulfilled),
-        "missing": sum(1 for item in items if item.status == RequirementStatus.missing),
-        "needs_review": sum(1 for item in items if item.status == RequirementStatus.needs_review),
-        "total": len(items),
-    }
+    stats = requirement_stats(item.status for item in items)
     return CheckRequirementsResponse(checked_requirements=items, stats=stats, trace_info=None)

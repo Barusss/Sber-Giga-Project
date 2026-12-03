@@ -32,6 +32,7 @@ from app.requirements.source_coverage import (
 from app.requirements.checkpoints import CheckpointedDeepSeek
 from app.ai.deepseek import DeepSeekClient
 from app.requirements.schemas import (
+    requirement_stats,
     AnalyzeProjectRequirementsRequest, ConfirmRequirementRequest, RequirementStatus,
 )
 
@@ -378,9 +379,7 @@ def confirm_run_item(project_id: str, pair_id: str, run_id: str,
                 entry["is_confirmed_by_human"] = True
                 entry["human_override_status"] = payload.status.value
                 entry["human_comment"] = payload.comment
-        stats = {key: sum(v["status"] == key for v in stored["checked_requirements"])
-                 for key in ("fulfilled", "missing", "needs_review")}
-        stored["stats"] = {**stats, "total": len(stored["checked_requirements"])}
+        stored["stats"] = requirement_stats(v["status"] for v in stored["checked_requirements"])
         run.result = stored
         db.commit()
     return {"run": _summary(run), "result": run.result}

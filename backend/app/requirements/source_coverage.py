@@ -203,7 +203,7 @@ def apply_source_coverage_guard(response, ledger: dict | None) -> None:
     first be explained or recovered, regardless of how optimistic the LLM is.
     This modifies a fresh automated response, not historical human decisions.
     """
-    from app.requirements.schemas import RequirementStatus
+    from app.requirements.schemas import RequirementStatus, requirement_stats
 
     if response.trace_info is None:
         response.trace_info = {}
@@ -236,9 +236,4 @@ def apply_source_coverage_guard(response, ledger: dict | None) -> None:
         item.validation_details = details
         downgraded += 1
     response.trace_info["source_coverage"]["downgraded_fulfilled"] = downgraded
-    response.stats = {
-        status.value: sum(
-            item.status == status for item in response.checked_requirements
-        ) for status in RequirementStatus
-    }
-    response.stats["total"] = len(response.checked_requirements)
+    response.stats = requirement_stats(item.status for item in response.checked_requirements)

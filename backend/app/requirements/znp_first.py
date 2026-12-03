@@ -28,6 +28,7 @@ from app.requirements.coverage import (
     conflict_candidates, assess_conflicts, scope_overlap,
 )
 from app.requirements.schemas import (
+    requirement_stats,
     CheckRequirementsResponse, RequirementCheckItem, RequirementStatus,
     TURequirement, ZNPClause,
 )
@@ -1151,11 +1152,7 @@ class ZnPFirstAgent:
             ))
 
         linked_atom_ids = set(atom_links)
-        stats = {
-            key: sum(item.status.value == key for item in checked)
-            for key in ("fulfilled", "missing", "needs_review")
-        }
-        stats["total"] = len(checked)
+        stats = requirement_stats(item.status for item in checked)
         diagnostics.record(
             "matching.finished",
             status_counts=stats, matched_links=accepted_total,

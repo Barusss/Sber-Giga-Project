@@ -1,3 +1,5 @@
+from collections import Counter
+from collections.abc import Iterable
 from datetime import datetime
 from dataclasses import dataclass
 from typing import List, Optional
@@ -83,6 +85,14 @@ class RequirementCheckItem(BaseModel):
 class CheckRequirementsRequest(BaseModel):
     tu_requirements: List[TURequirement]
     znp_clauses: List[ZNPClause]
+
+
+def requirement_stats(statuses: Iterable[RequirementStatus | str]) -> dict[str, int]:
+    counts = Counter(statuses)
+    return {
+        **{status.value: counts[status.value] for status in RequirementStatus},
+        "total": sum(counts.values()),
+    }
 
 
 class CheckRequirementsResponse(BaseModel):

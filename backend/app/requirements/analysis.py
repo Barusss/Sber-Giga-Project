@@ -46,6 +46,7 @@ from app.requirements.extraction import (
     is_service_clause,
 )
 from app.requirements.schemas import (
+    requirement_stats,
     AnalyzeProjectRequirementsRequest,
     CheckRequirementsResponse,
     RequirementCategory,
@@ -500,11 +501,7 @@ def _analyze_test_subset(
         result.checked_requirements, tu_by_id, znp_by_id, fragments, znp_doc.id,
     )
     # Provenance validation may downgrade a status; recompute the snapshot stats.
-    result.stats = {
-        status.value: sum(row.status == status for row in result.checked_requirements)
-        for status in RequirementStatus
-    }
-    result.stats["total"] = len(result.checked_requirements)
+    result.stats = requirement_stats(row.status for row in result.checked_requirements)
     if result.trace_info is None:
         result.trace_info = {}
     apply_source_coverage_guard(
@@ -1134,11 +1131,7 @@ def analyze_project_requirements(
     if response.trace_info is None:
         response.trace_info = {}
     response.trace_info["analysis"] = analysis
-    response.stats = {
-        status.value: sum(item.status == status for item in response.checked_requirements)
-        for status in RequirementStatus
-    }
-    response.stats["total"] = len(response.checked_requirements)
+    response.stats = requirement_stats(item.status for item in response.checked_requirements)
     completed = db.get(RequirementAnalysis, (tu_doc.id, znp_doc.id))
     if completed is None:
         completed = RequirementAnalysis(tu_document_id=tu_doc.id, znp_document_id=znp_doc.id)

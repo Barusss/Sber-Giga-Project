@@ -8,6 +8,7 @@ from uuid import uuid4
 from app.ai.deepseek import DeepSeekClient, DeepSeekError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.schemas import (
+    requirement_stats,
     CheckRequirementsResponse,
     LLMVerificationDecision,
     RequirementCheckItem,
@@ -164,12 +165,7 @@ class RequirementsAgent:
             if progress_callback:
                 progress_callback("verifying", index, total, None)
 
-        stats = {
-            "fulfilled": sum(1 for i in checked_items if i.status == RequirementStatus.fulfilled),
-            "missing": sum(1 for i in checked_items if i.status == RequirementStatus.missing),
-            "needs_review": sum(1 for i in checked_items if i.status == RequirementStatus.needs_review),
-            "total": len(checked_items),
-        }
+        stats = requirement_stats(item.status for item in checked_items)
         elapsed_ms = round((time.perf_counter() - started_at) * 1000, 2)
 
         return CheckRequirementsResponse(
