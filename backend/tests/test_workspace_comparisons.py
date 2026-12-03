@@ -104,6 +104,7 @@ def test_full_run_budget_guard_refuses_before_model_and_keeps_history(client, mo
     )
     monkeypatch.setattr(settings, "requirements_llm_max_calls", 1)
     monkeypatch.setattr(settings, "requirements_llm_atomization_calls", 1)
+    monkeypatch.setattr(settings, "requirements_semantic_atomization_enabled", True)
 
     def should_never_run(self, *, system_prompt, user_prompt):
         raise AssertionError("Budget preflight must run before DeepSeek")
@@ -216,6 +217,9 @@ def test_legacy_comparison_is_visible_with_saved_result(client, monkeypatch):
 
 def test_workspace_persists_deepseek_atomization_trace(client, monkeypatch):
     import json
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "requirements_semantic_atomization_enabled", True)
 
     from app.documents.parser import ExtractedBlock
 

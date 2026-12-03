@@ -313,3 +313,81 @@ def test_coverage_independently_rejects_unsafe_link_even_if_scope_flag_is_true()
              "scope_consistent": True, "warnings": []}
     result = assess_coverage(req, build_obligations(req)[0], [entry], PositiveAI())
     assert result["status"] == "needs_review"
+
+
+def test_parallel_contradiction_audit_overlaps_and_preserves_results():
+    from threading import Barrier, Lock
+
+    class Model(PositiveAI):
+        def __init__(self, parallelism, fail=False):
+            self.barrier = Barrier(4, timeout=5) if parallelism > 1 else None
+            self.lock = Lock()
+            self.active = self.peak = 0
+            self.fail = fail
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "znp_atom" in payload:
+                text = payload["znp_atom"]["text"]
+                return {"links": [{
+                    "requirement_id": candidate["requirement_id"],
+                    "relation": "supports", "confidence": 0.95,
+                    "tu_quote": candidate["text"], "znp_quote": text,
+                } for candidate in payload["tu_candidates"]
+                    if candidate["text"].split(". ", 1)[1] == text.split(". ", 1)[1]],
+                    "search_more": False}
+            if "requirement" in payload and "candidates" in payload:
+                with self.lock:
+                    self.active += 1
+                    self.peak = max(self.peak, self.active)
+                try:
+                    if self.barrier is not None:
+                        self.barrier.wait()
+                    req = payload["requirement"]
+                    if self.fail and req["id"] == "tu-2":
+                        raise DeepSeekError("Audit unavailable")
+                    return {"conflicts": [
+                        {"atom_id": c["atom_id"], "tu_quote": req["text"],
+                         "znp_quote": c["text"], "reasoning": "Несовпадение напряжения"}
+                        for c in payload["candidates"]
+                    ], "uncertain_ids": []}
+                finally:
+                    with self.lock:
+                        self.active -= 1
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    requirements, atoms = [], []
+    for i in range(1, 5):
+        body = f"Для линии КЛ-{i} предусмотреть напряжение {i * 10} кВ."
+        req = requirement(f"1.{i}. {body}")
+        req.id = f"tu-{i}"
+        req.clause_number = f"1.{i}"
+        requirements.append(req)
+        atoms.append(atom(i, f"2.{i}. {body}"))
+        atoms.append(atom(i + 4, f"3.{i}. Для линии КЛ-{i} предусмотреть напряжение {i * 10 + 5} кВ."))
+
+    def run(parallelism, fail=False):
+        model = Model(parallelism, fail)
+        response = ZnPFirstAgent(ai_client=model, embedder=EmbeddingService(enabled=False),
+                                 parallelism=parallelism, targeted_enabled=False).verify_all(
+            requirements, atoms
+        )
+        return model, response
+
+    serial_model, serial = run(1)
+    parallel_model, parallel = run(4)
+    assert serial_model.peak == 1
+    assert parallel_model.peak == 4
+    def audit_results(response):
+        return [(item.requirement.id, item.status.value,
+                 item.validation_details["contradiction_audit"])
+                for item in response.checked_requirements]
+    assert audit_results(serial) == audit_results(parallel)
+    assert parallel.trace_info["independent_conflict_links"] == 4
+    assert parallel.stats["fulfilled"] == 0
+    failed_model, failed = run(4, fail=True)
+    assert failed_model.peak == 4
+    assert failed.trace_info["independent_conflict_links"] == 3
+    assert failed.stats["fulfilled"] == 0
+    failed_audit = failed.checked_requirements[1].validation_details["contradiction_audit"]
+    assert not failed_audit["complete"] and failed_audit["uncertain_atom_ids"]

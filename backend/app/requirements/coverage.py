@@ -219,8 +219,8 @@ _MAIN_SUPPLY_OUTAGE_RE = re.compile(
     re.IGNORECASE,
 )
 _ACTION_RE = re.compile(
-    r"\b(?:(не)\s+)?(предусмотр|установ|обеспеч|примен|использ|выполн)"
-    r"(?:еть|ивать|ять|ить|ать|ено|ена|ены|ен|ивается|иваются|ается|аются|ен[аоы]?)\b",
+    r"\b(?:(не)\s+)?(предусмотр|предусматр|установ|обеспеч|примен|использ|выполн)"
+    r"(?:еть|ивать|овать|ять|ить|ать|ено|ена|ены|ен|ивается|иваются|ается|аются|ен[аоы]?)\b",
     re.IGNORECASE,
 )
 
@@ -249,7 +249,10 @@ def prescription_conflict(tu_text: str, znp_text: str) -> bool:
     def actions(text):
         result = {}
         for negated, action in _ACTION_RE.findall(text):
-            result.setdefault(action.casefold(), set()).add(bool(negated))
+            key = action.casefold()
+            if key == "предусматр":
+                key = "предусмотр"
+            result.setdefault(key, set()).add(bool(negated))
         return result
 
     required, stated = actions(tu_text), actions(znp_text)

@@ -1,5 +1,5 @@
 export type AnalysisTrace = {
-  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number}
+  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>}
   source_coverage?: {
     schema: string
     total_fragments: number
@@ -189,6 +189,7 @@ export function AnalysisFallbackNotice({trace, items}: {
         : 'Часть требований не проходила анализ ИИ'
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>
+    {((trace?.source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (trace?.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) && <p>OCR: требуется визуальная проверка знака между числами (+ может быть ошибочно распознанным ±). Автоматическая замена не выполнялась.</p>}
     {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. Автоматические подтверждения отключены.</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.

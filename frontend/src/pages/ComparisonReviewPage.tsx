@@ -17,7 +17,7 @@ type SourceCoveragePreflight = {
   available: boolean
   complete: boolean
   total_fragments?: number
-  tu_source_coverage?: {complete: boolean; total_fragments: number; unclassified_count: number}|null
+  tu_source_coverage?: {complete: boolean; total_fragments: number; unclassified_count: number; review_hint_counts?: Record<string, number>}|null
   unclassified_count: number
   unclassified_by_block_type?: Record<string, number>
   review_hint_counts?: Record<string, number>
@@ -354,6 +354,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           а не разрешение исключить их.</>}
         Полная сверка потребует подтверждения этих ограничений перед платным запуском.
       </p>}
+    {sourceCoverage && ((sourceCoverage.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (sourceCoverage.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) &&
+      <p className="workspace-analysis-note">OCR: знак между числами может быть распознан неверно (+ вместо ±). Сверьте его с изображением страницы. Исходный распознанный текст не изменён.</p>}
     {sourceCoverage?.tu_source_coverage && !sourceCoverage.tu_source_coverage.complete &&
       <p className="workspace-analysis-note">ТУ: {sourceCoverage.tu_source_coverage.unclassified_count} из {sourceCoverage.tu_source_coverage.total_fragments} фрагментов не классифицированы. Полнота ТУ не подтверждена.</p>}
     {sourceCoverage && !sourceCoverage.available &&
