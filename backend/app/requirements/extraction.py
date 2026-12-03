@@ -374,7 +374,9 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
                 and (_unnumbered_pdf_technical(fragment, text)
                      or (block_type == "paragraph" and _LEADING_DIRECTIVE_RE.match(text))
                      or (conservative and title_section and block_type == "paragraph"
-                         and not _TITLE_PREAMBLE_RE.search(text)))):
+                         and re.search(r"\b(?:предусмотрен[аоы]?|предусматривается|"
+                                       r"обеспечен[аоы]?|установлен[аоы]?|выполнен[аоы]?)\b",
+                                       text, re.I)))):
             # Do not exit the skipped service block for subsequent fragments,
             # and do not glue this statement to either adjacent requirement.
             drafts.append(_Draft(
