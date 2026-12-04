@@ -34,6 +34,7 @@ class TrackedRequirementsLLM:
         matching_limit: int = 120,
         coverage_limit: int = 65,
         contradictions_limit: int = 15,
+        source_recovery_limit: int = 0,
     ) -> None:
         self._lock = RLock()
         self.model = model
@@ -43,6 +44,7 @@ class TrackedRequirementsLLM:
         self.max_calls = max_calls
         self.phase_limits = {
             "atomization": atomization_limit,
+            "source_recovery": source_recovery_limit,
             "targeted": targeted_limit,
             "matching": matching_limit,
             "coverage": coverage_limit,
@@ -80,6 +82,8 @@ class TrackedRequirementsLLM:
             return "other"
         if not isinstance(payload, dict):
             return "other"
+        if payload.get("phase") == "source_recovery":
+            return "source_recovery"
         if "clause_text" in payload:
             return "atomization"
         if "obligation" in payload:

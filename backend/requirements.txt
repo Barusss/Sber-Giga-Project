@@ -1,4 +1,6 @@
 fastapi>=0.115,<1
+# FastAPI 0.165.1 passes positional arguments to get_logger; API 1.46 changed that contract.
+opentelemetry-api==1.45.3
 uvicorn[standard]>=0.30,<1
 sqlalchemy>=2.0,<3
 alembic>=1.13,<2

@@ -23,16 +23,19 @@ class FullRunBudgetPlan:
     targeted_limit: int
     matching_batches: int
     targeted_enabled: bool
+    source_recovery_planned: int = 0
+    recovered_znp_max: int = 0
+    recovered_tu_max: int = 0
 
     @property
     def initial_matching_baseline(self) -> int:
         # Assumption: each original ZnP atom has at least one TU candidate,
         # requiring one mandatory matching call. Splitting can increase this.
-        return self.znp_source_atoms
+        return self.znp_source_atoms + self.recovered_znp_max
 
     @property
     def first_pass_baseline(self) -> int:
-        return self.atomization_eligible + self.initial_matching_baseline
+        return self.atomization_eligible + self.initial_matching_baseline + self.source_recovery_planned
 
     @property
     def blockers(self) -> list[str]:
@@ -57,7 +60,7 @@ class FullRunBudgetPlan:
                 "targeted_cap_may_limit_reverse_search:"
                 f"{self.targeted_limit}<{self.tu_requirements}"
             )
-        if self.max_calls < self.first_pass_baseline + self.obligations:
+        if self.max_calls < self.first_pass_baseline + self.obligations + self.recovered_tu_max:
             warnings.append(
                 "global_cap_may_limit_coverage:"
                 f"{self.max_calls}<{self.first_pass_baseline + self.obligations}"
@@ -73,7 +76,7 @@ class FullRunBudgetPlan:
             "warnings": self.warnings,
             "assumptions": (
                 "Baseline assumes one matching request per unsplit source atom "
-                "and all eligible atomization attempts. Actual calls vary with "
+                "and all eligible atomization attempts, planned source reviews, and possible extra matching. Actual calls vary with "
                 "retrieval candidates, splitting, coverage, targeted and retries."
             ),
         }
@@ -95,6 +98,8 @@ def plan_full_run(
     *, tu_clauses, znp_source_atoms: int, atomization_eligible: int,
     max_calls: int, atomization_limit: int, targeted_limit: int,
     matching_batches: int, targeted_enabled: bool = True,
+    source_recovery_planned: int = 0, recovered_znp_max: int = 0,
+    recovered_tu_max: int = 0,
 ) -> FullRunBudgetPlan:
     obligations = 0
     for index, clause in enumerate(tu_clauses, start=1):
@@ -115,4 +120,7 @@ def plan_full_run(
         targeted_limit=targeted_limit,
         matching_batches=matching_batches,
         targeted_enabled=targeted_enabled,
+        source_recovery_planned=source_recovery_planned,
+        recovered_znp_max=recovered_znp_max,
+        recovered_tu_max=recovered_tu_max,
     )

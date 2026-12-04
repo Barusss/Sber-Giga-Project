@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     requirements_llm_max_calls: int = Field(default=250, ge=1)
     requirements_llm_atomization_calls: int = Field(default=40, ge=0)
     requirements_semantic_atomization_enabled: bool = False
+    requirements_source_recovery_enabled: bool = False
+    requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
     requirements_llm_parallelism: int = Field(default=1, ge=1, le=50)
     requirements_llm_targeted_calls: int = Field(default=35, ge=0)
 

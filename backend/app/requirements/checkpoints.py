@@ -35,6 +35,11 @@ def validate_phase_reply(phase: str, reply: dict) -> None:
     for key in required_lists.get(phase, ()):
         if not isinstance(reply.get(key), list):
             raise ValueError(f"DeepSeek returned invalid {phase} payload: missing {key}")
+    if phase == "source_recovery" and (
+        not isinstance(reply.get("fragment_id"), str)
+        or reply.get("role") not in ("technical", "metadata", "uncertain")
+    ):
+        raise ValueError("DeepSeek returned invalid source recovery decision")
     if phase == "coverage" and (
         not isinstance(reply.get("covered"), bool)
         or not isinstance(reply.get("object_consistent"), bool)
