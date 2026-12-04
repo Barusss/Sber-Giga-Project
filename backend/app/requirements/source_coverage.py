@@ -290,12 +290,13 @@ def source_coverage_summary(ledger: dict) -> dict:
     }
 
 
-def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp") -> None:
-    """Keep a finished AI pass visible, but NEVER auto-fulfill an incomplete ZnP.
+def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp",
+                                reviewed_fragment_ids=()) -> None:
+    """Separate local evidence verdicts from structural document completeness.
 
-    Unclassified fragments may contain crucial annex restrictions. They must
-    first be explained or recovered, regardless of how optimistic the LLM is.
-    This modifies a fresh automated response, not historical human decisions.
+    Unreviewed gaps and explicit incompleteness still block auto-confirmation.
+    A fully model-reviewed role gap is advisory, never proof that the entire
+    document was parsed correctly. Recovered evidence retains local warnings.
     """
     from app.requirements.schemas import RequirementStatus, requirement_stats
 
@@ -312,6 +313,26 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
     if not unknown and ledger["complete"] is True:
         return
     response.trace_info["degraded"] = True
+    if not unknown:
+        from app.requirements.source_recovery import HARD_REASONS
+        unresolved = set(ledger["unclassified_fragment_ids"])
+        hard = {row["fragment_id"] for row in ledger.get("records", ())
+                if row["role"] == "unclassified" and row.get("reason") in HARD_REASONS}
+        reviewed = unresolved.intersection(reviewed_fragment_ids) - hard
+        remaining = unresolved - reviewed
+        summary = response.trace_info[key]
+        summary["model_reviewed_count"] = len(reviewed)
+        summary["remaining_unreviewed_count"] = len(remaining)
+        if unresolved and not remaining and ledger.get("document_completeness") != "declared_incomplete":
+            summary["verdict_policy"] = "local_evidence_only"
+            summary["downgraded_fulfilled"] = 0
+            for item in response.checked_requirements:
+                if item.status == RequirementStatus.fulfilled:
+                    item.reasoning = ((item.reasoning or "").rstrip() +
+                        f" Локальное подтверждение; полнота {label} структурно не доказана. "
+                        "Неоднозначные роли оценены моделью, требуется проверка документа инженером.").strip()
+            return
+        summary["verdict_policy"] = "unreviewed_sources"
     downgraded = 0
     for item in response.checked_requirements:
         if item.status != RequirementStatus.fulfilled:

@@ -467,7 +467,13 @@ class ZnPFirstAgent:
         tu_requirements: list[TURequirement],
         znp_clauses: list[ZNPClause],
         progress_callback: Callable[[str, int, int, str | None], None] | None = None,
+        *,
+        secondary_znp_clauses: list[ZNPClause] | None = None,
     ) -> CheckRequirementsResponse:
+        # Unclassified raw sources stay searchable without one mandatory
+        # primary matching call per bibliographic or administrative fragment.
+        secondary = secondary_znp_clauses or []
+        search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
         validation_ms = 0.0
         def validate_link(*args, **kwargs):
@@ -494,7 +500,7 @@ class ZnPFirstAgent:
         targeted_links_total = 0
         stopped_due_to_invalid_evidence = False
         all_requirements = {item.id: item for item in tu_requirements}
-        znp_by_id = {item.id: item for item in znp_clauses}
+        znp_by_id = {item.id: item for item in search_clauses}
         model_available = True
         model_error: str | None = None
         model_failure_kind: str | None = None
@@ -731,6 +737,14 @@ class ZnPFirstAgent:
             if progress_callback:
                 progress_callback("verifying", number, len(znp_clauses), atom.clause_number)
 
+        for atom in secondary:
+            traces.append({
+                "atom_id": atom.id, "clause_number": atom.clause_number,
+                "page": atom.page, "model_checked": False,
+                "outcome": "secondary_source_candidate", "candidates": [],
+                "proposed_links": 0, "validated_links": 0,
+                "rejected_links": {}, "steps": [],
+            })
         traces_by_atom = {trace["atom_id"]: trace for trace in traces}
         # Complete coverage is assessed per TU obligation, not from one merged
         # similarity score. We first look for gaps, then perform a targeted
@@ -752,10 +766,10 @@ class ZnPFirstAgent:
         # Build the reverse-side semantic candidates once; if local embeddings
         # are unavailable, targeted retrieval falls back to lexical ranking.
         znp_vectors = (
-            self.embedder.embed_documents([atom.text for atom in znp_clauses])
-            if self.targeted_enabled and znp_clauses and self.embedder.enabled else []
+            self.embedder.embed_documents([atom.text for atom in search_clauses])
+            if self.targeted_enabled and search_clauses and self.embedder.enabled else []
         )
-        if len(znp_vectors) != len(znp_clauses) or not self.embedder.enabled:
+        if len(znp_vectors) != len(search_clauses) or not self.embedder.enabled:
             znp_vectors = None
 
 
@@ -783,8 +797,8 @@ class ZnPFirstAgent:
                     self.embedder.embed_query(query) if znp_vectors is not None else None
                 )
                 suggestions = tool_search_znp_clauses(
-                    query, znp_clauses,
-                    top_k=min(len(znp_clauses), self.batch_size * 2),
+                    query, search_clauses,
+                    top_k=min(len(search_clauses), self.batch_size * 2),
                     query_embedding=query_vector,
                     clause_embeddings=znp_vectors if self.embedder.enabled else None,
                 )
@@ -1088,7 +1102,7 @@ class ZnPFirstAgent:
             progress_callback("audit", 0, len(tu_requirements), None)
         def audit_candidates(requirement):
             covered = all_obligations_covered(coverage_results[requirement.id])
-            return (conflict_candidates(requirement, znp_clauses)
+            return (conflict_candidates(requirement, search_clauses)
                     if covered and links.get(requirement.id) else [])
 
         def audit_inputs():
@@ -1326,6 +1340,7 @@ class ZnPFirstAgent:
                                      'link_validation': round(validation_ms, 3)},
                 "znp_atoms_processed": len(znp_clauses),
                 "znp_atoms_total": len(znp_clauses),
+                "secondary_source_candidates": len(secondary),
                 "links_total": sum(len(entries) for entries in links.values()),
                 "tu_obligations_total": sum(len(items) for items in obligations.values()),
                 "targeted_model_calls": targeted_calls,
@@ -1367,7 +1382,7 @@ class ZnPFirstAgent:
                         if trace["steps"] else 0
                     ),
                     "links": atom_links.get(atom.id, []),
-                } for atom, trace in zip(znp_clauses, traces)],
+                } for atom, trace in zip(search_clauses, traces)],
                 "matching_limit_reached": matching_limited,
                 "primary_parallelism": self.parallelism,
                 "coverage_parallelism": self.parallelism,

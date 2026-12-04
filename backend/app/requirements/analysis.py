@@ -27,12 +27,14 @@ from app.core.models import (
     TURequirement as DBTURequirement,
 )
 from app.ai import diagnostics
+from app.ai.deepseek import DeepSeekError
 from app.requirements.atomization import atomize_fragments, atomize_document
 from app.requirements.source_coverage import (
     source_coverage_ledger, source_coverage_summary,
     apply_source_coverage_guard, tu_clause_sources,
 )
 from app.requirements.semantic_atomization import semantic_atomize, atomization_workload
+from app.requirements.source_recovery import source_candidates, planned_candidates, review_candidates
 from app.requirements.budget_planning import plan_full_run
 from app.requirements.preview_selection import select_technical_preview
 from app.requirements.tools import _list_items
@@ -608,7 +610,7 @@ def analyze_project_requirements(
         tu_longest=max((len(x.text) for x in tu_raw), default=0),
         znp_longest=max((len(x.text) for x in znp_raw), default=0),
     )
-    if not tu_raw or not znp_raw:
+    if (not tu_raw or not znp_raw) and (payload.test_mode or not settings.requirements_source_recovery_enabled):
         raise HTTPException(422, "No useful TU requirements or ZNP clauses extracted; check OCR and document structure")
     if progress_callback:
         progress_callback("preparing", 0, len(tu_raw), None)
@@ -649,11 +651,25 @@ def analyze_project_requirements(
         )
         # Missing structural roles are a diagnostic, not an admission gate.
         # The result guard still protects incomplete evidence.
+    tu_fragments = db.scalars(select(Fragment).where(
+        Fragment.document_id == tu_doc.id
+    ).order_by(Fragment.page, Fragment.position)).all()
+    fragments_by_id.update({fragment.id: fragment for fragment in tu_fragments})
+    candidates = [
+        *source_candidates(tu_fragments, tu_coverage, side="tu",
+                           layout_unverified=requires_pdf_layout_review(tu_doc)),
+        *source_candidates(znp_fragments, source_coverage, side="znp",
+                           layout_unverified=requires_pdf_layout_review(znp_doc)),
+    ]
+    recovery_limit = (settings.requirements_llm_source_recovery_calls
+                      if settings.requirements_source_recovery_enabled else 0)
+    recovery_plan = planned_candidates(candidates, recovery_limit)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
         atomization_limit=settings.requirements_llm_atomization_calls,
         targeted_limit=settings.requirements_llm_targeted_calls,
+        source_recovery_limit=recovery_limit,
     )
     agent.ai = llm_ledger
     agent.parallelism = settings.requirements_llm_parallelism
@@ -673,6 +689,9 @@ def analyze_project_requirements(
         targeted_limit=llm_ledger.phase_limits["targeted"],
         matching_batches=agent.max_batches,
         targeted_enabled=agent.targeted_enabled,
+        source_recovery_planned=len(recovery_plan),
+        recovered_znp_max=sum(item.side == "znp" for item in recovery_plan),
+        recovered_tu_max=sum(item.side == "tu" for item in recovery_plan),
     )
     diagnostics.record("comparison.budget_preflight", **plan.as_dict())
     if plan.blockers:
@@ -682,11 +701,51 @@ def analyze_project_requirements(
         )
         raise HTTPException(status_code=422, detail=plan.refusal_message())
 
+    try:
+        roles = review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism)
+    except DeepSeekError as exc:
+        raise HTTPException(503, "Source role review interrupted; no new result saved") from exc
+    reviewed = {"tu": set(), "znp": set()}
+    secondary_atoms = []
+    recovered_znp = []
+    recovered_tu_count = 0
+    for candidate in candidates:
+        role = roles.get(candidate.fragment_id, "uncertain")
+        if role in ("technical", "metadata"):
+            reviewed[candidate.side].add(candidate.fragment_id)
+        if role == "technical":
+            if candidate.side == "tu":
+                clause = _clause_from_atom(candidate.atom)
+                tu_raw.append(clause)
+                tu_atoms[(clause.clause_number, clause.text)] = candidate.atom
+                recovered_tu_count += 1
+            else:
+                recovered_znp.append(candidate.atom)
+        elif candidate.side == "znp":
+            # Even a model-classified metadata fragment stays in reverse
+            # retrieval and independent contradiction search.
+            secondary_atoms.append(candidate.atom)
+    recovery_trace = {
+        "enabled": settings.requirements_source_recovery_enabled,
+        "planned": len(recovery_plan),
+        "reviewed": len(roles),
+        "technical": sum(role == "technical" for role in roles.values()),
+        "metadata": sum(role == "metadata" for role in roles.values()),
+        "uncertain": sum(role == "uncertain" for role in roles.values()),
+        "recovered_tu": recovered_tu_count,
+        "recovered_znp": len(recovered_znp),
+        "secondary_znp": len(secondary_atoms),
+        "roles": roles,
+    }
+    diagnostics.record("comparison.source_recovery", **{
+        key: value for key, value in recovery_trace.items() if key != "roles"
+    })
+
     if znp_fragments:
         atomization_started = perf_counter()
         semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=settings.requirements_semantic_atomization_enabled)
         atomization_ms = (perf_counter()-atomization_started)*1000
-        conservative_atoms = semantic_result.atoms
+        conservative_atoms = [*semantic_result.atoms, *recovered_znp]
         atomization_trace = semantic_result.trace()
         diagnostics.record("comparison.atomization_complete", **atomization_trace)
         znp_raw = [_clause_from_atom(atom) for atom in conservative_atoms]
@@ -694,6 +753,9 @@ def analyze_project_requirements(
             raise HTTPException(
                 422, "No traceable ZnP statements extracted; check document structure"
             )
+
+    if not tu_raw or not znp_raw:
+        raise HTTPException(422, "No useful TU requirements or ZNP clauses extracted after source review")
 
     existing_requirements = db.scalars(
         select(DBTURequirement).where(DBTURequirement.project_id == project_id,
@@ -849,6 +911,12 @@ def analyze_project_requirements(
         znp_clauses[clause_id] = clause
         znp_schemas.append(_znp_schema(clause_id, clause, atom))
 
+    secondary_schemas = []
+    for atom in secondary_atoms:
+        clause = _clause_from_atom(atom)
+        znp_clauses[atom.id] = clause
+        secondary_schemas.append(_znp_schema(atom.id, clause, atom))
+
     llm_ledger.configure_full_run_limits(
         atom_count=len(znp_schemas),
         obligation_count=sum(len(build_obligations(item)) for item in tu_schemas),
@@ -863,10 +931,13 @@ def analyze_project_requirements(
     )
     agent.bind_source_document(znp_doc.id, fragments_by_id)
     verification_started = perf_counter()
-    response = (
-        agent.verify_all(tu_schemas, znp_schemas, progress_callback=progress_callback)
-        if progress_callback else agent.verify_all(tu_schemas, znp_schemas)
-    )
+    verify_kwargs = {}
+    if progress_callback:
+        verify_kwargs["progress_callback"] = progress_callback
+    if secondary_schemas:
+        verify_kwargs["secondary_znp_clauses"] = secondary_schemas
+    response = agent.verify_all(tu_schemas, znp_schemas, **verify_kwargs)
+    znp_schemas.extend(secondary_schemas)
     verification_finished = perf_counter()
     diagnostics.record(
         "comparison.verification_complete",
@@ -877,8 +948,9 @@ def analyze_project_requirements(
     )
     if response.trace_info is None:
         response.trace_info = {}
-    apply_source_coverage_guard(response, source_coverage)
-    apply_source_coverage_guard(response, tu_coverage, side="tu")
+    response.trace_info["source_recovery"] = recovery_trace
+    apply_source_coverage_guard(response, source_coverage, reviewed_fragment_ids=reviewed["znp"])
+    apply_source_coverage_guard(response, tu_coverage, side="tu", reviewed_fragment_ids=reviewed["tu"])
     if atomization_trace is not None:
         response.trace_info["atomization"] = atomization_trace
         if atomization_trace["degraded"]:
