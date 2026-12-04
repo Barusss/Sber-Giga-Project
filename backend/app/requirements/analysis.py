@@ -647,28 +647,8 @@ def analyze_project_requirements(
                 source_coverage,
             ).items() if key != "unclassified_fragment_ids"},
         )
-        if (source_coverage["unclassified_count"] > 0
-                and not payload.allow_incomplete_sources):
-            # Stop BEFORE semantic atomization, retrieval and the first
-            # paid call. UI and API users must knowingly authorize an
-            # incomplete (never auto-fulfilled) report.
-            count = source_coverage["unclassified_count"]
-            diagnostics.record(
-                "comparison.source_coverage_blocked",
-                unclassified_count=count, no_paid_calls=True,
-            )
-            raise HTTPException(
-                422,
-                f"ZnP source coverage incomplete: {count} unclassified "
-                "fragments. No DeepSeek calls were made. "
-                "Review source coverage or explicitly set "
-                "allow_incomplete_sources=true to continue with "
-                "automatic fulfilled verdicts disabled.",
-            )
-    if tu_coverage is not None and tu_coverage["unclassified_count"] and not payload.allow_incomplete_sources:
-        raise HTTPException(422, f"TU source coverage incomplete: {tu_coverage['unclassified_count']} unclassified fragments. "
-                            "No DeepSeek calls were made. Review source coverage or explicitly set "
-                            "allow_incomplete_sources=true to continue with automatic fulfilled verdicts disabled.")
+        # Missing structural roles are a diagnostic, not an admission gate.
+        # The result guard still protects incomplete evidence.
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,

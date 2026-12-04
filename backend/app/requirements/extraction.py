@@ -453,6 +453,16 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             pending_heading = None
         elif current is not None:
             current.sections.append((fragment, text))
+        elif (block_type == "paragraph" and index > 0
+                and (is_table_caption(ordered[index - 1].text)
+                     or is_table_description(ordered[index - 1].text))):
+            current = _Draft(
+                clause_number=f"Без номера {fragment.position}",
+                sections=[(fragment, text)],
+                section_path=fragment.section_path,
+                warnings=("context_scope_requires_review",),
+            )
+            drafts.append(current)
         elif conservative and crossed_container:
             # An unnumbered row/comment is still a document statement;
             # after a verified table boundary it must not vanish or inherit

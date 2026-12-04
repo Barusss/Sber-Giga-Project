@@ -782,3 +782,19 @@ def test_ocr_numeric_plus_is_preserved_but_requires_review(side):
     native = atomize_fragments("doc", [source])
     assert OCR_OPERATOR_REVIEW not in native[0].warnings
     assert source_coverage_ledger([source], native, side=side)["complete"]
+
+
+
+@pytest.mark.parametrize("conservative", [False, True])
+def test_unnumbered_technical_paragraph_after_table_caption_is_preserved(conservative):
+    fragments = [
+        fragment("intro", 1, "1.1. Требования к оборудованию."),
+        fragment("caption", 2, "Таблица 1 — Состав оборудования"),
+        fragment("requirement", 3, "Уровень тока короткого замыкания — 22,8 кА."),
+    ]
+    clauses = extract_clauses(fragments, conservative=conservative)
+    assert any("22,8 кА" in clause.text and "requirement" in clause.fragment_ids
+               for clause in clauses)
+    if conservative:
+        ledger = source_coverage_ledger(fragments, atomize_fragments("doc", fragments))
+        assert next(row for row in ledger["records"] if row["fragment_id"] == "requirement")["role"] == "atom_source"

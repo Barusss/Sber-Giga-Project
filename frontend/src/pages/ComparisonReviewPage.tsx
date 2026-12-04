@@ -266,8 +266,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
         const unclassified = audit.unclassified_count + (audit.tu_source_coverage?.unclassified_count ?? 0)
         if (unclassified > 0 && !window.confirm(
           `В ТУ и ЗнП осталось ${unclassified} исходных фрагментов без проверенной роли. ` +
-          'Они могут содержать технические требования. DeepSeek не проверит их автоматически, ' +
-          'а результат не получит автоматические подтверждения соответствия. ' +
+          'Они могут содержать технические требования. Полнота документа не подтверждена; ' +
+          'автоматические выводы будут ограничены. ' +
           'Продолжить платную сверку с этими ограничениями?'
         )) return
         allowIncompleteSources = unclassified > 0
@@ -352,7 +352,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           <> Из них {sourceCoverage.review_hint_counts?.normative_reference_candidate}
           похожи на позиции нормативного каталога — это только подсказка для проверки,
           а не разрешение исключить их.</>}
-        Полная сверка потребует подтверждения этих ограничений перед платным запуском.
+        Сверка доступна с предупреждением о полноте исходных данных.
       </p>}
     {sourceCoverage && ((sourceCoverage.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (sourceCoverage.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) &&
       <p className="workspace-analysis-note">OCR: знак между числами может быть распознан неверно (+ вместо ±). Сверьте его с изображением страницы. Исходный распознанный текст не изменён.</p>}

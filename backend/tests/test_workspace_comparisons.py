@@ -306,8 +306,7 @@ def test_source_coverage_preflight_is_read_only_and_uses_real_fragments(client, 
 
 
 
-def test_incomplete_znp_preflight_blocks_paid_model_until_explicit_consent(
-        client, monkeypatch):
+def test_incomplete_znp_preflight_is_advisory_for_full_run(client, monkeypatch):
     project_id, docs = prepare(client, monkeypatch, znp_add_unclassified=True)
     base = f"/api/v1/projects/{project_id}/comparisons"
     pair = client.post(base, json={"pairs": [{
@@ -315,28 +314,14 @@ def test_incomplete_znp_preflight_blocks_paid_model_until_explicit_consent(
         "znp_document_id": docs["znp"][0],
     }]}).json()[0]
     preflight = client.get(f"{base}/{pair['id']}/source-coverage")
-    assert preflight.status_code == 200, preflight.text
+    assert preflight.status_code == 200
     assert not preflight.json()["complete"]
     assert preflight.json()["unclassified_count"] >= 2
-
-    def forbidden_model(self, *, system_prompt, user_prompt):
-        raise AssertionError("No DeepSeek calls permitted before source consent")
-
-    monkeypatch.setattr(
-        "app.ai.deepseek.DeepSeekClient.complete_json", forbidden_model,
-    )
-    runs_url = f"{base}/{pair['id']}/runs"
-    refusal = client.post(runs_url)
-    assert refusal.status_code == 422, refusal.text
-    assert "No DeepSeek calls were made" in refusal.json()["detail"]
-    assert "allow_incomplete_sources" in refusal.json()["detail"]
-    assert client.get(runs_url).json() == []
-
-    legacy_refusal = client.post(
-        "/api/v1/requirements/analyze", json={"project_id": project_id},
-    )
-    assert legacy_refusal.status_code == 422, legacy_refusal.text
-    assert "No DeepSeek calls were made" in legacy_refusal.json()["detail"]
+    result = client.post(f"{base}/{pair['id']}/runs")
+    assert result.status_code == 201, result.text
+    report = result.json()["result"]
+    assert report["trace_info"]["degraded"]
+    assert report["stats"]["fulfilled"] == 0
 
 
 def test_authorized_incomplete_znp_run_marks_source_coverage_degraded(
@@ -447,11 +432,7 @@ def test_tu_preflight_audits_actual_extracted_requirements(client, monkeypatch):
     audit = client.get(root + "/source-coverage").json()
     assert not audit["complete"]
     assert audit["tu_source_coverage"]["unclassified_count"] >= 1
-    refusal = client.post(root + "/runs")
-    assert refusal.status_code == 422
-    assert "TU source coverage incomplete" in refusal.json()["detail"]
-    assert client.get(root + "/runs").json() == []
-    run = client.post(root + "/runs?allow_incomplete_sources=true")
+    run = client.post(root + "/runs")
     assert run.status_code == 201, run.text
     result = run.json()["result"]
     assert not result["trace_info"]["tu_source_coverage"]["complete"]
