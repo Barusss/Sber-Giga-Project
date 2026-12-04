@@ -1,7 +1,14 @@
-"""Read live official Rosstandart standard cards. Fail closed on ambiguity.
+"""Read live official Rosstandart registry cards for GOST and SP standards.
 
-No generic URLs are fetched: both search and detail requests are restricted
-to https://protect.gost.ru, and redirects are disabled. Public HTML is untrusted.
+Fail closed on ambiguity. No generic URLs are fetched: both search and detail
+requests are restricted to https://protect.gost.ru, and redirects are disabled.
+Public HTML is untrusted.
+
+GOST is published under /gost with cards at /gost/details/{uuid}; Svody
+pravil (SP) live on a separate section, /sp, with cards at /sp/details/{uuid}.
+Both share the same card layout (H1 designation, status badge and labelled
+fields), so a single parser handles them after the section is selected by the
+designation prefix.
 """
 import re
 from datetime import datetime, timezone
@@ -14,10 +21,16 @@ from pydantic import BaseModel
 from app.normatives.extraction import normalize_code
 
 BASE_URL = "https://protect.gost.ru"
-DETAIL_PATH = re.compile(r"^/gost/details/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
+DETAIL_PATH = re.compile(
+    r"^/(?:gost|sp)/details/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+)
+SEARCH_PATHS = ("/gost", "/sp")
 EXACT_GOST = re.compile(
     r"^ГОСТ(?: Р)?(?: (?:ИСО|МЭК|ISO|IEC))? \d+(?:\.\d+){0,5}-\d{2,4}$"
 )
+# SP uses dots as separators (СП 48.13330.2019); PDF text can contain a
+# typographic hyphen instead of the second dot, so both are accepted.
+EXACT_SP = re.compile(r"^СП \d+(?:[.]\d+){2,5}$")
 STATUS_MAP = {
     "Действует": "active",
     "Действует только в РФ": "active",
@@ -30,6 +43,7 @@ STATUS_MAP = {
 }
 STATUS_UNKNOWN = "unknown"
 MAX_HTML_BYTES = 2_000_000
+TITLE_FIELD = "Заглавие на русском языке"
 
 
 class RegistryError(Exception):
@@ -45,6 +59,25 @@ class RegistryResult(BaseModel):
     source_url: str | None = None
     checked_at: datetime | None = None
     reason: str | None = None
+
+
+def standard_kind(code: str) -> str | None:
+    """Return the official registry section for a fully-qualified designation.
+
+    None means the code cannot be verified on protect.gost.ru: an SP without a
+    year shares a prefix with every later edition and must not be resolved by
+    fuzzy search.
+    """
+    code = normalize_code(code)
+    if EXACT_GOST.fullmatch(code):
+        return "gost"
+    if EXACT_SP.fullmatch(code):
+        return "sp"
+    return None
+
+
+def search_path(kind: str) -> str:
+    return f"/{kind}"
 
 
 def detail_path(url: str | None) -> str | None:
@@ -76,6 +109,29 @@ def parse_search(html: str, requested_code: str) -> str | None:
     return None
 
 
+def _labelled_fields(soup: BeautifulSoup, labels: set[str]) -> dict[str, list[str]]:
+    """Collect values for known field labels regardless of the card layout.
+
+    Modern cards render each field as a label line followed by its value line,
+    while older fixtures used sibling ``div``/``span`` pairs. Both reduce to
+    "label line, then the next non-empty line", so the parser scans the visible
+    text once and picks only the labels it knows, avoiding false matches from
+    prose that happens to repeat a label phrase.
+    """
+    text = [re.sub(r"\s+", " ", part).strip()
+            for part in soup.get_text("\n", strip=True).splitlines()]
+    text = [part for part in text if part]
+    fields: dict[str, list[str]] = {}
+    for index, value in enumerate(text[:-1]):
+        if value not in labels:
+            continue
+        following = text[index + 1]
+        if following in {"-", "—"}:
+            continue
+        fields.setdefault(value, []).append(following)
+    return fields
+
+
 def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
     """Require an exact H1, exact registered designation and known status."""
     soup = BeautifulSoup(html, "html.parser")
@@ -83,8 +139,6 @@ def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
     if heading is None or normalize_code(heading.get_text(" ", strip=True)) != code:
         raise RegistryError("Official card designation does not match the requested standard")
 
-    # Structured DOM text; the status is before the 'Основные сведения' heading,
-    # not in the explanatory footer legend.
     text = [re.sub(r"\s+", " ", part).strip()
             for part in soup.get_text("\n", strip=True).splitlines()]
     text = [part for part in text if part]
@@ -93,6 +147,8 @@ def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
     except StopIteration as exc:
         raise RegistryError("Official card heading cannot be read") from exc
 
+    # Structured DOM text; the status badge sits right under the H1, before
+    # the 'Основные сведения' section and outside the footer legend.
     status_candidates = [
         value for value in text[pos + 1:pos + 12]
         if value in STATUS_MAP
@@ -101,22 +157,22 @@ def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
         raise RegistryError("Official status missing or ambiguous")
     label = status_candidates[0]
 
-    def field_value(name: str) -> str | None:
-        matches = [i for i, value in enumerate(text) if value == name]
-        if len(matches) != 1 or matches[0] + 1 >= len(text):
-            return None
-        value = text[matches[0] + 1]
-        if value in {"-", "—", ""}:
-            return None
-        return value
+    fields = _labelled_fields(soup, {TITLE_FIELD, "Обозначение", "Полное обозначение",
+                                     "Обозначение заменяющего"})
 
-    designation = field_value("Обозначение")
+    def unique_field(name: str) -> str | None:
+        values = fields.get(name, [])
+        if len(values) != 1:
+            return None
+        return values[0]
+
+    designation = unique_field("Обозначение") or unique_field("Полное обозначение")
     if not designation or normalize_code(designation) != code:
         raise RegistryError("Official card registration differs from its heading")
-    replacement = field_value("Обозначение заменяющего")
+    replacement = unique_field("Обозначение заменяющего")
     return RegistryResult(
         code=code, status=STATUS_MAP[label], registry_status=label,
-        title=field_value("Заглавие на русском языке"),
+        title=unique_field(TITLE_FIELD),
         replacement=replacement, source_url=source_url,
         checked_at=datetime.now(timezone.utc),
         reason=("restrictions_or_pending" if STATUS_MAP[label] == "unknown" else None),
@@ -128,7 +184,7 @@ class RosstandartClient:
         self.http_client = http_client
 
     def _fetch(self, path: str, params: dict | None = None) -> str:
-        if path != "/gost" and not DETAIL_PATH.fullmatch(path):
+        if path not in SEARCH_PATHS and not DETAIL_PATH.fullmatch(path):
             raise RegistryError("Refused unexpected registry URL")
         url = BASE_URL + path
         try:
@@ -151,12 +207,16 @@ class RosstandartClient:
 
     def lookup(self, code: str, source_url: str | None = None) -> RegistryResult:
         code = normalize_code(code)
-        if not EXACT_GOST.fullmatch(code):
+        kind = standard_kind(code)
+        if kind is None:
             return RegistryResult(code=code, reason="unsupported_or_incomplete_designation")
         path = detail_path(source_url)
+        if path is not None and not path.startswith(f"/{kind}/"):
+            # A saved hint for another section cannot describe this code.
+            path = None
         try:
             if path is None:
-                listing = self._fetch("/gost", params={"search": code})
+                listing = self._fetch(search_path(kind), params={"search": code})
                 path = parse_search(listing, code)
             if path is None:
                 return RegistryResult(code=code, reason="exact_official_card_not_found")

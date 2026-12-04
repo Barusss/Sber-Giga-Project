@@ -292,7 +292,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     </a>)}
    </nav>
    {report.items.some(item=>item.reason==='not_yet_verified')&&<p className="report-warning">
-    Для части документов нет сохранённой проверки. Перейдите в «ГОСТ и НТД» и повторно проверьте их ID: результаты предыдущей версии реестра не содержат даты проверки.
+    Для части документов нет сохранённой проверки. Перейдите в «ГОСТ, СП и НТД» и повторно проверьте их ID: результаты предыдущей версии реестра не содержат даты проверки.
    </p>}
    {groups.map(group=>{
     const items=report.items.filter(item=>item.section===group.key)
