@@ -391,3 +391,33 @@ def test_parallel_contradiction_audit_overlaps_and_preserves_results():
     assert failed.stats["fulfilled"] == 0
     failed_audit = failed.checked_requirements[1].validation_details["contradiction_audit"]
     assert not failed_audit["complete"] and failed_audit["uncertain_atom_ids"]
+
+
+def test_raw_secondary_source_participates_in_independent_contradiction_audit():
+    class Model(PositiveAI):
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "candidates" in payload and "requirement" in payload:
+                return {"conflicts": [
+                    {"atom_id": c["atom_id"], "tu_quote": payload["requirement"]["text"],
+                     "znp_quote": c["text"], "reasoning": "Разные значения"}
+                    for c in payload["candidates"] if c["atom_id"] == "znp-2"
+                ], "uncertain_ids": []}
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    req = requirement("1.1. Для линии КЛ-1 предусмотреть напряжение 10 кВ.")
+    primary = atom(1, "2.1. Для линии КЛ-1 предусмотреть напряжение 10 кВ.")
+    raw = atom(2, "Для линии КЛ-1 предусмотреть напряжение 20 кВ.")
+    raw.warnings = ["source_role_requires_review"]
+    result = ZnPFirstAgent(ai_client=Model(), embedder=EmbeddingService(enabled=False),
+                           targeted_enabled=False).verify_all(
+        [req], [primary], secondary_znp_clauses=[raw],
+    )
+    assert result.trace_info["comparison_stages"]["matching"]["total"] == 1
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 1
+    assert result.trace_info["secondary_source_candidates"] == 1
+    assert result.trace_info["independent_conflict_links"] == 1
+    assert result.checked_requirements[0].status.value == "needs_review"
+    secondary = result.trace_info["znp_atom_results"][1]
+    assert secondary["atom_id"] == raw.id and not secondary["model_checked"]
+    assert secondary["audit_checked"]

@@ -1,5 +1,5 @@
 export type AnalysisTrace = {
-  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>}
+  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number}
   source_coverage?: {
     schema: string
     total_fragments: number
@@ -12,7 +12,10 @@ export type AnalysisTrace = {
     review_hint_counts?: Record<string, number>
     unclassified_fragment_ids: string[]
     downgraded_fulfilled?: number
+    verdict_policy?: string
+    model_reviewed_count?: number
   }
+  source_recovery?: {planned: number; reviewed: number; recovered_tu: number; recovered_znp: number; secondary_znp: number}
   atomization?: {
     mode: string
     clauses_total: number
@@ -181,7 +184,7 @@ export function AnalysisFallbackNotice({trace, items}: {
   if (!trace?.degraded && fallbackCount === 0 && !noValidatedLinks && missingSources === 0) return null
   const reasons = discoveredCauses(trace)
   const title = missingSources > 0
-    ? 'Не все исходные фрагменты ЗнП учтены при сверке'
+    ? 'Полнота исходного ЗнП структурно не подтверждена'
     : noValidatedLinks
       ? 'DeepSeek предложил связи, но ни одна не прошла проверку цитат'
       : trace?.degraded
@@ -190,15 +193,17 @@ export function AnalysisFallbackNotice({trace, items}: {
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>
     {((trace?.source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (trace?.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) && <p>OCR: требуется визуальная проверка знака между числами (+ может быть ошибочно распознанным ±). Автоматическая замена не выполнялась.</p>}
-    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. Автоматические подтверждения отключены.</p>}
+    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы локальны, не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.
       Не получили подтверждённой роли при извлечении: <strong>{missingSources}</strong>.
-      Они могут содержать требования, параметры или исключения. Поэтому автоматические
-      «Соответствуют» понижены до «Требуют рассмотрения»:
-      {trace?.source_coverage?.downgraded_fulfilled ?? 0}.
-      Для проверки откройте отчёт аудита исходных фрагментов — эта неопределённость
-      не устраняется дополнительными запросами DeepSeek.
+      Они могут содержать требования, параметры или исключения.
+      Роли дополнительно оценены моделью: {trace?.source_coverage?.model_reviewed_count ?? 0}.
+      {trace?.source_coverage?.verdict_policy === 'local_evidence_only'
+        ? ' Локальные подтверждения сохранены; полнота документа не доказана.'
+        : <> Автоматические «Соответствуют» понижены до «Требуют рассмотрения»:
+            {trace?.source_coverage?.downgraded_fulfilled ?? 0}.</>}
+      {' '}Для проверки откройте отчёт аудита исходных фрагментов.
     </p>}
     {missingSources > 0 && <details>
       <summary>Распределение непроверенных фрагментов</summary>
@@ -209,6 +214,9 @@ export function AnalysisFallbackNotice({trace, items}: {
           {trace?.source_coverage?.review_hint_counts?.normative_reference_candidate}.
           Их применимость ещё не подтверждена, и они остаются непроверенными.</p>}
     </details>}
+    {trace?.source_recovery && <p>Дополнительная оценка ролей: {trace.source_recovery.reviewed} из {trace.source_recovery.planned}.
+      Восстановлены положения ТУ: {trace.source_recovery.recovered_tu}, ЗнП: {trace.source_recovery.recovered_znp}.
+      Дополнительные фрагменты ЗнП в поиске: {trace.source_recovery.secondary_znp}.</p>}
     <p>ИИ рассматривал: {modelCount} из {items.length} требований.
       Без завершённой смысловой проверки: {fallbackCount}.
       Участие ИИ не означает, что требование выполнено: для этого

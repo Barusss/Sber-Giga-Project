@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.db import get_db
+from app.core.config import settings
 from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review
 from app.core.models import (
     ComparisonPair, ComparisonRun, ComparisonAtomReview, Document, DocumentKind, Fragment, Finding, Project,
@@ -320,7 +321,10 @@ def get_source_coverage(project_id: str, pair_id: str,
     tu_document = next(doc for doc in documents if doc.id == pair.tu_document_id)
     _, _, tu_ledger = prepare_tu_sources(db, tu_document)
     tu_summary = source_coverage_summary(tu_ledger) if tu_ledger is not None else None
+    unknown_count = ledger["unclassified_count"] + (tu_summary or {}).get("unclassified_count", 0)
+    recovery_max = min(unknown_count, settings.requirements_llm_source_recovery_calls) if settings.requirements_source_recovery_enabled else 0
     return {"available": tu_summary is not None, **source_coverage_summary(ledger),
+            "source_recovery_max_calls": recovery_max,
             "tu_source_coverage": tu_summary,
             "complete": ledger["complete"] and tu_ledger is not None
                         and tu_ledger["complete"] and not review_ids, TABLE_REVIEW: review_ids}

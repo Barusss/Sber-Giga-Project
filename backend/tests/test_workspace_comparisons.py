@@ -462,3 +462,43 @@ def test_short_unnumbered_znp_uses_structural_extraction_before_empty_check(clie
     run = client.post(f"{url}/{pair['id']}/runs?allow_incomplete_sources=true")
     assert run.status_code == 201, run.text
     assert run.json()["result"]["trace_info"]["znp_atoms_total"] == 1
+
+
+def test_source_recovery_uses_budget_and_keeps_raw_metadata_searchable(client, monkeypatch):
+    from app.core.config import settings
+    project_id, docs = prepare(client, monkeypatch, znp_add_unclassified=True)
+    monkeypatch.setattr(settings, "requirements_source_recovery_enabled", True)
+    calls = []
+
+    def model(self, *, system_prompt, user_prompt):
+        payload = json.loads(user_prompt)
+        if payload.get("phase") == "source_recovery":
+            calls.append(payload["fragment_id"])
+            return {"fragment_id": payload["fragment_id"], "role": "metadata"}
+        if "znp_atom" in payload or "znp_candidates" in payload:
+            return {"links": [], "search_more": False}
+        return {"atoms": []}
+
+    monkeypatch.setattr("app.ai.deepseek.DeepSeekClient.complete_json", model)
+    root = f"/api/v1/projects/{project_id}/comparisons"
+    pair = client.post(root, json={"pairs": [{
+        "tu_document_id": docs["tu"][0], "znp_document_id": docs["znp"][0],
+    }]}).json()[0]
+    endpoint = f"{root}/{pair['id']}"
+    audit = client.get(endpoint + "/source-coverage").json()
+    assert audit["source_recovery_max_calls"] >= 2
+    assert not calls
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 1)
+    refusal = client.post(endpoint + "/runs")
+    assert refusal.status_code == 422
+    assert not calls
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 250)
+    response = client.post(endpoint + "/runs")
+    assert response.status_code == 201, response.text
+    trace = response.json()["result"]["trace_info"]
+    assert len(calls) >= 2
+    assert trace["llm_usage"]["attempted_by_phase"]["source_recovery"] == len(calls)
+    assert trace["source_recovery"]["secondary_znp"] >= 2
+    assert trace["secondary_source_candidates"] >= 2
+    assert trace["source_coverage"]["complete"] is False
+    assert trace["source_coverage"]["verdict_policy"] == "local_evidence_only"

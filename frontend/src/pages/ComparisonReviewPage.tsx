@@ -17,6 +17,7 @@ type SourceCoveragePreflight = {
   available: boolean
   complete: boolean
   total_fragments?: number
+  source_recovery_max_calls?: number
   tu_source_coverage?: {complete: boolean; total_fragments: number; unclassified_count: number; review_hint_counts?: Record<string, number>}|null
   unclassified_count: number
   unclassified_by_block_type?: Record<string, number>
@@ -268,6 +269,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           `В ТУ и ЗнП осталось ${unclassified} исходных фрагментов без проверенной роли. ` +
           'Они могут содержать технические требования. Полнота документа не подтверждена; ' +
           'автоматические выводы будут ограничены. ' +
+          ((audit.source_recovery_max_calls ?? 0) > 0
+            ? `Дополнительно возможно до ${audit.source_recovery_max_calls} платных запросов для оценки ролей. `
+            : '') +
           'Продолжить платную сверку с этими ограничениями?'
         )) return
         allowIncompleteSources = unclassified > 0
