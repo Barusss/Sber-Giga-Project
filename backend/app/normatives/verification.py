@@ -2,6 +2,8 @@
 
 Only a verified Rosstandart response can establish active/obsolete status.
 Local registry records remain lookup hints, never fresh official evidence.
+GOST cards (/gost) and SP cards (/sp) are read through the same verification
+pipeline; a designation without a confirmed registry section stays unknown.
 """
 from datetime import datetime
 
@@ -12,8 +14,8 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.models import (
     Document, Fact, FactEvidence, Finding, Normative, NormativeVerification, ReviewStatus, now,
 )
-from app.normatives.extraction import normalize_code
-from app.normatives.registry import RegistryResult, RosstandartClient
+from app.normatives.extraction import is_ignored_reference, normalize_code
+from app.normatives.registry import RegistryResult, RosstandartClient, standard_kind
 
 DEFAULT_STANDARDS_BATCH = 5
 MAX_STANDARDS_BATCH = 10
@@ -32,6 +34,7 @@ class StandardCheck(BaseModel):
     pages: list[int]
     reason: str | None
     source: str | None  # "local" | "rosstandart" | "unknown"
+    registry_kind: str | None = None  # "gost" | "sp" | None (не проверяется по Росстандарту)
 
 
 class VerificationReport(BaseModel):
@@ -76,16 +79,16 @@ def check_document_standards(
             Fact.review_status != ReviewStatus.rejected,
         ).options(selectinload(Fact.evidence).selectinload(FactEvidence.fragment))
     ).all()
-    
+
     # Группируем факты по нормализованному коду
     grouped: dict[str, list[Fact]] = {}
     for fact in facts:
         if not isinstance(fact.value, dict):
             continue
         code = fact.value.get("code")
-        if isinstance(code, str) and code.strip():
+        if isinstance(code, str) and code.strip() and not is_ignored_reference(code):
             grouped.setdefault(normalize_code(code), []).append(fact)
-            
+
     document_total = len(grouped)
     selected_codes = sorted(grouped)[offset:offset + limit]
     next_offset = offset + len(selected_codes)
@@ -96,14 +99,14 @@ def check_document_standards(
     local_cache = {
         normalize_code(row.code): row for row in db.scalars(select(Normative)).all()
     }
-    
+
     # Кэш предыдущих проверок
     snapshots = {
         row.code: row for row in db.scalars(
             select(NormativeVerification).where(NormativeVerification.document_id == document.id)
         ).all()
     }
-    
+
     existing_findings = db.scalars(
         select(Finding).where(
             Finding.project_id == document.project_id,
@@ -111,7 +114,7 @@ def check_document_standards(
             Finding.type == FINDING_TYPE,
         )
     ).all()
-    
+
     # The read phase has finished and there are no writes yet. Release the
     # checked-out connection before slow external Rosstandart requests.
     # SessionLocal uses expire_on_commit=False and the evidence relationships
@@ -127,7 +130,7 @@ def check_document_standards(
         role = "informative"
         if any(f.value.get("reference_kind") != "informative" for f in appearances):
             role = "normative"
-            
+
         evidence = []
         seen = set()
         for fact in appearances:
@@ -144,10 +147,12 @@ def check_document_standards(
                     "normative_code": code,
                 })
         pages = sorted({entry["page"] for entry in evidence})
-        
+
         # The local registry is the primary source when it already contains a
         # usable status. This keeps verification available during Rosstandart
         # outages; missing/unknown entries still go to the official registry.
+        # GOST and SP are handled identically; SNiP and bare codes simply have
+        # no official section and fall through to "unknown".
         local_normative = local_cache.get(code)
         local_status = local_normative.status if local_normative else None
         local_usable = local_status in {"active", "obsolete"}
@@ -238,6 +243,7 @@ def check_document_standards(
             pages=pages,
             reason=reason,
             source=source,
+            registry_kind=standard_kind(code),
         ))
 
         # Обновляем snapshot проверки
@@ -301,7 +307,7 @@ def check_document_standards(
                 "Определите действующий нормативный документ и оцените необходимость изменения ссылки. "
                 "Решение принимает эксперт."
             )
-            
+
         if already is None:
             already = Finding(project_id=document.project_id, module="normatives", type=FINDING_TYPE)
             db.add(already)

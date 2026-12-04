@@ -2,7 +2,8 @@
 from types import SimpleNamespace
 
 from app.normatives.extraction import (
-    REFERENCE_PATTERN, enrich_candidate_code, normalize_code, own_standard_code,
+    REFERENCE_PATTERN, enrich_candidate_code, is_ignored_reference, normalize_code,
+    own_standard_code,
 )
 
 
@@ -27,6 +28,7 @@ def test_pdf_soft_hyphens_keep_the_edition():
     iec = "IEC 61000\u00ad4\u00ad30:2008"
     assert REFERENCE_PATTERN.search(iec).group(0) == iec
     assert normalize_code(iec) == "IEC 61000-4-30:2008"
+    assert is_ignored_reference(iec)
 
 
 def test_pdf_horizontal_bar_keeps_the_edition():
@@ -54,12 +56,12 @@ def test_inline_bibliography_heading_is_classified_as_bibliography():
     fragment = SimpleNamespace(
         id="fragment-1", page=1, position=0,
         text=("3 Термины и определения\n"
-              "Библиография IEC 61000-4-30:2008 Flickermeter requirements."),
+              "Библиография ISO 61000-4-30:2008 Flickermeter requirements."),
     )
     chunk = SimpleNamespace(sources=[SimpleNamespace(fragment=fragment, text=fragment.text)])
     candidates, _ = find_candidates([chunk])
-    iec = next(item for item in candidates if item["code"].startswith("IEC"))
-    assert iec["section"] == "bibliography"
+    international = next(item for item in candidates if item["code"].startswith("ISO"))
+    assert international["section"] == "bibliography"
 
 
 def test_adjective_standartnye_is_not_a_cover_marker():

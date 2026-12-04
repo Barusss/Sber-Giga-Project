@@ -7,11 +7,13 @@ import pytest
 
 from app.documents.parser import ExtractedBlock
 from app.normatives.registry import (
-    RegistryResult, RosstandartClient, detail_path, parse_detail, parse_search,
+    RegistryResult, RosstandartClient, detail_path, parse_detail, parse_search, standard_kind,
 )
 
 OFFICIAL_ID = "ddd080ed-1dd3-41bd-8cf7-f55a18dc2c5e"
 CARD_URL = f"https://protect.gost.ru/gost/details/{OFFICIAL_ID}"
+SP_ID = "278f4ffa-b29b-4733-b8ac-d9a5ff3775cc"
+SP_CARD_URL = f"https://protect.gost.ru/sp/details/{SP_ID}"
 
 
 def card(code="ГОСТ 29322-92", status="Заменен", replacement="ГОСТ 29322-2014"):
@@ -95,6 +97,146 @@ def test_unknown_status_or_wrong_card_never_claims_obsolete():
     assert RosstandartClient().lookup("ГОСТ 29322").reason == "unsupported_or_incomplete_designation"
 
 
+def sp_card(code="СП 48.13330.2019", status="Действует", replacement="-",
+            replaced="СП 48.13330.2011"):
+    """Mirror the real /sp/details layout, including the breadcrumb code."""
+    return f"""
+    <html><body>
+    <nav><span>{code}</span></nav>
+    <h1>{code}</h1>
+    <p>Организация строительства</p>
+    <p>Organization of construction</p>
+    <span>{status}</span>
+    <h3>Основные сведения</h3>
+    <div>Обозначение</div><p>{code}</p>
+    <div>Заглавие на русском языке</div><p>Организация строительства</p>
+    <h3>Ссылочные данные</h3>
+    <div>Обозначение заменяемого(ых)</div><p>{replaced}</p>
+    <div>Обозначение заменяющего</div><p>{replacement}</p>
+    </body></html>"""
+
+
+def test_parse_sp_card_and_exact_section_routing():
+    active = parse_detail(sp_card(), "СП 48.13330.2019", SP_CARD_URL)
+    assert active.status == "active"
+    assert active.registry_status == "Действует"
+    assert active.title == "Организация строительства"
+    assert active.replacement is None
+    assert active.checked_at
+
+    obsolete = parse_detail(
+        sp_card(code="СП 48.13330.2011", status="Заменен",
+                replacement="СП 48.13330.2019"),
+        "СП 48.13330.2011", SP_CARD_URL)
+    assert obsolete.status == "obsolete"
+    assert obsolete.replacement == "СП 48.13330.2019"
+
+    assert standard_kind("СП 48.13330.2019") == "sp"
+    assert standard_kind("СП 48.13330") is None
+    assert standard_kind("ГОСТ 29322-92") == "gost"
+    assert detail_path(SP_CARD_URL) == f"/sp/details/{SP_ID}"
+    assert detail_path("https://protect.gost.ru/tr/details/" + SP_ID) is None
+    assert parse_search(
+        f'<a href="/sp/details/{SP_ID}">СП 48.13330.2019</a>', "СП 48.13330.2011"
+    ) is None
+
+
+def test_sp_lookup_uses_sp_section_and_ignores_foreign_hint():
+    seen = []
+
+    def respond(request):
+        seen.append(str(request.url))
+        assert request.url.host == "protect.gost.ru"
+        if request.url.path == "/sp":
+            assert request.url.params["search"] == "СП 48.13330.2011"
+            return httpx.Response(
+                200, headers={"content-type": "text/html; charset=utf-8"},
+                text=f'<a href="/sp/details/{SP_ID}">СП 48.13330.2011</a>')
+        assert request.url.path == f"/sp/details/{SP_ID}"
+        return httpx.Response(
+            200, headers={"content-type": "text/html"},
+            text=sp_card(code="СП 48.13330.2011", status="Заменен",
+                         replacement="СП 48.13330.2019"))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        service = RosstandartClient(http_client=client)
+        found = service.lookup("СП 48.13330.2011")
+        assert found.status == "obsolete"
+        assert found.replacement == "СП 48.13330.2019"
+        assert found.source_url == SP_CARD_URL
+        assert len(seen) == 2
+        assert all("/sp" in url for url in seen)
+
+        # A saved GOST card URL must not be reused for an SP designation.
+        direct = service.lookup("СП 48.13330.2011", source_url=CARD_URL)
+        assert direct.status == "obsolete"
+        assert len(seen) == 4
+        assert all("/sp" in url for url in seen[2:])
+
+
+def make_sp_document(client, monkeypatch):
+    monkeypatch.setattr(
+        "app.documents.router.extract_blocks",
+        lambda data, suffix: [ExtractedBlock(
+            7, 0, "2 Нормативные ссылки\nСП 48.13330.2011 Организация строительства")],
+    )
+    project = client.post("/api/v1/projects", json={"name": "SP verification"}).json()
+    uploaded = client.post(
+        f"/api/v1/projects/{project['id']}/documents",
+        data={"kind": "other"},
+        files={"file": ("sp.pdf", BytesIO(b"fake pdf"), "application/pdf")},
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    document_id = uploaded.json()["id"]
+    fragment = client.get(f"/api/v1/documents/{document_id}/fragments").json()[0]
+    saved = client.post(f"/api/v1/documents/{document_id}/facts", json={
+        "fact_type": "normative_reference",
+        "value": {"code": "СП 48.13330.2011", "reference_kind": "normative"},
+        "evidence": [{"fragment_id": fragment["id"], "quote": "СП 48.13330.2011"}],
+    })
+    assert saved.status_code == 201, saved.text
+    assert client.post(f"/api/v1/documents/{document_id}/extract-facts").status_code == 200
+    return project["id"], document_id
+
+
+def test_obsolete_sp_creates_traceable_finding(client, monkeypatch):
+    project_id, document_id = make_sp_document(client, monkeypatch)
+
+    def lookup(self, code, source_url=None):
+        assert code == "СП 48.13330.2011"
+        return RegistryResult(
+            code=code, status="obsolete", registry_status="Заменен",
+            title="Организация строительства", replacement="СП 48.13330.2019",
+            source_url=SP_CARD_URL, checked_at=datetime.now(timezone.utc))
+
+    monkeypatch.setattr("app.normatives.registry.RosstandartClient.lookup", lookup)
+    response = client.post(f"/api/v1/documents/{document_id}/check-normatives")
+    assert response.status_code == 200, response.text
+    report = response.json()
+    item = next(row for row in report["checked"] if row["code"] == "СП 48.13330.2011")
+    assert item["status"] == "obsolete"
+    assert item["registry_kind"] == "sp"
+    assert item["replacement"] == "СП 48.13330.2019"
+    assert item["source_url"] == SP_CARD_URL
+    assert item["pages"] == [7]
+    assert report["findings_created"] == 1
+
+    findings = client.get(f"/api/v1/projects/{project_id}/findings").json()
+    assert len(findings) == 1
+    assert findings[0]["evidence"][0]["quote"] == "СП 48.13330.2011"
+    assert SP_CARD_URL in findings[0]["explanation"]
+
+    registry = client.get("/api/v1/normatives").json()
+    saved = next(row for row in registry if row["code"] == "СП 48.13330.2011")
+    assert saved["status"] == "obsolete"
+    assert saved["replacement"] == "СП 48.13330.2019"
+
+    again = client.post(f"/api/v1/documents/{document_id}/check-normatives")
+    assert again.status_code == 200
+    assert again.json()["findings_created"] == 0
+    assert again.json()["findings_already_existing"] == 1
+
+
 def make_document(client, monkeypatch):
     monkeypatch.setattr(
         "app.documents.router.extract_blocks",
@@ -152,15 +294,14 @@ def test_report_registry_persistence_findings_and_idempotency(client, monkeypatc
     response = client.post(url)
     assert response.status_code == 200, response.text
     report = response.json()
-    assert (report["total"], report["active"], report["obsolete"], report["unknown"]) == (3, 1, 1, 1)
+    # The manually stored IEC fact must not reach verification or statistics.
+    assert (report["total"], report["active"], report["obsolete"], report["unknown"]) == (2, 1, 1, 0)
     assert report["findings_created"] == 1
+    assert all(not x["code"].startswith(("IEC", "EN")) for x in report["checked"])
     reference = next(x for x in report["checked"] if x["code"] == "ГОСТ 29322-92")
     assert reference["source_url"] == CARD_URL
     assert reference["replacement"] == "ГОСТ 29322-2014"
     assert reference["pages"] == [4]
-    uncertain = next(x for x in report["checked"] if x["code"].startswith("IEC"))
-    assert uncertain["status"] == "unknown"
-    assert uncertain["checked_at"] is None
 
     findings = client.get(f"/api/v1/projects/{project_id}/findings").json()
     assert len(findings) == 1
@@ -197,6 +338,15 @@ def test_report_registry_persistence_findings_and_idempotency(client, monkeypatc
     assert client.post(url).status_code == 409
 
 
+def test_manual_iec_registry_entry_is_rejected(client):
+    response = client.post("/api/v1/normatives", json={
+        "code": "IEC 61000-4-30:2008", "title": "Foreign standard",
+        "status": "unknown",
+    })
+    assert response.status_code == 422
+    assert "IEC" in response.json()["detail"]
+
+
 def test_local_registry_used_during_official_outage(client, monkeypatch):
     project_id, document_id = make_document(client, monkeypatch)
     manual = client.post("/api/v1/normatives", json={
@@ -214,7 +364,7 @@ def test_local_registry_used_during_official_outage(client, monkeypatch):
     response = client.post(f"/api/v1/documents/{document_id}/check-normatives")
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result["unknown"] == 2
+    assert result["unknown"] == 1
     assert result["obsolete"] == 1
     assert result["findings_created"] == 1
     item = next(x for x in result["checked"] if x["code"] == "ГОСТ 29322-92")

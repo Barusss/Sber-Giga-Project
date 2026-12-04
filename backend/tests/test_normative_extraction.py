@@ -5,6 +5,9 @@ from io import BytesIO
 import pytest
 from app.ai.deepseek import DeepSeekNotConfigured
 from app.documents.parser import ExtractedBlock
+from app.normatives.extraction import (
+    canonical_code, edition_base, enrich_candidate_code, is_ignored_reference,
+)
 
 
 def upload(client, monkeypatch, blocks):
@@ -152,6 +155,7 @@ def test_normalization_sections_and_own_standard(client, monkeypatch):
         ExtractedBlock(6, 0, "3 Термины, определения и обозначения\n"
                            "Согласно ГОСТ 29322 и по ГОСТ 30804.4.30 проводится проверка."),
         ExtractedBlock(19, 0, "Библиография\nIEC 61000-4-15:2010 Flickermeter requirements."),
+        ExtractedBlock(20, 0, "Библиография\nEN 12464-1:2011 Lighting of work places."),
     ]
     _, doc_id = upload(client, monkeypatch, blocks)
 
@@ -164,10 +168,10 @@ def test_normalization_sections_and_own_standard(client, monkeypatch):
     res = client.post(f"/api/v1/documents/{doc_id}/extract-facts")
     assert res.status_code == 200, res.text
     assert res.json()["skipped_self"] == 1
-    assert res.json()["created"] == 4
+    assert res.json()["created"] == 3
     facts = {fact["value"]["code"]: fact for fact in res.json()["facts"]}
     assert set(facts) == {
-        "ГОСТ 1.0-92", "ГОСТ 29322-92", "ГОСТ 30804.4.30-2013", "IEC 61000-4-15:2010"
+        "ГОСТ 1.0-92", "ГОСТ 29322-92", "ГОСТ 30804.4.30-2013"
     }
     assert facts["ГОСТ 1.0-92"]["value"]["reference_kind"] == "informative"
     assert facts["ГОСТ 1.0-92"]["value"]["contexts"] == ["foreword"]
@@ -178,8 +182,7 @@ def test_normalization_sections_and_own_standard(client, monkeypatch):
     assert facts["ГОСТ 30804.4.30-2013"]["value"]["variants"] == [
         "ГОСТ 30804.4.30", "ГОСТ 30804.4.30-2013"
     ]
-    assert facts["IEC 61000-4-15:2010"]["value"]["reference_kind"] == "informative"
-    assert facts["IEC 61000-4-15:2010"]["value"]["contexts"] == ["bibliography"]
+    assert not any(code.startswith(("IEC", "EN")) for code in facts)
     rerun = client.post(f"/api/v1/documents/{doc_id}/extract-facts")
     assert rerun.status_code == 200, rerun.text
     assert rerun.json()["created"] == 0
@@ -257,6 +260,93 @@ def test_ambiguous_editions_stay_separate(client, monkeypatch):
     assert {fact["value"]["code"] for fact in response.json()["facts"]} == {
         "ГОСТ 12345-2013", "ГОСТ 12345-2020", "ГОСТ 12345"
     }
+
+
+def test_sp_cover_and_bare_edition_are_recognized_as_own(client, monkeypatch):
+    """SP documents identify themselves via 'СВОД ПРАВИЛ', not 'СТАНДАРТ'."""
+    blocks = [
+        ExtractedBlock(1, 0, "СВОД ПРАВИЛ\nСП 48.13330.2019\nОрганизация строительства"),
+        ExtractedBlock(3, 0, "Требования по СП 48.13330 применяются при строительстве."),
+    ]
+    _, doc_id = upload(client, monkeypatch, blocks)
+
+    def fail(self, **kwargs):
+        pytest.fail("Every candidate is the document's own designation")
+
+    monkeypatch.setattr("app.normatives.extraction.DeepSeekClient.complete_json", fail)
+    response = client.post(f"/api/v1/documents/{doc_id}/extract-facts")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["candidates"] == 2
+    assert data["skipped_self"] == 2
+    assert data["created"] == 0
+    assert data["deepseek_calls"] == 0
+
+
+def test_standalone_iec_and_en_are_ignored_but_gost_iec_is_kept():
+    assert is_ignored_reference("IEC 61000-4-30:2008")
+    assert is_ignored_reference("EN 12464-1:2011")
+    assert is_ignored_reference("IEC/EN 61000-6-2")
+    assert not is_ignored_reference("ГОСТ IEC 60079-0-2011")
+    assert not is_ignored_reference("ГОСТ Р МЭК 61508-1-2012")
+    assert not is_ignored_reference("СП 48.13330.2019")
+
+
+def test_sp_edition_never_uses_a_hyphen():
+    editions = {"СП 104.13330": {"2011"}}
+    assert edition_base("СП 104.13330-2011") == ("СП 104.13330", "2011")
+    assert canonical_code("СП 104.13330", editions) == "СП 104.13330.2011"
+    # Legacy extraction could produce a GOST-style hyphen; canonicalization
+    # must repair it instead of searching for a non-existent SP designation.
+    assert canonical_code("СП 104.13330-2011", editions) == "СП 104.13330.2011"
+    assert enrich_candidate_code(
+        "СП 104.13330", "СП 104.13330-2011 Инженерная защита"
+    ) == "СП 104.13330.2011"
+
+
+def test_bare_and_full_sp_references_merge_with_dot(client, monkeypatch):
+    blocks = [
+        ExtractedBlock(1, 0, "СВОД ПРАВИЛ\nСП 48.13330.2019\nОрганизация строительства"),
+        ExtractedBlock(6, 0, 'СП 104.13330.2011 "Инженерная защита территорий"'),
+        ExtractedBlock(40, 0, "Работы по СП 104.13330 и другими действующими НД."),
+    ]
+    _, doc_id = upload(client, monkeypatch, blocks)
+    monkeypatch.setattr(
+        "app.normatives.extraction.DeepSeekClient.complete_json",
+        lambda self, *, user_prompt, **kw: {
+            "selected": [item["id"] for item in json.loads(user_prompt)["candidates"]]
+        },
+    )
+    response = client.post(f"/api/v1/documents/{doc_id}/extract-facts")
+    assert response.status_code == 200, response.text
+    facts = response.json()["facts"]
+    assert [fact["value"]["code"] for fact in facts] == ["СП 104.13330.2011"]
+    fact = facts[0]
+    assert fact["value"]["variants"] == ["СП 104.13330", "СП 104.13330.2011"]
+    assert {item["page"] for item in fact["evidence"]} == {6, 40}
+    assert not any("-2011" in code for code in [fact["value"]["code"]])
+
+
+def test_sp_reference_is_extracted_with_edition(client, monkeypatch):
+    blocks = [
+        ExtractedBlock(1, 0, "СВОД ПРАВИЛ\nСП 48.13330.2019\nОрганизация строительства"),
+        ExtractedBlock(5, 0, "2 Нормативные ссылки\nСП 48.13330.2011 Организация строительства\n"
+                           "СП 63.13330.2018 Бетонные конструкции"),
+    ]
+    _, doc_id = upload(client, monkeypatch, blocks)
+    monkeypatch.setattr(
+        "app.normatives.extraction.DeepSeekClient.complete_json",
+        lambda self, *, user_prompt, **kw: {
+            "selected": [item["id"] for item in json.loads(user_prompt)["candidates"]]
+        },
+    )
+    response = client.post(f"/api/v1/documents/{doc_id}/extract-facts")
+    assert response.status_code == 200, response.text
+    facts = {fact["value"]["code"]: fact for fact in response.json()["facts"]}
+    assert set(facts) == {"СП 48.13330.2011", "СП 63.13330.2018"}
+    assert facts["СП 48.13330.2011"]["value"]["reference_kind"] == "normative"
+    assert facts["СП 48.13330.2011"]["value"]["contexts"] == ["normative_references"]
+    assert facts["СП 48.13330.2011"]["evidence"][0]["page"] == 5
 
 
 def test_reconciliation_is_rolled_back_if_model_fails(client, monkeypatch):

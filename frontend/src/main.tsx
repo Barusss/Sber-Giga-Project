@@ -25,7 +25,7 @@ function App() {
             Проекты
           </NavLink>
           <NavLink to="/normatives" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
-            Реестр НТД
+            Реестр ГОСТ и СП
           </NavLink>
         </nav>
         <div className="app-topbar-actions"><DebugPanel/></div>

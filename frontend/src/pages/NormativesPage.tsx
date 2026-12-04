@@ -343,8 +343,8 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   return (
     <div className="normatives-workspace">
       <header className="page-heading">
-        <h1>{projectId ? 'Подготовка документов' : 'ГОСТ и НТД'}</h1>
-        <p className="muted">Извлечение ссылок и проверка по локальному реестру с возможностью
+        <h1>{projectId ? 'Подготовка документов' : 'ГОСТ, СП и НТД'}</h1>
+        <p className="muted">Извлечение ссылок на ГОСТ, СП и НТД и проверка по локальному реестру с возможностью
           обновления из Росстандарта. Источник и дата официального подтверждения показываются отдельно.</p>
       </header>
 
@@ -495,7 +495,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <form onSubmit={handleSubmit} className="normative-edit-form">
           <label>Обозначение
             <input value={code} onChange={e => setCode(e.target.value)}
-              placeholder="Например, ГОСТ 32144-2013" required disabled={!!editId}/>
+              placeholder="Например, ГОСТ 32144-2013 или СП 48.13330.2019" required disabled={!!editId}/>
           </label>
           <label>Наименование
             <input value={title} onChange={e => setTitle(e.target.value)}
