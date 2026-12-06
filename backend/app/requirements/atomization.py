@@ -243,7 +243,11 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
         # without an explicit cell boundary retain the old warning.
         ordinal = (first.block_type == "table_row" and first.container_id
                    and not first.container_id.startswith(TABLE_REVIEW)
-                   and re.match(r"^\s*\d+\s*\|\s*[^|\n]+", first.text))
+                   and re.match(r"^\s*\d+\s*\|\s*[^|\n]+", first.text)
+                   and any(re.fullmatch(r"№\s*(?:п\s*/\s*п\.?|п\.\s*п\.?)?", 
+                                        source.text.split("|", 1)[0].strip(), re.I)
+                           for source in table_context.get(first.container_id, ())
+                           if by_id[source.fragment_id].block_type == "table_row"))
         if not ordinal:
             seen_nonordinal_numbers.add(base_number)
         if clause.clause_number == "Преамбула":
