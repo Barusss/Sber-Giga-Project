@@ -123,3 +123,21 @@ def test_unexpected_network_and_phase_fail_closed():
         audit.forbid_network()
     with pytest.raises(audit.NetworkForbidden):
         audit.fake_reply("unexpected", {}, "baseline")
+
+
+def test_matching_profile_separates_literal_repeats_from_source_identity():
+    original = {"fragment_id": "f1", "text": "literal", "page": 1}
+    other = {**original, "fragment_id": "f2"}
+    payload = {
+        "tu_candidates": [{"text": "literal", "context_sources": [original]}],
+        "related_tu_context": [{"text": "different", "sources": [original, other]}],
+    }
+    result = audit.matching_source_profile(payload, len)
+    assert result["matching_text_occurrences"] == 5
+    assert result["matching_repeated_text_occurrences"] == 3
+    assert result["matching_source_occurrences"] == 3
+    assert result["matching_distinct_source_text_per_request"] == 2
+    assert result["matching_repeated_source_text_occurrences"] == 1
+    assert result["matching_repeated_source_text_attribution_tokens"] == len(audit.dump("literal"))
+    assert result["matching_collection_entries:related_tu_context.sources"] == 2
+    assert "literal" not in json.dumps(result)
