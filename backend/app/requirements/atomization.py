@@ -72,6 +72,33 @@ def is_identity_preamble(sources) -> bool:
     )
 
 
+def _explicit_unit_header(fragment, previous, following):
+    """Retain a first-row unit header as context, not a new exclusion rule."""
+    if (fragment.block_type != "table_row" or not fragment.container_id
+            or fragment.container_id.startswith(TABLE_REVIEW)
+            or (previous is not None and previous.container_id == fragment.container_id)
+            or following is None or following.block_type != "table_row"
+            or following.container_id != fragment.container_id):
+        return False
+    from app.requirements.tools import _verification_table_unit
+    labels = [cell.strip() for cell in fragment.text.split("|")]
+    values = [cell.strip() for cell in following.text.split("|")]
+    if len(labels) < 2 or len(labels) != len(values) or not all(labels):
+        return False
+    if any(re.search(r"\b(?:долж\w*|если|кроме|только|необходим\w*|предусмотр\w*)\b", cell, re.I)
+           or re.fullmatch(r"[+-]?\d+(?:[.,]\d+)?", cell) for cell in labels):
+        return False
+    bound = 0
+    for label, value in zip(labels, values):
+        if not re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?", value):
+            continue
+        parts = re.split(r",\s*|\s*\(", label)
+        if len(parts) < 2 or not _verification_table_unit(parts[-1].rstrip(") ")):
+            return False
+        bound += 1
+    return bound > 0
+
+
 def atomize_document(document, fragments):
     path = Path(document.stored_path)
     data = path.read_bytes() if path.suffix.lower() == ".pdf" and path.is_file() else None
@@ -107,7 +134,8 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
             if len(neighbors) == 1:
                 table_context.setdefault(next(iter(neighbors)), []).append(_source(fragment))
         if (fragment.block_type == "table_row" and fragment.container_id
-                and is_table_header(fragment.text)):
+                and (is_table_header(fragment.text)
+                     or _explicit_unit_header(fragment, previous, following))):
             context = table_context.setdefault(fragment.container_id, [])
             context.append(_source(fragment))
             if (previous is not None and previous.block_type == "paragraph"
