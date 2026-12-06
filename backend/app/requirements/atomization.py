@@ -51,6 +51,27 @@ def _section_ancestors(section_path: str | None) -> list[str]:
     return [" / ".join(parts[:size]) for size in range(len(parts), 0, -1)]
 
 
+def is_identity_preamble(sources) -> bool:
+    """An explicitly labelled organisation/branch is identification, not scope.
+
+    Keep the literal source in context. A mixed or conditional preamble
+    must still trigger the conservative scope guard.
+    """
+    lines = [line.strip() for source in sources for line in source.text.splitlines()
+             if line.strip()]
+    return bool(lines) and all(
+        re.fullmatch(
+            r'(?:АО|ПАО|ООО)\s+«[^»\n]+»'
+            r'|Филиал\s+(?:АО|ПАО|ООО)\s+«[^»\n]+»\s*[—–-]\s*(?:[А-ЯЁ][а-яё-]+\s+){1,4}(?:ГРЭС|ГЭС|ТЭЦ)'
+            r'|Филиал\s*[—–-]\s*[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z-]*(?:\s+[А-ЯЁA-Z][А-ЯЁа-яёA-Za-z-]*){0,6}',
+            line,
+        ) and not re.search(
+            r"\b(?:если|при|кроме|исключени\w*|долж\w*|необходим\w*|предусмотр\w*|только|либо|или|запрещ\w*|допуска\w*)\b",
+            line, re.I,
+        ) for line in lines
+    )
+
+
 def atomize_document(document, fragments):
     path = Path(document.stored_path)
     data = path.read_bytes() if path.suffix.lower() == ".pdf" and path.is_file() else None
@@ -101,6 +122,7 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
         tuple[str, str, str, str | None, str | None], DocumentAtom
     ] = {}
     seen_numbers: set[str] = set()
+    seen_nonordinal_numbers: set[str] = set()
     preamble_sources = ()
     fragment_cursor = 0
     for clause in extract_clauses(fragments, conservative=True):
@@ -126,17 +148,7 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
         if clause.section_path and clause.section_path not in headings:
             warnings += ("section_context_unresolved",)
         # Title labels remain traceable, but do not impose engineering scope.
-        title_only = bool(preamble_sources) and all(
-            re.fullmatch(
-                r'(?:АО|ПАО|ООО)\s+«[^»\n]+»|Филиал\s+(?:АО|ПАО|ООО)\s+«[^»\n]+»\s*[—–-]\s*(?:[А-ЯЁ][а-яё-]+\s+){1,4}(?:ГРЭС|ГЭС|ТЭЦ)',
-                line,
-            )
-            for source in preamble_sources for line in source.text.splitlines()
-        )
-        title_only = title_only and not any(
-            re.search(r"\b(?:если|при|кроме|исключени\w*|долж\w*|необходим\w*|предусмотр\w*|только|либо|или)\b", source.text, re.IGNORECASE)
-            for source in preamble_sources
-        )
+        title_only = is_identity_preamble(preamble_sources)
         uncertain_context = []
         if not title_only:
             uncertain_context.extend(preamble_sources)
@@ -160,7 +172,9 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
                         break
             if parent is not None:
                 uncertain_context.extend(parent.sources)
-            elif parent_number in seen_numbers:
+            elif parent_number in (
+                seen_numbers if first.block_type == "table_row" else seen_nonordinal_numbers
+            ):
                 # Numerically plausible parent exists elsewhere, but no
                 # structural proof that it governs this clause. Never attach
                 # its words or silently clear the need for manual review.
@@ -224,6 +238,14 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
         if scope is not None:
             scoped_parents[scope] = atoms[-1]
         seen_numbers.add(base_number)
+        # A separate integer cell in a proven table is a row ordinal,
+        # not a possible parent of later numbered prose. Ambiguous rows
+        # without an explicit cell boundary retain the old warning.
+        ordinal = (first.block_type == "table_row" and first.container_id
+                   and not first.container_id.startswith(TABLE_REVIEW)
+                   and re.match(r"^\s*\d+\s*\|\s*[^|\n]+", first.text))
+        if not ordinal:
+            seen_nonordinal_numbers.add(base_number)
         if clause.clause_number == "Преамбула":
             preamble_sources = tuple(sources)
     if unverified_pdf:
