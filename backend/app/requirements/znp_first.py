@@ -26,7 +26,7 @@ from app.requirements.tools import (
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
-    build_obligations, assess_coverage, all_obligations_covered,
+    build_obligations, assess_coverage, all_obligations_covered, blocking_coverage_warnings,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
 )
 from app.requirements.schemas import (
@@ -54,6 +54,12 @@ def _identity_names_only(text: str) -> bool:
     remaining = " ".join(text.split()).strip(" .;,")
     if not remaining:
         return False
+    # Explicit standalone branch labels are identification only, including
+    # labels without a repeated legal-entity name.
+    from app.requirements.atomization import is_identity_preamble
+    from types import SimpleNamespace
+    if is_identity_preamble((SimpleNamespace(text=text),)):
+        return True
     while remaining:
         match = _ENTITY_NAME_ONLY_RE.match(remaining)
         if match is None:
@@ -1267,7 +1273,13 @@ class ZnPFirstAgent:
                 and not conflicts
                 and audit["complete"]
                 and all(row.get("checked", False) for row in obligation_checks)
-                and not any(entry.get("warnings") for entry in matches)
+                # Only selected evidence can establish coverage. Warnings on
+                # unrelated partial matches do not invalidate independently
+                # checked evidence; conflicts and source completeness still
+                # have their own mandatory gates.
+                and not any(blocking_coverage_warnings(entry)
+                            for entry in matches
+                            if entry["link_id"] in approved_evidence_ids)
             )
             status = RequirementStatus.fulfilled if complete else RequirementStatus.needs_review
             if conflicts:
@@ -1288,6 +1300,7 @@ class ZnPFirstAgent:
                 "matches": matches + audit["confirmed"],
                 "obligations": [row.as_dict() for row in obligations[requirement.id]],
                 "obligation_coverage": obligation_checks,
+                "local_obligations_covered": all_obligations_covered(obligation_checks),
                 "coverage_check": coverage,
                 "param_check": params,
                 "targeted_search": targeted_results[requirement.id],
