@@ -140,6 +140,7 @@ _UNIT_SRC = (
     r"|(?:[кКмМ]?[вВ][аА])"
     r"|(?:[кК][вВ])"
     r"|В"
+    r"|(?:[кКмМ]?А\s*[·*×]\s*√\s*[сС])"
     r"|(?:[кКмМ]?А)"
     r"|(?:[кКмМ]?[оО]м)"
     r"|(?:мкс|мс|мин|сут(?:ок|ки)?|дней|день|дн|ч|с)"
@@ -1370,6 +1371,30 @@ def _verification_voltage(text: str) -> set[tuple[str, str]]:
             for value, kv, _ in _VOLTAGE_RE.findall(text)}
 
 
+def _unbound_table_numbers(text):
+    """A voltage in a row label does not prove its other numeric columns.
+
+    Only a single standalone value with a single explicitly separated
+    recognized unit is bound by the existing scalar-row normalizer.
+    Multi-column or unitless values need verified column semantics.
+    """
+    for line in _normalize_typography(text).splitlines():
+        if "|" not in line:
+            continue
+        cells = [cell.strip() for cell in line.split("|")]
+        if (len(cells) >= 3 and re.fullmatch(r"\d+", cells[0])
+                and re.search(r"[а-яa-z]", cells[1], re.I)
+                and not _verification_table_unit(cells[1])):
+            cells = cells[1:]
+        values = [cell for cell in cells if re.fullmatch(_SIGNED_NUMBER, cell)
+                  or (match := _VERIFICATION_RANGE_RE.fullmatch(cell)) and not match.group("unit")
+                  or (match := _TABLE_OP_VALUE_RE.fullmatch(cell)) and not match.group("unit")]
+        if values and (len(values) != 1
+                       or sum(_verification_table_unit(cell) for cell in cells) != 1):
+            return True
+    return False
+
+
 def _explicit_bound_values(requirement, text):
     """Compare a threshold to stated scalar values, not other limits.
 
@@ -1427,6 +1452,10 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     mismatches: list[str] = []
     mismatch_types: list[str] = []
+    unbound_table_values = _unbound_table_numbers(tu_text)
+    if unbound_table_values:
+        mismatches.append("Числовые ячейки таблицы не привязаны к проверенным единицам и столбцам")
+        mismatch_types.append("table_column_scope_unknown")
     tu_text = _verification_text(tu_text)
     znp_text = _verification_text(znp_text)
     tu_ranges = _verification_ranges(tu_text)
@@ -1615,9 +1644,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         comparison_status = "unknown"
     if "mismatch" in mismatch_types and not object_uncertain:
         comparison_status = "mismatch"
-    numeric_required = bool(tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
+    numeric_required = bool(unbound_table_values or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
                             or tu_ranges or tu_quantities or tu_tolerances or tu_lifetimes)
-    numeric_extracted = numeric_required
+    numeric_extracted = numeric_required and not unbound_table_values
     if not checked:
         remaining = _ORDER_DATE_RE.sub(" ", _strip_clause_number(tu_text))
         remaining = _EQUIPMENT_DESIGNATION_RE.sub(' ', remaining)
@@ -1626,7 +1655,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         remaining = re.sub(r'(?m)^\s*\d+(?:\.\d+)*\s*\|(?=\s*[А-ЯЁA-Za-zа-яё][^|]{3,}\|)', '', remaining)
         for pattern in _IDENTIFIER_PATTERNS:
             remaining = pattern.sub(" ", remaining)
-        numeric_required = bool(re.search(r"\d", remaining))
+        numeric_required = unbound_table_values or bool(re.search(r"\d", remaining))
     return {
         "params_match": comparison_status == "match",
         "comparison_status": comparison_status,
