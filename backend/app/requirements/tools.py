@@ -1451,7 +1451,7 @@ def _bound_satisfied(requirement, value):
     return value < limit if requirement.get("strict") else value <= limit
 
 
-_IP_CODE_RE = re.compile(r"(?<!\w)IP\s*([0-6X][0-9X](?:[A-D])?(?:[HMSW])?)(?![\w.]|[.,]\d)", re.I)
+_IP_CODE_RE = re.compile(r"(?<!\w)IP\s*([0-6X][0-9X](?:[A-D])?(?:[HMSW])?)(?!\w|[.,]\d)", re.I)
 
 
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
