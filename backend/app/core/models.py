@@ -322,6 +322,10 @@ class ComparisonLLMCheckpoint(Base):
         JSON().with_variant(JSONB(), "postgresql"), nullable=True,
     )
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tokens_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tokens_reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    usage_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    reserved_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(
