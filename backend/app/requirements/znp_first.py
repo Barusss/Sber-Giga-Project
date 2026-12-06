@@ -127,8 +127,8 @@ class ZnPFirstAgent:
         self.batch_size = batch_size
         self.max_batches = max_batches
         self.targeted_enabled = targeted_enabled
-        if not 1 <= parallelism <= 50:
-            raise ValueError("parallelism must be between 1 and 50")
+        if not 1 <= parallelism <= 100:
+            raise ValueError("parallelism must be between 1 and 100")
         self.parallelism = parallelism
         self._fragments_by_id = None
         self._znp_document_id = None
