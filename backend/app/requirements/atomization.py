@@ -171,7 +171,8 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
                         or clause.section_path.startswith(path + " / ")))
         # A header describes columns only within its proven table container.
         # These labels are structural metadata, not uncertain obligations.
-        context += tuple(table_context.get(first.container_id, ()))
+        context += tuple(source for source in table_context.get(first.container_id, ())
+                         if source.fragment_id not in clause.fragment_ids)
         warnings = clause.warnings
         if clause.section_path and clause.section_path not in headings:
             warnings += ("section_context_unresolved",)
