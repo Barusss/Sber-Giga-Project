@@ -136,6 +136,7 @@ _UNIT_SRC = (
     r"|(?:[кКмМ][вВ][тТ]|[Мм][вВ][аА])\s*[·*x×]\s*ч"
     r"|(?:тыс\.?\s*)?(?:м3|м³|л)\s*/\s*(?:ч|с|мин)"
     r"|(?:[кКмМ]?[вВ][тТ])"
+    r"|(?:[кКмМ]?[вВ][аА][рР])"
     r"|(?:[кКмМ]?[вВ][аА])"
     r"|(?:[кК][вВ])"
     r"|В"
@@ -453,6 +454,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
         value: str,
         unit_raw: str,
         start: int,
+        *, strict: bool = False,
     ) -> None:
         unit = _canonical_unit(unit_raw)
         if not unit or unit in _EXCLUDED_CONSTRAINT_UNITS:
@@ -466,6 +468,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
         seen.add(key)
         found.append({
             "comparison": comparison,
+            "strict": strict,
             "value": value,
             "unit": unit,
             "unit_display": _normalize_space(unit_raw),
@@ -494,6 +497,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
             _normalize_number(match.group("value")),
             match.group("unit"),
             match.start(),
+            strict=bool(re.match(r"^(?:более|менее|выше|ниже)\b", match.group("op"), re.I)),
         )
 
     for item in _extract_table_constraints(text):
@@ -594,6 +598,7 @@ def _constraint_values_match(left: dict[str, Any], right: dict[str, Any]) -> boo
     return (
         left["comparison"] == right["comparison"]
         and left["value"] == right["value"]
+        and (not left.get("strict") or right.get("strict", False))
     )
 
 
@@ -1108,7 +1113,8 @@ def _verification_text(text: str) -> str:
         for i, cell in enumerate(cells):
             if i <= labels[0]:
                 continue
-            interval = _VERIFICATION_RANGE_RE.fullmatch(_normalize_typography(cell))
+            cell = _normalize_typography(cell)
+            interval = _VERIFICATION_RANGE_RE.fullmatch(cell)
             scalar = re.fullmatch(
                 r"(?:(?i:" + _COMPARISON_SRC + r")\s*)?[+-]?" + _NUMBER_VALUE_RE
                 + r"(?:\s*±\s*" + _NUMBER_VALUE_RE + r")?", cell,
@@ -1364,6 +1370,59 @@ def _verification_voltage(text: str) -> set[tuple[str, str]]:
             for value, kv, _ in _VOLTAGE_RE.findall(text)}
 
 
+def _explicit_bound_values(requirement, text):
+    """Compare a threshold to stated scalar values, not other limits.
+
+    The semantic model still decides whether the whole obligation is met.
+    Require meaningful shared parameter words and identical explicit object
+    identifiers; never accept a bare number, interval endpoint or approximate
+    value as the measured/projected scalar.
+    """
+    if requirement["comparison"] not in {"min", "max"}:
+        return []
+    expected = requirement["context_tokens"]
+    if not expected:
+        return []
+    result = []
+    for line in _mask_intervals(text).splitlines():
+        # A table with explicit units also has normalized scalar lines.
+        # The original row must not create spurious scalar candidates.
+        if "|" in line:
+            continue
+        line = _strip_clause_number(line)
+        limits = [m.span() for m in _SINGLE_CONSTRAINT_RE.finditer(line)]
+        for match in _VERIFICATION_QUANTITY_RE.finditer(line):
+            if any(lo <= match.start() < hi for lo, hi in limits):
+                continue
+            if _canonical_unit(match.group("unit")) != requirement["unit"]:
+                continue
+            prefix = line[:match.start()].rstrip()
+            if re.search(r"(?:\b(?:от|до|около|примерно|порядка)\s*|[<>=~≈≤≥]\s*)$", prefix, re.I):
+                continue
+            context, tokens = _constraint_context(line, match.start())
+            shared = expected & tokens
+            if len(shared) < 2:
+                continue
+            # IDs of equipment, not numeric values or dimension symbols.
+            ids = lambda value: set(re.findall(r"(?<!\w)[а-яёa-z]{1,8}-\d+(?:[-/]\d+)*(?!\w)", value.casefold()))
+            if ids(requirement["context"]) != ids(context):
+                continue
+            # Numerical compatibility cannot overcome opposite operating
+            # modes or explicit prohibitions.
+            from app.requirements.coverage import semantic_scope_conflict
+            if semantic_scope_conflict(requirement["context"], context):
+                continue
+            result.append(Decimal(_normalize_number(match.group("value"))))
+    return list(dict.fromkeys(result))
+
+
+def _bound_satisfied(requirement, value):
+    limit = Decimal(requirement["value"])
+    if requirement["comparison"] == "min":
+        return value > limit if requirement.get("strict") else value >= limit
+    return value < limit if requirement.get("strict") else value <= limit
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     mismatches: list[str] = []
@@ -1453,8 +1512,19 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if not contextual and not requirement["context_tokens"]:
             contextual = same_unit
         if not contextual:
-            mismatches.append(_constraint_missing_message(requirement))
-            mismatch_types.append("missing")
+            values = _explicit_bound_values(requirement, znp_text)
+            if values:
+                # A mixture of satisfying and violating candidates is not a
+                # positive result: their assignment to objects is unresolved.
+                outcomes = [_bound_satisfied(requirement, value) for value in values]
+                if all(outcomes):
+                    continue
+                mismatches.append("Явное значение не подтверждает числовое ограничение: "
+                                  + _constraint_text(requirement))
+                mismatch_types.append("mismatch" if not any(outcomes) else "object_scope_unknown")
+            else:
+                mismatches.append(_constraint_missing_message(requirement))
+                mismatch_types.append("missing")
         elif not any(
             _constraint_values_match(requirement, candidate)
             for candidate in contextual
@@ -1497,7 +1567,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         ):
             object_uncertain = True
         own_candidates = [q for q in candidates if q["object"] == required["object"]]
-        if required["object"] and own_candidates and not tu_ranges and not any(
+        is_bound = any(c["unit"] == required["unit"] and c["value"] == required["value"]
+                       for c in tu_constraints)
+        if required["object"] and own_candidates and not tu_ranges and not is_bound and not any(
             q["value"] == required["value"] for q in own_candidates
         ):
             mismatches.append("Различается параметр конкретного объекта: " + str(required["object"]))
