@@ -324,6 +324,7 @@ class ComparisonLLMCheckpoint(Base):
     attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     tokens_used: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     tokens_reserved: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    tokens_in_flight: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     usage_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reserved_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)

@@ -291,6 +291,9 @@
 .operation-row-title span { font-size:12px; color:#7591a3; overflow-wrap:anywhere; }
 .operation-row p { margin:4px 0 0; color:#6c8799; font-size:12px; }
 .operation-row.failed p { color:#b75350; }
+.operation-token-budget [role="alert"] { color:#8a5b16; font-weight:650; }
+.operation-budget-control { display:grid; gap:5px; max-width:320px; margin-top:8px; color:#526e80; font-size:12px; }
+.operation-budget-control input { width:100%; min-height:34px; padding:6px 9px; }
 .operation-progress { position:relative; width:min(600px,100%); height:5px; margin-top:12px; border-radius:9px; background:#dcebf2; overflow:hidden; }
 .operation-progress-fill { display:block; height:100%; border-radius:9px; background:#159ccc; transition:width .35s ease-out; }
 .operation-progress-indeterminate { position:absolute; width:38%; height:100%; left:-38%; background:linear-gradient(90deg,#8bd1e8,#159bc8); border-radius:9px; animation:operation-sweep 1.55s ease-in-out infinite; }

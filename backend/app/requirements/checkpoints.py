@@ -84,16 +84,24 @@ def token_budget(job: OperationJob) -> int:
 
 
 def token_totals(db, job_id: str) -> dict:
-    used, reserved, unknown = db.execute(select(
+    job = db.get(OperationJob, job_id)
+    in_flight = job is not None and job.status == "running"
+    used, reserved, active, unknown = db.execute(select(
         func.coalesce(func.sum(ComparisonLLMCheckpoint.tokens_used), 0),
         func.coalesce(func.sum(ComparisonLLMCheckpoint.tokens_reserved), 0),
+        func.coalesce(func.sum(ComparisonLLMCheckpoint.tokens_in_flight), 0),
         func.coalesce(func.sum(
             ComparisonLLMCheckpoint.attempts - ComparisonLLMCheckpoint.usage_attempts
             - ComparisonLLMCheckpoint.reserved_attempts
         ), 0),
     ).where(ComparisonLLMCheckpoint.job_id == job_id)).one()
-    return {"tokens_used": int(used), "tokens_reserved": int(reserved),
-            "unaccounted_attempts": int(unknown)}
+    active = min(int(active), int(reserved)) if in_flight else 0
+    return {
+        "tokens_used": int(used),
+        "tokens_reserved": active,
+        "tokens_uncertain": int(reserved) - active,
+        "unaccounted_attempts": int(unknown),
+    }
 
 
 def estimate_reservation(system_prompt: str, user_prompt: str) -> int:
@@ -127,7 +135,9 @@ def checkpoint_counts(job_id: str, session_factory=None) -> dict:
         limit = token_budget(job) if job is not None else settings.requirements_llm_token_budget
         return {
             **tokens, "token_budget": limit,
-            "token_budget_warning": (tokens["tokens_used"] + tokens["tokens_reserved"]) * 5 >= limit * 4,
+            "token_budget_warning": (
+                tokens["tokens_used"] + tokens["tokens_reserved"] + tokens["tokens_uncertain"]
+            ) * 5 >= limit * 4,
             "saved": int(totals[0]),
             "uncertain": int(totals[1]),
             "requests_attempted": int(totals[2]),
@@ -260,14 +270,21 @@ class CheckpointedDeepSeek:
                 # parallel calls within this comparison. Historical unknown
                 # usage is shown separately and is never represented as exact.
                 totals = token_totals(db, self.job_id)
+                if totals["unaccounted_attempts"] > 0:
+                    raise ComparisonInterrupted(
+                        "В этом запуске есть старые запросы без учёта токенов. "
+                        "Безопасно продолжить его с бюджетом нельзя; начните новую сверку."
+                    )
                 if (self._budget_stop or
-                        totals["tokens_used"] + totals["tokens_reserved"] + reserve > token_budget(job)):
+                        totals["tokens_used"] + totals["tokens_reserved"]
+                        + totals["tokens_uncertain"] + reserve > token_budget(job)):
                     self._budget_stop = True
                     raise ComparisonTokenBudget(
                         "Достигнут бюджет токенов: следующий запрос не помещается в резерв. "
                         "Увеличьте бюджет и продолжите сверку."
                     )
                 row.tokens_reserved = (row.tokens_reserved or 0) + reserve
+                row.tokens_in_flight = reserve
                 row.reserved_attempts = (row.reserved_attempts or 0) + 1
                 row.status = "sent"
                 row.response = None
@@ -337,6 +354,7 @@ class CheckpointedDeepSeek:
                 self._active.discard(fingerprint)
 
     def _settle_usage(self, row, reserve: int) -> None:
+        row.tokens_in_flight = 0
         read_usage = getattr(self.model, "last_usage_total", None)
         actual = read_usage() if callable(read_usage) else None
         if type(actual) is int and actual >= 0:

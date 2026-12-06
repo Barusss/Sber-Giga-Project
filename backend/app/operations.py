@@ -33,7 +33,7 @@ from app.normatives.verification import DEFAULT_STANDARDS_BATCH, check_document_
 from app.requirements.workspace import run_comparison as execute_comparison
 from app.requirements.atom_review import run_atom_recheck
 from app.requirements.checkpoints import (
-    ComparisonPause, ComparisonCancelled, checkpoint_counts,
+    ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, checkpoint_counts,
 )
 
 router = APIRouter(tags=["operations"])
@@ -50,6 +50,7 @@ KINDS = ("normative_extract", "normative_check", *COMPARISON_KINDS)
 
 class ResumeRequest(BaseModel):
     accept_replay_risk: bool = False
+    llm_token_budget: int | None = Field(default=None, ge=1, le=1_000_000_000)
 
 
 class OperationRequest(BaseModel):
@@ -392,7 +393,8 @@ def _worker(job_id: str):
         except ComparisonPause as exc:
             db.rollback()
             label = str(exc) or "Операция приостановлена"
-            _update(db, job_id, status="paused", stage="paused",
+            stage = "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused"
+            _update(db, job_id, status="paused", stage=stage,
                     message="Прогресс сохранён. Можно продолжить.", error=label)
         except Exception as exc:
             logger.exception("Background operation failed: %s", job_id)
@@ -489,6 +491,7 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
             "pair_ids": list(dict.fromkeys(payload.pair_ids)),
             "test_mode": payload.test_mode,
             "allow_incomplete_sources": payload.allow_incomplete_sources,
+            "llm_token_budget": settings.requirements_llm_token_budget,
         }
         if payload.kind == "comparison_atom_recheck":
             if len(params["pair_ids"]) != 1:
@@ -582,6 +585,11 @@ def resume_operation(project_id: str, job_id: str,
         raise HTTPException(422, "Resume is supported for comparisons only")
     if job.status not in ("paused", "failed"):
         raise HTTPException(409, "Operation cannot be resumed from this status")
+    current_budget = int(job.params.get("llm_token_budget", settings.requirements_llm_token_budget))
+    if payload.llm_token_budget is not None and payload.llm_token_budget <= current_budget:
+        raise HTTPException(422, "Новый бюджет должен быть больше текущего")
+    if job.stage == "budget_paused" and payload.llm_token_budget is None:
+        raise HTTPException(422, "Увеличьте бюджет токенов перед продолжением")
     uncertain = db.scalar(select(ComparisonLLMCheckpoint.id).where(
         ComparisonLLMCheckpoint.job_id == job.id,
         ComparisonLLMCheckpoint.status.in_(("sent", "failed")),
@@ -606,8 +614,14 @@ def resume_operation(project_id: str, job_id: str,
             for other in conflicts
         ):
             raise HTTPException(409, "Другая операция по этой паре уже выполняется")
+        db.execute(update(ComparisonLLMCheckpoint).where(
+            ComparisonLLMCheckpoint.job_id == job_id,
+            ComparisonLLMCheckpoint.status == "sent",
+        ).values(tokens_in_flight=0))
         params = dict(job.params)
         params["retry_uncertain"] = bool(payload.accept_replay_risk)
+        if payload.llm_token_budget is not None:
+            params["llm_token_budget"] = payload.llm_token_budget
         job.params = params
         job.pause_requested = False
         job.cancel_requested = False

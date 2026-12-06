@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 import pytest
 
 from app.core.db import Base
@@ -22,11 +21,10 @@ from app import operations
 
 
 @pytest.fixture
-def database():
+def database(tmp_path):
     engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
+        f"sqlite+pysqlite:///{tmp_path / 'checkpoints.sqlite'}",
         connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
     )
     Base.metadata.create_all(engine)
     Factory = sessionmaker(bind=engine, expire_on_commit=False)
@@ -159,6 +157,14 @@ def test_restart_requeues_safe_job_and_pauses_uncertain_one(database, monkeypatc
         db.add(second)
         db.flush()
         second_id = second.id
+        paused = OperationJob(
+            project_id=first.project_id, kind="comparison", status="paused",
+            stage="budget_paused", params={"pair_ids": [], "llm_token_budget": 1000},
+            message="budget paused",
+        )
+        db.add(paused)
+        db.flush()
+        paused_id = paused.id
         db.add(ComparisonLLMCheckpoint(
             job_id=second_id, fingerprint="a"*64, phase="matching",
             status="sent", attempts=1,
@@ -177,6 +183,7 @@ def test_restart_requeues_safe_job_and_pauses_uncertain_one(database, monkeypatc
     with Factory() as db:
         assert db.get(OperationJob, first_id).status == "queued"
         assert db.get(OperationJob, second_id).status == "paused"
+        assert db.get(OperationJob, paused_id).stage == "budget_paused"
     assert submitted == [first_id]
 
 
@@ -279,3 +286,247 @@ def test_parallel_checkpoint_reservations_cannot_exceed_budget(database, monkeyp
     assert sum(results) == provider.calls == 3
     assert checkpoint_counts(job_id, Factory)["saved"] == 3
     assert ledger.total == 3
+
+
+def test_token_budget_pause_and_resume_replays_saved_answers(database, monkeypatch):
+    from app.requirements.checkpoints import ComparisonTokenBudget
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 100)
+    provider = Spy()
+    first = '{"znp_atom":{"id":"a1"}}'
+    second = '{"znp_atom":{"id":"a2"}}'
+    from app.requirements.checkpoints import estimate_reservation
+    reserve = estimate_reservation("compare", first)
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": reserve}
+        db.commit()
+    wrapper = CheckpointedDeepSeek(job_id, provider, Factory)
+    wrapper.complete_json(system_prompt="compare", user_prompt=first)
+    with pytest.raises(ComparisonTokenBudget):
+        wrapper.complete_json(system_prompt="compare", user_prompt=second)
+    assert provider.calls == 1
+    totals = checkpoint_counts(job_id, Factory)
+    assert totals["tokens_used"] == 0
+    assert totals["tokens_reserved"] == 0
+    assert totals["tokens_uncertain"] == reserve
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": reserve * 2}
+        db.commit()
+    restarted = CheckpointedDeepSeek(job_id, provider, Factory)
+    restarted.complete_json(system_prompt="compare", user_prompt=first)
+    restarted.complete_json(system_prompt="compare", user_prompt=second)
+    assert provider.calls == 2
+    third = '{"znp_atom":{"id":"a3"}}'
+    with pytest.raises(ComparisonTokenBudget):
+        restarted.complete_json(system_prompt="compare", user_prompt=third)
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": reserve * 3}
+        db.commit()
+    CheckpointedDeepSeek(job_id, provider, Factory).complete_json(
+        system_prompt="compare", user_prompt=third,
+    )
+    assert provider.calls == 3
+
+
+def test_actual_usage_releases_reservation_and_warns_at_eighty_percent(database, monkeypatch):
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 100)
+    class Metered(Spy):
+        def last_usage_total(self):
+            return 400
+    provider = Metered()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": 500}
+        db.commit()
+    CheckpointedDeepSeek(job_id, provider, Factory).complete_json(
+        system_prompt="x", user_prompt='{"znp_atom":{"id":"a"}}',
+    )
+    totals = checkpoint_counts(job_id, Factory)
+    assert totals["tokens_used"] == 400
+    assert totals["tokens_reserved"] == 0
+    assert totals["tokens_uncertain"] == 0
+    assert totals["token_budget_warning"] is True
+
+
+@pytest.mark.parametrize("parallelism", [1, 10, 50, 100])
+def test_real_parallel_admission_with_local_model(database, monkeypatch, parallelism):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Lock
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 200)
+    gate = Barrier(parallelism, timeout=30) if parallelism > 1 else None
+    lock = Lock()
+    active = 0
+    peak = 0
+
+    class Model:
+        def complete_json(self, **kwargs):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            if gate:
+                gate.wait()
+            with lock:
+                active -= 1
+            return {"links": []}
+
+    wrapper = CheckpointedDeepSeek(job_id, Model(), Factory)
+    def call(i):
+        return wrapper.complete_json(
+            system_prompt="parallel", user_prompt='{"znp_atom":{"id":"a%d"}}' % i,
+        )
+    with ThreadPoolExecutor(max_workers=parallelism) as pool:
+        assert len(list(pool.map(call, range(parallelism)))) == parallelism
+    assert peak == parallelism
+    assert checkpoint_counts(job_id, Factory)["saved"] == parallelism
+
+
+def test_parallel_token_budget_never_admits_more_than_reserved(database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.requirements.checkpoints import ComparisonTokenBudget, estimate_reservation
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 100)
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 100)
+    payloads = ['{"znp_atom":{"id":"a%02d"}}' % i for i in range(10)]
+    reserve = estimate_reservation("compare", payloads[0])
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": reserve * 3}
+        db.commit()
+    release = Event()
+    class Model(Spy):
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            assert release.wait(10)
+            return {"links": []}
+    model = Model()
+    wrapper = CheckpointedDeepSeek(job_id, model, Factory)
+    def call(payload):
+        try:
+            wrapper.complete_json(system_prompt="compare", user_prompt=payload)
+            return True
+        except ComparisonTokenBudget:
+            return False
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        futures = [pool.submit(call, payload) for payload in payloads]
+        from time import monotonic, sleep
+        deadline = monotonic() + 10
+        while monotonic() < deadline:
+            counts = checkpoint_counts(job_id, Factory)
+            if counts["requests_attempted"] == 3:
+                break
+            sleep(.01)
+        assert counts["requests_attempted"] == 3
+        assert counts["tokens_reserved"] == reserve * 3
+        release.set()
+        assert sum(f.result() for f in futures) == 3
+    assert model.calls == 3
+
+
+@pytest.mark.parametrize("failure", ["402", "429", "timeout", "invalid_json"])
+def test_provider_failure_keeps_uncertain_reserve_without_automatic_retry(database, failure):
+    import httpx
+    from app.ai.deepseek import DeepSeekClient
+    from app.core.config import Settings
+
+    Factory, job_id = database
+    calls = 0
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        if failure == "timeout":
+            raise httpx.ReadTimeout("local timeout")
+        if failure == "invalid_json":
+            return httpx.Response(200, json={"choices": [{
+                "message": {"content": "invalid"}, "finish_reason": "stop",
+            }]})
+        return httpx.Response(int(failure), text="local test error")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        model = DeepSeekClient(
+            config=Settings(_env_file=None, deepseek_api_key="fake-for-local-test"),
+            http_client=http,
+        )
+        payload = '{"znp_atom":{"id":"a1"}}'
+        with pytest.raises(ComparisonInterrupted):
+            CheckpointedDeepSeek(job_id, model, Factory).complete_json(
+                system_prompt="compare", user_prompt=payload,
+            )
+        assert calls == 1
+        totals = checkpoint_counts(job_id, Factory)
+        assert totals["tokens_used"] == totals["tokens_reserved"] == 0
+        assert totals["tokens_uncertain"] > 0
+        with pytest.raises(ComparisonUncertain):
+            CheckpointedDeepSeek(job_id, model, Factory).complete_json(
+                system_prompt="compare", user_prompt=payload,
+            )
+        assert calls == 1
+
+
+def test_retry_displays_old_uncertainty_separately_from_new_active_reserve(database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.requirements.checkpoints import estimate_reservation
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 100)
+    payload = '{"znp_atom":{"id":"retry"}}'
+    reserve = estimate_reservation("compare", payload)
+    started = Event()
+    release = Event()
+    class Model:
+        def __init__(self): self.calls = 0
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                raise TimeoutError("uncertain delivery")
+            started.set()
+            assert release.wait(5)
+            return {"links": []}
+    model = Model()
+    with pytest.raises(ComparisonInterrupted):
+        CheckpointedDeepSeek(job_id, model, Factory).complete_json(
+            system_prompt="compare", user_prompt=payload,
+        )
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "retry_uncertain": True}
+        db.commit()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(
+            CheckpointedDeepSeek(job_id, model, Factory).complete_json,
+            system_prompt="compare", user_prompt=payload,
+        )
+        assert started.wait(5)
+        counts = checkpoint_counts(job_id, Factory)
+        assert counts["tokens_reserved"] == reserve
+        assert counts["tokens_uncertain"] == reserve
+        release.set()
+        assert future.result() == {"links": []}
+
+
+def test_legacy_checkpoint_without_usage_blocks_new_billable_calls(database):
+    Factory, job_id = database
+    with Factory() as db:
+        db.add(ComparisonLLMCheckpoint(
+            job_id=job_id, fingerprint="c" * 64, phase="matching",
+            status="succeeded", response={"links": []}, attempts=1,
+        ))
+        db.commit()
+    provider = Spy()
+    counts = checkpoint_counts(job_id, Factory)
+    assert counts["unaccounted_attempts"] == 1
+    with pytest.raises(ComparisonInterrupted, match="старые запросы"):
+        CheckpointedDeepSeek(job_id, provider, Factory).complete_json(
+            system_prompt="compare", user_prompt='{"znp_atom":{"id":"new"}}',
+        )
+    assert provider.calls == 0
