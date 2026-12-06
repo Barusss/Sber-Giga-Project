@@ -11,6 +11,7 @@ import sys
 from threading import Lock
 from time import perf_counter
 from unittest.mock import patch
+from uuid import NAMESPACE_URL, uuid5
 
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
@@ -25,8 +26,11 @@ from app.requirements.schemas import AnalyzeProjectRequirementsRequest
 from app.requirements.znp_first import ZnPFirstAgent
 from app.requirements.llm_tracking import TrackedRequirementsLLM
 from app.requirements.checkpoints import estimate_reservation, request_fingerprint
+from app.documents.parser import extract_blocks
 
 JSON_SUFFIX = "\nReturn exactly one valid JSON object. Do not use Markdown fences."
+SOURCE_DICTIONARY_INSTRUCTION = "\nВ массиве sources, source_fragments или context_sources объект с единственным ключом $source — точная ссылка на полную запись в source_dictionary. Используй её как исходную запись со всеми полями. Порядок ссылок и исходные ID сохраняются; в ответе используй прежние идентификаторы и дословные цитаты."
+SOURCE_LIST_KEYS = frozenset(("sources", "source_fragments", "context_sources"))
 
 
 class NetworkForbidden(BaseException):
@@ -39,6 +43,77 @@ def forbid_network(*args, **kwargs):
 
 def dump(value):
     return json.dumps(value, ensure_ascii=False)
+
+
+def compact_json(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def dictionary_candidate(payload):
+    """Experimental matching payload; round-trip preserves every JSON value.
+
+    Only exactly identical complete source records are shared. Do not merge
+    by text alone, reorder source lists or alter engineering content.
+    Returns None if there are no repeated records or reserved keys collide.
+    This is used only for offline token measurements, never for a live call.
+    """
+    if not isinstance(payload, dict) or "source_dictionary" in payload:
+        return None
+    counts = Counter()
+    collision = False
+
+    def scan(value, source_list=False):
+        nonlocal collision
+        if isinstance(value, dict):
+            if "$source" in value or "source_dictionary" in value:
+                collision = True
+            if source_list and isinstance(value.get("fragment_id"), str) and isinstance(value.get("text"), str):
+                counts[compact_json(value)] += 1
+            for key, child in value.items():
+                scan(child, key in SOURCE_LIST_KEYS)
+        elif isinstance(value, list):
+            for item in value:
+                scan(item, source_list)
+    scan(payload)
+    if collision:
+        return None
+    repeated = {record: str(index) for index, record in enumerate(
+        (record for record, n in counts.items() if n > 1), 1)}
+    if not repeated:
+        return None
+
+    def replace(value, source_list=False):
+        if isinstance(value, dict):
+            if source_list:
+                key = compact_json(value)
+                if key in repeated:
+                    return {"$source": repeated[key]}
+            return {key: replace(child, key in SOURCE_LIST_KEYS)
+                    for key, child in value.items()}
+        if isinstance(value, list):
+            return [replace(item, source_list) for item in value]
+        return value
+
+    result = replace(payload)
+    result["source_dictionary"] = {key: json.loads(record)
+                                   for record, key in repeated.items()}
+    return result
+
+
+def decode_dictionary_candidate(payload):
+    dictionary = payload["source_dictionary"]
+
+    def expand(value, source_list=False):
+        if isinstance(value, dict):
+            if source_list and set(value) == {"$source"}:
+                return dictionary[value["$source"]]
+            return {key: expand(child, key in SOURCE_LIST_KEYS)
+                    for key, child in value.items()}
+        if isinstance(value, list):
+            return [expand(item, source_list) for item in value]
+        return value
+
+    return expand({k: v for k, v in payload.items() if k != "source_dictionary"})
 
 
 def first_quote(item):
@@ -149,6 +224,22 @@ class AuditModel:
         fields = {key: self.count(dump({key: value}))
                   for key, value in payload.items()}
         profile = matching_source_profile(payload, self.count) if phase == "matching" else {}
+        compact = compact_json(payload)
+        if json.loads(compact) != payload:
+            raise AssertionError("Compact JSON changed payload values")
+        compact_tokens = self.count(compact)
+        candidate = dictionary_candidate(payload) if phase == "matching" else None
+        dictionary_delta = 0
+        if candidate is not None:
+            encoded = compact_json(candidate)
+            # Verify serialized round-trip including associations and list order.
+            if decode_dictionary_candidate(json.loads(encoded)) != payload:
+                raise AssertionError("Source dictionary changed original payload")
+            # Include the additional instruction in the system prompt, count
+            # the full resulting prompt, and compare with compact JSON.
+            dictionary_tokens = self.count(system_prompt.rstrip() +
+                                           SOURCE_DICTIONARY_INSTRUCTION + JSON_SUFFIX) + self.count(encoded)
+            dictionary_delta = system_tokens + compact_tokens - dictionary_tokens
         fingerprint = request_fingerprint(system_prompt, user_prompt)
         with self.lock:
             row = self.rows[phase]
@@ -167,9 +258,12 @@ class AuditModel:
             self.seen.add(fingerprint)
             for key, value in fields.items():
                 row["field:" + key] += value
-            compact = dump(payload) if not isinstance(payload, dict) else json.dumps(
-                payload, ensure_ascii=False, separators=(",", ":"))
-            row["compact_json_token_delta"] += user_tokens - self.count(compact)
+            row["compact_json_token_delta"] += user_tokens - compact_tokens
+            if candidate is not None:
+                row["dictionary_roundtrip_calls"] += 1
+                row["dictionary_distinct_shared_records"] += len(candidate["source_dictionary"])
+                row["dictionary_delta_vs_compact_tokens"] += dictionary_delta
+                row["dictionary_if_smaller_delta_tokens"] += max(0, dictionary_delta)
         return reply
 
 
@@ -211,9 +305,56 @@ def copy_project(pair_id):
         return target, project_id, tu_id, znp_id, counts
 
 
+def fresh_project(tu_path, znp_path):
+    """Fresh production-parser extraction in RAM; no connection to project DB."""
+    paths = (("tu", Path(tu_path), m.DocumentKind.tu),
+             ("znp", Path(znp_path), m.DocumentKind.znp))
+    for _, path, _ in paths:
+        if path.suffix.lower() != ".docx" or not path.is_file():
+            raise ValueError("File audit requires two existing DOCX files")
+    def stable(value):
+        return str(uuid5(NAMESPACE_URL, value))
+    inputs = [(side, path, kind, path.read_bytes()) for side, path, kind in paths]
+    project_id = stable("audit:" + ":".join(sha256(data).hexdigest()
+                                            for _, _, _, data in inputs))
+    target = create_engine("sqlite+pysqlite:///:memory:")
+    try:
+        Base.metadata.create_all(target)
+        ids, counts = {}, {}
+        with Session(target) as db:
+            db.add(m.Project(id=project_id, name="Fresh offline DOCX audit"))
+            db.flush()
+            for side, path, kind, data in inputs:
+                doc_id = stable(f"{project_id}:{side}")
+                ids[side] = doc_id
+                db.add(m.Document(id=doc_id, project_id=project_id, kind=kind,
+                                  filename=path.name, stored_path=str(path.resolve()),
+                                  mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document"))
+                db.flush()
+                blocks = extract_blocks(data, ".docx")
+                if not blocks:
+                    raise ValueError("No blocks extracted from DOCX")
+                counts[side] = len(blocks)
+                for block in blocks:
+                    db.add(m.Fragment(id=stable(f"{doc_id}:{block.position}"),
+                                      document_id=doc_id, page=block.page,
+                                      position=block.position, text=block.text,
+                                      block_type=block.block_type, section_path=block.section_path,
+                                      container_id=block.container_id, bbox=block.bbox,
+                                      extraction_method=block.extraction_method))
+            db.commit()
+        return target, project_id, ids["tu"], ids["znp"], counts
+    except BaseException:
+        target.dispose()
+        raise
+
+
 def run_scenario(args, count, scenario):
     started = perf_counter()
-    engine, project_id, tu_id, znp_id, counts = copy_project(args.pair)
+    if getattr(args, "tu", None) is not None:
+        engine, project_id, tu_id, znp_id, counts = fresh_project(args.tu, args.znp)
+    else:
+        engine, project_id, tu_id, znp_id, counts = copy_project(args.pair)
     model = AuditModel(count, scenario)
     stages = []
     def progress(stage, current, total, clause):
@@ -236,6 +377,13 @@ def run_scenario(args, count, scenario):
                           source_recovery={k: v for k, v in
                             trace.get("source_recovery", {}).items() if k != "roles"},
                           stub_stats=response.stats)
+            result["structural_coverage"] = {
+                name: {key: value for key, value in (trace.get(name) or {}).items()
+                       if key in ("total_fragments", "atoms", "by_role", "unclassified_count",
+                                  "unclassified_by_block_type", "excluded_by_reason",
+                                  "review_hint_counts", "complete", "remaining_unreviewed_count")}
+                for name in ("tu_source_coverage", "source_coverage")
+            }
     except Exception as exc:
         # Do not leak document text, identifiers or exception payloads.
         result["error_type"] = type(exc).__name__
@@ -251,7 +399,9 @@ def run_scenario(args, count, scenario):
     result["totals"] = {key: sum(row.get(key, 0) for row in result["phases"].values())
                         for key in ("calls", "input_text_tokens", "input_with_100_overhead_estimate",
                                     "stub_output_tokens", "output_cap_tokens", "reservation_estimate",
-                                    "exact_duplicate_calls", "compact_json_token_delta")}
+                                    "exact_duplicate_calls", "compact_json_token_delta",
+                                    "dictionary_roundtrip_calls", "dictionary_delta_vs_compact_tokens",
+                                    "dictionary_if_smaller_delta_tokens")}
     result["elapsed_seconds"] = round(perf_counter() - started, 2)
     return result
 
@@ -307,7 +457,9 @@ def historical_usage(directory, tu_id, znp_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--pair", required=True)
+    parser.add_argument("--pair")
+    parser.add_argument("--tu", type=Path)
+    parser.add_argument("--znp", type=Path)
     parser.add_argument("--tokenizer", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--history-dir", type=Path)
@@ -317,6 +469,13 @@ def main():
     parser.add_argument("--targeted-calls", type=int, default=394)
     parser.add_argument("--source-calls", type=int, default=428)
     args = parser.parse_args()
+    if args.pair:
+        if args.tu or args.znp:
+            parser.error("--pair cannot be combined with --tu/--znp")
+    elif not (args.tu and args.znp):
+        parser.error("Use --pair or both --tu and --znp")
+    if args.history_dir and not args.pair:
+        parser.error("--history-dir requires --pair")
     from tokenizers import Tokenizer
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
     def count(value):
@@ -334,6 +493,10 @@ def main():
     settings.embedding_enabled = False
     report = {
         "kind": "offline_prompt_audit", "paid_calls": 0,
+        "input_mode": "fresh_docx" if args.tu else "stored_pair",
+        "input_sha256": {side: sha256(path.read_bytes()).hexdigest()
+                         for side, path in (("tu", args.tu), ("znp", args.znp))}
+                        if args.tu else None,
         "tokenizer_sha256": sha256(args.tokenizer.read_bytes()).hexdigest(),
         "token_count_method": "standalone system/user V4.1 tokenizer; +100 estimate; not API usage",
         "model": settings.deepseek_model,
@@ -345,7 +508,9 @@ def main():
         "limitations": ["stub decisions are not quality measurements",
                         "output counts are for stub answers, not real model",
                         "field and source-repetition attribution is non-additive, not realizable token savings",
-                        "unobserved phases are not zero-cost in real runs"],
+                        "unobserved phases are not zero-cost in real runs",
+                        "source dictionary tested only by exact round-trip, not model comprehension",
+                        "dictionary deltas include the added instruction; only matching prompts measured"],
         "scenarios": [],
     }
     if args.history_dir:
