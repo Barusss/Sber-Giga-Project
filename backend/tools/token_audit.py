@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from app.core.config import settings
 from app.core.db import Base, SessionLocal
 from app.core import models as m
+from app.requirements import analysis as comparison_analysis
 from app.requirements.analysis import analyze_project_requirements
 from app.requirements.schemas import AnalyzeProjectRequirementsRequest
 from app.requirements.znp_first import ZnPFirstAgent
@@ -349,6 +350,30 @@ def fresh_project(tu_path, znp_path):
         raise
 
 
+def failed_comparison_summary(trace, ledger):
+    """Keep only fixed diagnostic fields; never save private prompts or quotes."""
+    stages = trace.get("comparison_stages") or {}
+    stage_counts = {}
+    for name in ("matching", "coverage", "targeted", "contradictions"):
+        stage_counts[name] = {
+            k: v for k, v in (stages.get(name) or {}).items()
+            if k in ("total", "checked", "unreviewed", "fulfilled", "uncovered",
+                     "validated_links", "attempted", "limited", "limit_reached")
+            and type(v) in (int, bool)
+        }
+    unreviewed = Counter()
+    permitted = {"search_tu", "context_limit", "matching_budget", "llm_fallback",
+                 "invalid_response", "compare_candidates"}
+    for row in trace.get("agent_runs", []):
+        if not row.get("model_checked"):
+            for step in row.get("steps", []):
+                tool = step.get("tool")
+                unreviewed[tool if tool in permitted else "other"] += 1
+    return {"comparison_stages": stage_counts,
+            "unchecked_matching_step_counts": dict(unreviewed),
+            "llm_usage": ledger.trace() if ledger is not None else trace.get("llm_usage")}
+
+
 def run_scenario(args, count, scenario):
     started = perf_counter()
     if getattr(args, "tu", None) is not None:
@@ -363,9 +388,17 @@ def run_scenario(args, count, scenario):
             print("audit", scenario, stage, file=sys.stderr, flush=True)
 
     result = {"scenario": scenario, "fragments": counts, "status": "incomplete"}
+    original_failure = comparison_analysis._report_failed_ai_comparison
+
+    def capture_failure(trace, ledger, *, mode):
+        result["failure_diagnostics"] = failed_comparison_summary(trace, ledger)
+        return original_failure(trace, ledger, mode=mode)
+
     try:
         # Force lexical mode: never download embeddings in this diagnostic.
-        with Session(engine) as db:
+        with Session(engine) as db, patch.object(
+            comparison_analysis, "_report_failed_ai_comparison", capture_failure,
+        ):
             agent = ZnPFirstAgent(ai_client=model)
             response = analyze_project_requirements(
                 AnalyzeProjectRequirementsRequest(
@@ -388,6 +421,13 @@ def run_scenario(args, count, scenario):
         # Do not leak document text, identifiers or exception payloads.
         result["error_type"] = type(exc).__name__
         result["http_status"] = getattr(exc, "status_code", None)
+        detail = getattr(exc, "detail", None)
+        if isinstance(detail, str):
+            # Capture only the explicitly known numeric guard labels.
+            import re
+            match = re.search(r"\\b(matching_incomplete|coverage_incomplete):(\\d+)\\b", detail)
+            if match:
+                result["guard_failure"] = {"kind": match.group(1), "count": int(match.group(2))}
     finally:
         engine.dispose()
     result["phases"] = {key: dict(model.rows.get(key, {})) for key in
