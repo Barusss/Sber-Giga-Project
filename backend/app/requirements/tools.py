@@ -1422,7 +1422,10 @@ def _explicit_bound_values(requirement, text):
             if _canonical_unit(match.group("unit")) != requirement["unit"]:
                 continue
             prefix = line[:match.start()].rstrip()
-            if re.search(r"(?:\b(?:от|до|около|примерно|порядка)\s*|[<>=~≈≤≥]\s*)$", prefix, re.I):
+            if re.search(r"(?:" + _COMPARISON_SRC
+                         + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
+                         prefix, re.I):
+
                 continue
             context, tokens = _constraint_context(line, match.start())
             shared = expected & tokens
@@ -1448,6 +1451,9 @@ def _bound_satisfied(requirement, value):
     return value < limit if requirement.get("strict") else value <= limit
 
 
+_IP_CODE_RE = re.compile(r"(?<!\w)IP\s*([0-6X][0-9X](?:[A-D])?(?:[HMSW])?)(?![\w.]|[.,]\d)", re.I)
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     mismatches: list[str] = []
@@ -1458,6 +1464,13 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         mismatch_types.append("table_column_scope_unknown")
     tu_text = _verification_text(tu_text)
     znp_text = _verification_text(znp_text)
+    tu_ip = {value.upper() for value in _IP_CODE_RE.findall(tu_text)}
+    znp_ip = {value.upper() for value in _IP_CODE_RE.findall(znp_text)}
+    if tu_ip and tu_ip != znp_ip:
+        # IP digits describe different tests; do not infer an ordering or
+        # equivalence from numerical magnitude alone.
+        mismatches.append("Степень защиты IP не подтверждена тем же обозначением")
+        mismatch_types.append("object_scope_unknown" if znp_ip else "missing")
     tu_ranges = _verification_ranges(tu_text)
     znp_ranges = _verification_ranges(znp_text)
     tu_tolerances = _verification_tolerances(tu_text)
@@ -1637,14 +1650,14 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         mismatches.append('Срок службы/действия не подтверждён в своей области применения')
         mismatch_types.append('mismatch' if results and all(r == 'mismatch' for r in results)
                               else 'lifetime_scope_unknown')
-    checked = bool(tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
+    checked = bool(tu_ip or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
                    or tu_codes or tu_ranges or tu_quantities or tu_tolerances or tu_lifetimes)
     comparison_status = "match"
     if not checked or mismatches:
         comparison_status = "unknown"
     if "mismatch" in mismatch_types and not object_uncertain:
         comparison_status = "mismatch"
-    numeric_required = bool(unbound_table_values or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
+    numeric_required = bool(unbound_table_values or tu_ip or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
                             or tu_ranges or tu_quantities or tu_tolerances or tu_lifetimes)
     numeric_extracted = numeric_required and not unbound_table_values
     if not checked:
@@ -1672,6 +1685,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         "mismatch_types": mismatch_types,
         "extracted": {
             "tu": {
+                "protection_codes": sorted(tu_ip),
                 "power": list(tu_power),
                 "voltage": list(tu_volt),
                 "category": list(tu_cat),
@@ -1686,6 +1700,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
                 "lifetimes": tu_lifetimes,
             },
             "znp": {
+                "protection_codes": sorted(znp_ip),
                 "power": list(znp_power),
                 "voltage": list(znp_volt),
                 "category": list(znp_cat),
