@@ -83,6 +83,52 @@ def fake_reply(phase, payload, scenario):
     raise NetworkForbidden("Unexpected LLM phase: " + phase)
 
 
+def matching_source_profile(payload, count):
+    """Measure literal repetition without removing any text or source association.
+
+    Standalone JSON-string token counts are attribution metrics, not savings.
+    Distinct fragment IDs with identical text remain distinct sources.
+    """
+    texts = Counter()
+    sources = Counter()
+    collection_tokens = Counter()
+    collection_counts = Counter()
+    def visit(value, path=""):
+        if isinstance(value, dict):
+            fragment = value.get("fragment_id")
+            literal = value.get("text")
+            if isinstance(fragment, str) and isinstance(literal, str) and literal:
+                sources[(fragment, literal)] += 1
+            if isinstance(literal, str) and literal:
+                texts[literal] += 1
+            for key, child in value.items():
+                child_path = path + "." + key if path else key
+                if key in ("context_sources", "source_fragments", "sources") and isinstance(child, list):
+                    collection_tokens[child_path] += count(dump(child))
+                    collection_counts[child_path] += len(child)
+                visit(child, child_path)
+        elif isinstance(value, list):
+            for item in value:
+                visit(item, path)
+    visit(payload)
+    result = Counter({
+        "matching_text_occurrences": sum(texts.values()),
+        "matching_distinct_text_per_request": len(texts),
+        "matching_repeated_text_occurrences": sum(n - 1 for n in texts.values()),
+        "matching_repeated_text_attribution_tokens": sum(
+            (n - 1) * count(dump(value)) for value, n in texts.items() if n > 1),
+        "matching_source_occurrences": sum(sources.values()),
+        "matching_distinct_source_text_per_request": len(sources),
+        "matching_repeated_source_text_occurrences": sum(n - 1 for n in sources.values()),
+        "matching_repeated_source_text_attribution_tokens": sum(
+            (n - 1) * count(dump(value)) for (_, value), n in sources.items() if n > 1),
+    })
+    for path, tokens in collection_tokens.items():
+        result["matching_collection_tokens:" + path] = tokens
+        result["matching_collection_entries:" + path] = collection_counts[path]
+    return result
+
+
 class AuditModel:
     def __init__(self, count, scenario):
         self.count = count
@@ -102,10 +148,12 @@ class AuditModel:
         # exact counts (token boundaries can change).
         fields = {key: self.count(dump({key: value}))
                   for key, value in payload.items()}
+        profile = matching_source_profile(payload, self.count) if phase == "matching" else {}
         fingerprint = request_fingerprint(system_prompt, user_prompt)
         with self.lock:
             row = self.rows[phase]
             row["calls"] += 1
+            row.update(profile)
             row["system_tokens"] += system_tokens
             row["user_tokens"] += user_tokens
             row["input_text_tokens"] += system_tokens + user_tokens
@@ -296,7 +344,7 @@ def main():
                      "embeddings": "lexical_only"},
         "limitations": ["stub decisions are not quality measurements",
                         "output counts are for stub answers, not real model",
-                        "field attribution is non-additive",
+                        "field and source-repetition attribution is non-additive, not realizable token savings",
                         "unobserved phases are not zero-cost in real runs"],
         "scenarios": [],
     }
