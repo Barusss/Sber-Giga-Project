@@ -51,6 +51,10 @@ class ComparisonPause(BaseException):
     """Stop without allowing blanket except Exception to swallow this signal."""
 
 
+class ComparisonTokenBudget(ComparisonPause):
+    """User can increase the cumulative budget and resume the same operation."""
+
+
 class ComparisonCancelled(ComparisonPause):
     """User cancelled an operation, not a resumable pause."""
 
@@ -75,6 +79,30 @@ def request_fingerprint(system_prompt: str, user_prompt: str) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def token_budget(job: OperationJob) -> int:
+    return int(job.params.get("llm_token_budget", settings.requirements_llm_token_budget))
+
+
+def token_totals(db, job_id: str) -> dict:
+    used, reserved, unknown = db.execute(select(
+        func.coalesce(func.sum(ComparisonLLMCheckpoint.tokens_used), 0),
+        func.coalesce(func.sum(ComparisonLLMCheckpoint.tokens_reserved), 0),
+        func.coalesce(func.sum(
+            ComparisonLLMCheckpoint.attempts - ComparisonLLMCheckpoint.usage_attempts
+            - ComparisonLLMCheckpoint.reserved_attempts
+        ), 0),
+    ).where(ComparisonLLMCheckpoint.job_id == job_id)).one()
+    return {"tokens_used": int(used), "tokens_reserved": int(reserved),
+            "unaccounted_attempts": int(unknown)}
+
+
+def estimate_reservation(system_prompt: str, user_prompt: str) -> int:
+    # Conservative UTF-8 byte estimate plus framing and maximum completion.
+    # This is not an exact tokenizer or a provider billing guarantee.
+    return (len(system_prompt.encode("utf-8")) + len(user_prompt.encode("utf-8"))
+            + 256 + settings.deepseek_max_tokens)
+
+
 def checkpoint_counts(job_id: str, session_factory=None) -> dict:
     """SQL aggregation only: never load hundreds of private responses to poll UI."""
     factory = session_factory or SessionLocal
@@ -94,7 +122,12 @@ def checkpoint_counts(job_id: str, session_factory=None) -> dict:
             ComparisonLLMCheckpoint.job_id == job_id,
             ComparisonLLMCheckpoint.status == "succeeded",
         ).group_by(ComparisonLLMCheckpoint.phase)).all()
+        job = db.get(OperationJob, job_id)
+        tokens = token_totals(db, job_id)
+        limit = token_budget(job) if job is not None else settings.requirements_llm_token_budget
         return {
+            **tokens, "token_budget": limit,
+            "token_budget_warning": (tokens["tokens_used"] + tokens["tokens_reserved"]) * 5 >= limit * 4,
             "saved": int(totals[0]),
             "uncertain": int(totals[1]),
             "requests_attempted": int(totals[2]),
@@ -130,6 +163,7 @@ class CheckpointedDeepSeek:
         self.ledger = None
         self._lock = RLock()
         self._active: set[str] = set()
+        self._budget_stop = False
 
     def bind_ledger(self, ledger) -> None:
         self.ledger = ledger
@@ -221,6 +255,20 @@ class CheckpointedDeepSeek:
                     db.add(row)
                 elif not bool(job.params.get("retry_uncertain", False)):
                     raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
+                reserve = estimate_reservation(system_prompt, user_prompt)
+                # The wrapper lock serializes admission and settlement of all
+                # parallel calls within this comparison. Historical unknown
+                # usage is shown separately and is never represented as exact.
+                totals = token_totals(db, self.job_id)
+                if (self._budget_stop or
+                        totals["tokens_used"] + totals["tokens_reserved"] + reserve > token_budget(job)):
+                    self._budget_stop = True
+                    raise ComparisonTokenBudget(
+                        "Достигнут бюджет токенов: следующий запрос не помещается в резерв. "
+                        "Увеличьте бюджет и продолжите сверку."
+                    )
+                row.tokens_reserved = (row.tokens_reserved or 0) + reserve
+                row.reserved_attempts = (row.reserved_attempts or 0) + 1
                 row.status = "sent"
                 row.response = None
                 row.last_error = None
@@ -250,6 +298,7 @@ class CheckpointedDeepSeek:
                         ComparisonLLMCheckpoint.fingerprint == fingerprint,
                     ))
                     if row is not None:
+                        self._settle_usage(row, reserve)
                         row.status = "truncated" if split_targeted else "failed"
                         row.last_error = f"{type(exc).__name__}: {str(exc)[:250]}"
                         db.commit()
@@ -272,6 +321,7 @@ class CheckpointedDeepSeek:
                 ))
                 if row is None:
                     raise ComparisonInterrupted("Checkpoint disappeared before save")
+                self._settle_usage(row, reserve)
                 row.status = "succeeded"
                 row.response = deepcopy(result)
                 row.last_error = None
@@ -285,6 +335,17 @@ class CheckpointedDeepSeek:
         finally:
             with self._lock:
                 self._active.discard(fingerprint)
+
+    def _settle_usage(self, row, reserve: int) -> None:
+        read_usage = getattr(self.model, "last_usage_total", None)
+        actual = read_usage() if callable(read_usage) else None
+        if type(actual) is int and actual >= 0:
+            row.tokens_used += actual
+            row.tokens_reserved -= reserve
+            row.reserved_attempts -= 1
+            row.usage_attempts += 1
+        # Unknown usage (including an interrupted HTTP call) keeps its
+        # reservation. No subsequent retry may erase that uncertainty.
 
     def close(self) -> None:
         if hasattr(self.model, "close"):
