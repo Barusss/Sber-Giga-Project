@@ -16,7 +16,7 @@ from typing import Sequence
 
 from app.core.models import Fragment
 from app.documents.parser import OCR_OPERATOR_REVIEW, ocr_operator_requires_review
-from app.requirements.atomization import DocumentAtom
+from app.requirements.atomization import DocumentAtom, is_identity_preamble
 from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption, is_table_metadata
 from app.requirements.schemas import AtomSource
 
@@ -254,7 +254,8 @@ def tu_clause_sources(document, fragments, clauses, structural_atoms):
                         if source.fragment_id in clause.fragment_ids:
                             break
                         context[(source.fragment_id, source.start_offset, source.end_offset)] = source
-                        warnings.append("context_scope_requires_review")
+                        if not is_identity_preamble((source,)):
+                            warnings.append("context_scope_requires_review")
             if not spans:
                 warnings.append("tu_source_mapping_unverified")
             atom = DocumentAtom(
