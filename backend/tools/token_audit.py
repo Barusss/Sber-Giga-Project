@@ -15,6 +15,8 @@ from unittest.mock import patch
 from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import Session
 
+from pydantic import SecretStr
+
 from app.core.config import settings
 from app.core.db import Base, SessionLocal
 from app.core import models as m
@@ -198,8 +200,61 @@ def run_scenario(args, count, scenario):
     result["unobserved_phases"] = [key for key, row in result["phases"].items()
                                    if not row.get("calls")]
     result["stages"] = stages
+    result["totals"] = {key: sum(row.get(key, 0) for row in result["phases"].values())
+                        for key in ("calls", "input_text_tokens", "input_with_100_overhead_estimate",
+                                    "stub_output_tokens", "output_cap_tokens", "reservation_estimate",
+                                    "exact_duplicate_calls", "compact_json_token_delta")}
     result["elapsed_seconds"] = round(perf_counter() - started, 2)
     return result
+
+
+def historical_usage(directory, tu_id, znp_id):
+    """Match only explicitly identified document pairs; never read payload captures."""
+    def short_hash(value):
+        return sha256(value.encode("utf-8")).hexdigest()[:16]
+
+    totals = defaultdict(Counter)
+    matched = 0
+    invalid_lines = 0
+    for path in directory.rglob("events.jsonl"):
+        rows = []
+        with path.open(encoding="utf-8") as handle:
+            for line in handle:
+                try:
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        rows.append(row)
+                except ValueError:
+                    invalid_lines += 1
+        entries = [r for r in rows if r.get("event") == "comparison.entry"]
+        # Do not mix process-level traces or ambiguous document pairs.
+        if len(entries) != 1 or entries[0].get("tu_document_sha") != short_hash(tu_id) \
+                or entries[0].get("znp_document_sha") != short_hash(znp_id):
+            continue
+        matched += 1
+        for row in rows:
+            phase = row.get("phase", "unknown")
+            if phase not in ("source_recovery", "atomization", "matching", "coverage",
+                             "targeted", "contradictions", "unknown", "other"):
+                phase = "other"
+            bucket = totals[phase]
+            event = row.get("event")
+            if event == "provider.http.attempt":
+                bucket["http_attempts"] += 1
+            if event == "provider.response.parsed":
+                bucket["parsed_responses"] += 1
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    value = row.get(key)
+                    if type(value) is int and value >= 0:
+                        bucket[key] += value
+                if type(row.get("total_tokens")) is not int:
+                    bucket["missing_total_usage"] += 1
+            if event == "provider.http.error" or event == "provider.network.error":
+                bucket["error_events"] += 1
+    return {"matched_trace_files": matched, "invalid_json_lines": invalid_lines,
+            "phases": {key: dict(value) for key, value in totals.items()},
+            "limitations": "Diagnostic usage events only; not a billing statement; "
+                           "unidentified or mixed-pair traces excluded."}
 
 
 def main():
@@ -207,6 +262,7 @@ def main():
     parser.add_argument("--pair", required=True)
     parser.add_argument("--tokenizer", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--history-dir", type=Path)
     parser.add_argument("--scenario", choices=("baseline", "expanded", "both"), default="both")
     parser.add_argument("--parallelism", type=int, choices=(1, 10, 50, 100), default=10)
     parser.add_argument("--max-calls", type=int, default=5600)
@@ -221,6 +277,7 @@ def main():
     # In-process settings only: no .env edits, no real model configured.
     os.environ.pop("DEEPSEEK_TRACE_DIR", None)
     os.environ.pop("DEEPSEEK_TRACE_CAPTURE_PAYLOADS", None)
+    settings.deepseek_api_key = SecretStr("")
     settings.requirements_source_recovery_enabled = True
     settings.requirements_llm_source_recovery_calls = args.source_calls
     settings.requirements_llm_max_calls = args.max_calls
@@ -243,6 +300,13 @@ def main():
                         "unobserved phases are not zero-cost in real runs"],
         "scenarios": [],
     }
+    if args.history_dir:
+        with SessionLocal() as db:
+            pair = db.get(m.ComparisonPair, args.pair)
+            if pair is None:
+                raise ValueError("Comparison pair not found")
+            report["historical_usage"] = historical_usage(
+                args.history_dir, pair.tu_document_id, pair.znp_document_id)
     # SQL uses its own DBAPI connection; HTTP model calls and other HTTP are
     # explicitly forbidden, including unexpected code paths.
     args.out.parent.mkdir(parents=True, exist_ok=True)
