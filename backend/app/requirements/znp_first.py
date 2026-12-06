@@ -1279,7 +1279,14 @@ class ZnPFirstAgent:
                 # have their own mandatory gates.
                 and not any(blocking_coverage_warnings(entry)
                             for entry in matches
-                            if entry["link_id"] in approved_evidence_ids)
+                            if entry["link_id"] in approved_evidence_ids
+                            or entry.get("proposed_relation") in {"supports", "conflicts"})
+                # A demoted contradiction is not proof of absence of a
+                # contradiction. Leave semantically plausible opposition
+                # for explicit review rather than silently accepting it.
+                and not any(entry.get("proposed_relation") == "conflicts"
+                            and entry.get("scope_consistent", True)
+                            for entry in matches)
             )
             status = RequirementStatus.fulfilled if complete else RequirementStatus.needs_review
             if conflicts:
