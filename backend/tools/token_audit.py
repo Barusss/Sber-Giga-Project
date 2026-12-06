@@ -1,0 +1,261 @@
+"""Offline TU/ZnP prompt audit. No paid calls, no production writes, no raw text in output."""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sys
+from threading import Lock
+from time import perf_counter
+from unittest.mock import patch
+
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.db import Base, SessionLocal
+from app.core import models as m
+from app.requirements.analysis import analyze_project_requirements
+from app.requirements.schemas import AnalyzeProjectRequirementsRequest
+from app.requirements.znp_first import ZnPFirstAgent
+from app.requirements.llm_tracking import TrackedRequirementsLLM
+from app.requirements.checkpoints import estimate_reservation, request_fingerprint
+
+JSON_SUFFIX = "\nReturn exactly one valid JSON object. Do not use Markdown fences."
+
+
+class NetworkForbidden(BaseException):
+    pass
+
+
+def forbid_network(*args, **kwargs):
+    raise NetworkForbidden("External network attempted during offline audit")
+
+
+def dump(value):
+    return json.dumps(value, ensure_ascii=False)
+
+
+def first_quote(item):
+    for source in item.get("source_fragments", []):
+        quote = source.get("text", "").strip()
+        if quote and quote in item.get("text", "") and len(quote) <= 1200:
+            return quote
+    return None
+
+
+def fake_reply(phase, payload, scenario):
+    if phase == "source_recovery":
+        return {"fragment_id": payload["fragment_id"],
+                "role": "technical" if scenario == "expanded" else "metadata"}
+    if phase == "atomization":
+        return {"atoms": []}
+    if phase == "matching":
+        links = []
+        if scenario == "expanded":
+            atom = payload["znp_atom"]
+            zq = first_quote(atom)
+            for candidate in payload["tu_candidates"]:
+                tq = first_quote(candidate)
+                # Only propose identical literal source quotes, not arbitrary
+                # synthetic supports that can trigger the rejection guard.
+                if tq and zq and tq == zq:
+                    links.append({"requirement_id": candidate["requirement_id"],
+                                  "relation": "supports", "tu_quote": tq,
+                                  "znp_quote": zq, "confidence": 0.9,
+                                  "reasoning": "offline exact-text probe"})
+                    break
+        return {"links": links, "search_more": scenario == "expanded" and not links}
+    if phase == "targeted":
+        return {"links": []}
+    if phase == "coverage":
+        return {"covered": scenario == "expanded",
+                "object_consistent": scenario == "expanded",
+                "evidence_ids": [e["link_id"] for e in payload["evidence"]]
+                if scenario == "expanded" else [], "reasoning": "offline probe"}
+    if phase == "contradictions":
+        return {"conflicts": [], "uncertain_ids": []}
+    raise NetworkForbidden("Unexpected LLM phase: " + phase)
+
+
+class AuditModel:
+    def __init__(self, count, scenario):
+        self.count = count
+        self.scenario = scenario
+        self.rows = defaultdict(Counter)
+        self.seen = set()
+        self.lock = Lock()
+
+    def complete_json(self, *, system_prompt, user_prompt):
+        phase = TrackedRequirementsLLM.phase(user_prompt)
+        payload = json.loads(user_prompt)
+        reply = fake_reply(phase, payload, self.scenario)
+        system = system_prompt.rstrip() + JSON_SUFFIX
+        system_tokens = self.count(system)
+        user_tokens = self.count(user_prompt)
+        # Standalone field counts are attribution estimates, not additive
+        # exact counts (token boundaries can change).
+        fields = {key: self.count(dump({key: value}))
+                  for key, value in payload.items()}
+        fingerprint = request_fingerprint(system_prompt, user_prompt)
+        with self.lock:
+            row = self.rows[phase]
+            row["calls"] += 1
+            row["system_tokens"] += system_tokens
+            row["user_tokens"] += user_tokens
+            row["input_text_tokens"] += system_tokens + user_tokens
+            row["input_with_100_overhead_estimate"] += system_tokens + user_tokens + 100
+            row["stub_output_tokens"] += self.count(dump(reply))
+            row["output_cap_tokens"] += settings.deepseek_max_tokens
+            row["reservation_estimate"] += estimate_reservation(system_prompt, user_prompt)
+            row["max_input_text_tokens"] = max(row["max_input_text_tokens"],
+                                               system_tokens + user_tokens)
+            row["exact_duplicate_calls"] += int(fingerprint in self.seen)
+            self.seen.add(fingerprint)
+            for key, value in fields.items():
+                row["field:" + key] += value
+            compact = dump(payload) if not isinstance(payload, dict) else json.dumps(
+                payload, ensure_ascii=False, separators=(",", ":"))
+            row["compact_json_token_delta"] += user_tokens - self.count(compact)
+        return reply
+
+
+def copy_project(pair_id):
+    """Read only from configured DB; all application writes go to private RAM SQLite."""
+    target = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(target)
+    with SessionLocal() as source, Session(target) as dest:
+        if source.get_bind().dialect.name == "postgresql":
+            source.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        pair = source.get(m.ComparisonPair, pair_id)
+        if pair is None:
+            raise ValueError("Comparison pair not found")
+        project_id = pair.project_id
+        tu_id, znp_id = pair.tu_document_id, pair.znp_document_id
+
+        def copy(model, condition):
+            rows = source.scalars(select(model).where(condition)).all()
+            for row in rows:
+                values = {column.key: getattr(row, column.key)
+                          for column in model.__table__.columns}
+                dest.add(model(**values))
+            dest.flush()
+            return len(rows)
+
+        copy(m.Project, m.Project.id == project_id)
+        copy(m.Document, m.Document.project_id == project_id)
+        counts = {}
+        for side, doc_id in (("tu", tu_id), ("znp", znp_id)):
+            counts[side] = copy(m.Fragment, m.Fragment.document_id == doc_id)
+            if not counts[side]:
+                raise ValueError("Audit requires indexed fragments for both documents")
+        # Analysis reads all existing requirements, verifications and findings
+        # for the project; preserve IDs and human decisions in the clone.
+        copy(m.TURequirement, m.TURequirement.project_id == project_id)
+        copy(m.RequirementVerification, m.RequirementVerification.project_id == project_id)
+        copy(m.Finding, m.Finding.project_id == project_id)
+        dest.commit()
+        return target, project_id, tu_id, znp_id, counts
+
+
+def run_scenario(args, count, scenario):
+    started = perf_counter()
+    engine, project_id, tu_id, znp_id, counts = copy_project(args.pair)
+    model = AuditModel(count, scenario)
+    stages = []
+    def progress(stage, current, total, clause):
+        if not stages or stages[-1] != stage:
+            stages.append(stage)
+            print("audit", scenario, stage, file=sys.stderr, flush=True)
+
+    result = {"scenario": scenario, "fragments": counts, "status": "incomplete"}
+    try:
+        # Force lexical mode: never download embeddings in this diagnostic.
+        with Session(engine) as db:
+            agent = ZnPFirstAgent(ai_client=model)
+            response = analyze_project_requirements(
+                AnalyzeProjectRequirementsRequest(
+                    project_id=project_id, tu_document_id=tu_id,
+                    znp_document_id=znp_id, allow_incomplete_sources=True),
+                db, agent, progress_callback=progress)
+            trace = response.trace_info or {}
+            result.update(status="completed_stub", llm_usage=trace.get("llm_usage"),
+                          source_recovery={k: v for k, v in
+                            trace.get("source_recovery", {}).items() if k != "roles"},
+                          stub_stats=response.stats)
+    except Exception as exc:
+        # Do not leak document text, identifiers or exception payloads.
+        result["error_type"] = type(exc).__name__
+        result["http_status"] = getattr(exc, "status_code", None)
+    finally:
+        engine.dispose()
+    result["phases"] = {key: dict(model.rows.get(key, {})) for key in
+                        ("source_recovery", "atomization", "matching", "coverage",
+                         "targeted", "contradictions")}
+    result["unobserved_phases"] = [key for key, row in result["phases"].items()
+                                   if not row.get("calls")]
+    result["stages"] = stages
+    result["elapsed_seconds"] = round(perf_counter() - started, 2)
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pair", required=True)
+    parser.add_argument("--tokenizer", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--scenario", choices=("baseline", "expanded", "both"), default="both")
+    parser.add_argument("--parallelism", type=int, choices=(1, 10, 50, 100), default=10)
+    parser.add_argument("--max-calls", type=int, default=5600)
+    parser.add_argument("--targeted-calls", type=int, default=394)
+    parser.add_argument("--source-calls", type=int, default=428)
+    args = parser.parse_args()
+    from tokenizers import Tokenizer
+    tokenizer = Tokenizer.from_file(str(args.tokenizer))
+    def count(value):
+        return len(tokenizer.encode(value, add_special_tokens=False).ids)
+
+    # In-process settings only: no .env edits, no real model configured.
+    os.environ.pop("DEEPSEEK_TRACE_DIR", None)
+    os.environ.pop("DEEPSEEK_TRACE_CAPTURE_PAYLOADS", None)
+    settings.requirements_source_recovery_enabled = True
+    settings.requirements_llm_source_recovery_calls = args.source_calls
+    settings.requirements_llm_max_calls = args.max_calls
+    settings.requirements_llm_targeted_calls = args.targeted_calls
+    settings.requirements_llm_parallelism = args.parallelism
+    settings.embedding_enabled = False
+    report = {
+        "kind": "offline_prompt_audit", "paid_calls": 0,
+        "tokenizer_sha256": sha256(args.tokenizer.read_bytes()).hexdigest(),
+        "token_count_method": "standalone system/user V4.1 tokenizer; +100 estimate; not API usage",
+        "model": settings.deepseek_model,
+        "settings": {"parallelism": args.parallelism, "max_calls": args.max_calls,
+                     "targeted_calls": args.targeted_calls, "source_calls": args.source_calls,
+                     "max_tokens": settings.deepseek_max_tokens,
+                     "semantic_atomization": settings.requirements_semantic_atomization_enabled,
+                     "embeddings": "lexical_only"},
+        "limitations": ["stub decisions are not quality measurements",
+                        "output counts are for stub answers, not real model",
+                        "field attribution is non-additive",
+                        "unobserved phases are not zero-cost in real runs"],
+        "scenarios": [],
+    }
+    # SQL uses its own DBAPI connection; HTTP model calls and other HTTP are
+    # explicitly forbidden, including unexpected code paths.
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    scenarios = ("baseline", "expanded") if args.scenario == "both" else (args.scenario,)
+    with patch("httpx.Client.send", forbid_network), patch("httpx.AsyncClient.send", forbid_network), \
+         patch("app.ai.deepseek.DeepSeekClient.complete", forbid_network), \
+         patch("app.ai.deepseek.DeepSeekClient.complete_json", forbid_network):
+        for scenario in scenarios:
+            report["scenarios"].append(run_scenario(args, count, scenario))
+            args.out.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("Report written:", args.out, flush=True)
+    return 0 if all(r["status"] == "completed_stub" for r in report["scenarios"]) else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
