@@ -96,6 +96,31 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 """
 
 
+def blocking_coverage_warnings(entry):
+    # This warning belongs to the whole-clause parameter check. Coverage
+    # independently checks parameters against the individual obligation.
+    # All source, layout, scope and unknown warning types still fail closed.
+    return [warning for warning in entry.get("warnings", [])
+            if warning != "engineering_params_unknown"]
+
+
+def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
+    return {
+        "tu_requirement": {"id": requirement.id, "text": requirement.text,
+                           "context_sources": requirement.context_sources},
+        "obligation": obligation.as_dict(),
+        "evidence": [{
+            "link_id": entry["link_id"],
+            "clause_number": entry["clause_number"],
+            "tu_quote": entry["tu_quote"],
+            "znp_quote": entry["quote"],
+            "znp_text": entry["atom_text"],
+            "context_sources": entry.get("context_sources", []),
+            "warnings": entry.get("warnings", []),
+        } for entry in supports[:max_evidence]],
+    }
+
+
 def assess_coverage(
     requirement: TURequirement,
     obligation: TUObligation,
@@ -116,20 +141,7 @@ def assess_coverage(
             "reasoning": "Нет подтверждающих доказательств",
             "checked": True,
         }
-    payload = {
-        "tu_requirement": {"id": requirement.id, "text": requirement.text,
-                           "context_sources": requirement.context_sources},
-        "obligation": obligation.as_dict(),
-        "evidence": [{
-            "link_id": entry["link_id"],
-            "clause_number": entry["clause_number"],
-            "tu_quote": entry["tu_quote"],
-            "znp_quote": entry["quote"],
-            "znp_text": entry["atom_text"],
-            "context_sources": entry.get("context_sources", []),
-            "warnings": entry.get("warnings", []),
-        } for entry in supports[:max_evidence]],
-    }
+    payload = coverage_payload(requirement, obligation, supports, max_evidence=max_evidence)
     try:
         response = ai.complete_json(
             system_prompt=COVERAGE_PROMPT,
@@ -142,6 +154,13 @@ def assess_coverage(
             "reasoning": "Проверка покрытия не завершилась: " + str(exc)[:150],
             "checked": False,
         }
+    return validate_coverage_response(
+        requirement, obligation, supports, response, max_evidence=max_evidence,
+    )
+
+
+def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
+    """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in supports[:max_evidence]}
     selected = response.get("evidence_ids") if isinstance(response, dict) else None
     if not isinstance(selected, list) or not all(
@@ -155,7 +174,7 @@ def assess_coverage(
         }
     chosen = list(dict.fromkeys(selected))
     safe = bool(chosen) and all(
-        not allowed[key].get("warnings")
+        not blocking_coverage_warnings(allowed[key])
         and allowed[key].get("scope_consistent", True)
         for key in chosen
     )
@@ -192,6 +211,12 @@ def assess_coverage(
         "evidence_ids": chosen, "checked": True,
         "reasoning": str(response.get("reasoning") or "")[:500],
         "candidates_truncated": len(supports) > max_evidence,
+        "model_covered": response.get("covered") is True,
+        "model_object_consistent": response.get("object_consistent") is True,
+        "selected_blocking_warnings": sorted({warning for key in chosen
+            for warning in blocking_coverage_warnings(allowed[key])}),
+        "obligation_param_check": obligation_params,
+        "obligation_scope_uncertain": obligation.uncertain_scope,
     }
 
 
