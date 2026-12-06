@@ -961,8 +961,15 @@ def tool_search_znp_clauses(
     query_embedding: list[float] | None = None,
     clause_embeddings: list[list[float]] | None = None,
     semantic_weight: float = 0.6,
+    *,
+    allow_empty_query: bool = False,
 ) -> list[dict[str, Any]]:
-    """Ищет релевантные пункты ЗнП; без embeddings работает как раньше."""
+    """Ищет релевантные пункты ЗнП; без embeddings работает как раньше.
+
+    Only explicit fallback callers may retain zero-score candidates when
+    lexical normalization leaves no search terms. An empty query is never
+    positive evidence.
+    """
     norm_query = _strip_clause_number(query).lower().replace("ё", "е")
     query_tokens = _search_tokens(norm_query)
     semantic_available = bool(
@@ -970,7 +977,7 @@ def tool_search_znp_clauses(
         and clause_embeddings is not None
         and len(clause_embeddings) == len(znp_clauses)
     )
-    if not query_tokens and not semantic_available:
+    if not query_tokens and not semantic_available and not allow_empty_query:
         return []
 
     query_constraints = _extract_search_parameters(_strip_clause_number(query))
