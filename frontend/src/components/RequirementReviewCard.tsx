@@ -37,13 +37,13 @@ function Sources({sources, label}: {sources?:SourceExcerpt[];label:string}) {
   </details>
 }
 
-function MatchCard({match,tuText,selected}: {match:Match;tuText:string;selected:boolean}) {
-  return <div className="pilot-match">
-    <div className="pilot-line">
+function MatchCard({match,tuText,selected,initialOpen=false}: {match:Match;tuText:string;selected:boolean;initialOpen?:boolean}) {
+  return <details className="pilot-match" open={initialOpen}>
+    <summary className="pilot-line">
       <strong>ЗнП · {match.clause_number}</strong>
       <span className={'workspace-status '+(match.relation === 'supports' ? 'fulfilled' : match.relation === 'conflicts' ? 'missing' : 'needs_review')}>{relationLabel(match.relation)}</span>
       {selected && <small className="muted">Выбрано при проверке условий</small>}
-    </div>
+    </summary>
     <div className="pilot-quote-grid">
       <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote || 'Цитата не сохранена'}</blockquote></div>
       <div><h4>Ответ в ЗнП · цитата</h4><blockquote>{match.quote || 'Цитата не сохранена'}</blockquote></div>
@@ -64,12 +64,12 @@ function MatchCard({match,tuText,selected}: {match:Match;tuText:string;selected:
       {match.fragment_id && <small>Источник ЗнП: {match.fragment_id}</small>}
       <Sources sources={match.context_sources} label="Контекст ЗнП"/>
     </details>
-  </div>
+  </details>
 }
 
-export function RequirementReviewCard({item,expanded,onToggle,editable,busy,decision,comment,onDecision,onComment,onSave}:{
+export function RequirementReviewCard({item,expanded,onToggle,editable,busy,decision,comment,onDecision,onComment,onSave,onNext}:{
   item:Item;expanded:boolean;onToggle:()=>void;editable:boolean;busy:boolean;decision:Status;comment:string;
-  onDecision:(value:Status)=>void;onComment:(value:string)=>void;onSave:()=>void
+  onDecision:(value:Status)=>void;onComment:(value:string)=>void;onSave:()=>void;onNext?:()=>void
 }) {
   const d = item.validation_details
   const conditions = d?.obligation_coverage || []
@@ -133,7 +133,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
       </section>}
       <section>
         <h4>{conditions.length ? '3' : '2'}. Чем это подтверждается в ЗнП</h4>
-        {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={selectedIds.has(match.link_id || '')}/>) :
+        {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
           item.znp_quote ? <blockquote>{item.znp_quote}</blockquote> :
             <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
         {remaining.length > 0 && <details className="workspace-evidence-details">
@@ -158,6 +158,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
             <button type="button" disabled={busy} onClick={onSave}>Сохранить решение</button>
           </div>
           {item.is_confirmed_by_human && <small className="workspace-confirmed">Решение сохранено</small>}
+          {onNext && <button type="button" className="secondary" disabled={busy} onClick={onNext}>Следующее требование без окончательного решения →</button>}
         </> : <p className="muted">{item.is_confirmed_by_human ? 'Решение сохранено.' : 'Решение не сохранено.'} Этот результат доступен только для чтения.</p>}
       </section>
       <details className="workspace-evidence-details">
