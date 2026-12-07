@@ -507,7 +507,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               const tu = trace?.tu_source_coverage, znp = trace?.source_coverage
               const unresolved = (tu?.remaining_unreviewed_count ?? 0)+(znp?.remaining_unreviewed_count ?? 0)
               return unresolved > 0 ? <p className="pilot-caution"><strong>Ограничение результата:</strong> {unresolved} исходных фрагментов требуют уточнения (ТУ: {tu?.remaining_unreviewed_count ?? '—'}, ЗнП: {znp?.remaining_unreviewed_count ?? '—'}). До уточнения источников автоматический итог может оставаться неподтверждённым, даже если доказательства найдены.</p> :
-                (tu?.complete === false || znp?.complete === false) ? <p className="pilot-caution">Полнота источников структурно не доказана. Подробнее в диагностике ниже.</p> : null
+                (tu?.complete === false || znp?.complete === false) ? <div className="pilot-caution">
+                  <strong>Полнота извлечения требований не подтверждена.</strong>
+                  {([['ТУ',tu],['ЗнП',znp]] as const).map(([label, side]) => side?.complete === false &&
+                    <p key={label}>{label}: структурно не классифицировано {side.unclassified_count ?? 'неизвестно'} фрагментов; дополнительно оценено ИИ {side.model_reviewed_count ?? 'нет данных'}; осталось без оценки {side.remaining_unreviewed_count ?? 'нет данных'}. Проверьте диагностику источников.</p>)}
+                </div> : null
             })()}
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">

@@ -15,7 +15,7 @@ from threading import RLock
 from sqlalchemy import case, func, select
 
 from app.ai import diagnostics
-from app.ai.deepseek import DeepSeekResponseError
+from app.ai.deepseek import DeepSeekError, DeepSeekResponseError
 from app.core.config import settings
 from app.core.db import SessionLocal
 from app.core.models import ComparisonLLMCheckpoint, OperationJob
@@ -326,8 +326,11 @@ class CheckpointedDeepSeek:
                 )
                 if split_targeted:
                     raise
+                # Provider exceptions are sanitized in the DeepSeek client.
+                # Other exceptions can include document data; keep only their type.
+                reason = str(exc)[:250] if isinstance(exc, DeepSeekError) else type(exc).__name__
                 raise ComparisonInterrupted(
-                    f"DeepSeek: {type(exc).__name__}. Ранее сохранённые ответы не потеряны. "
+                    f"DeepSeek: {reason}. Ранее сохранённые ответы не потеряны. "
                     "Повтор запроса требует подтверждения из-за возможного списания."
                 ) from exc
 

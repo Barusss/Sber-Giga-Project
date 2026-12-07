@@ -10,7 +10,9 @@ from app.normatives.extraction import (
 )
 from app.normatives.verification import (
     DEFAULT_STANDARDS_BATCH, MAX_STANDARDS_BATCH, VerificationReport, check_document_standards,
+    refresh_registry_code,
 )
+from app.normatives.registry import RegistryResult
 from app.core.schemas import (
     NormativeCreate, 
     NormativeUpdate, 
@@ -85,11 +87,11 @@ def update_normative(normative_id: str, payload: NormativeUpdate, db: Session = 
         "source_url" in update_data
         and update_data["source_url"] != normative.source_url
     )
+    replacement_changed = ("replacement" in update_data and update_data["replacement"] != normative.replacement)
     for field, value in update_data.items():
         setattr(normative, field, value)
-    # Manually edited statuses or official card URLs cannot retain an older
-    # "verified" badge: only a successful registry lookup may restore it.
-    if status_changed or source_changed:
+    # Manual status, replacement or URL changes invalidate the old proof.
+    if status_changed or source_changed or replacement_changed:
         normative.checked_at = None
         normative.registry_status = None
 
@@ -127,6 +129,18 @@ def delete_normative(normative_id: str, db: Session = Depends(get_db)):
     return None
 
 
+@router.post("/check-code", response_model=RegistryResult)
+def check_code(code: str = Query(min_length=1, max_length=128), db: Session = Depends(get_db)):
+    """Refresh only this designation, without re-extracting any document."""
+    try:
+        return refresh_registry_code(db, code)
+    except LookupError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "Concurrent registry update; retry this code") from exc
+
+
 @router.get("/{code}", response_model=NormativeOut)
 def get_normative(code: str, db: Session = Depends(get_db)):
     """Получить норматив по его обозначению."""
@@ -158,6 +172,7 @@ def check_normatives(
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=DEFAULT_STANDARDS_BATCH, ge=1, le=MAX_STANDARDS_BATCH),
     refresh: bool = Query(default=False),
+    code: str | None = Query(default=None, min_length=1, max_length=128),
     db: Session = Depends(get_db),
 ):
     """Проверить порцию по локальному реестру; refresh принудительно проверяет Росстандарт."""
@@ -166,4 +181,10 @@ def check_normatives(
         raise HTTPException(404, "Document not found")
     if db.get(Project, document.project_id).state == ReviewState.approved:
         raise HTTPException(409, "Approved project cannot be modified")
-    return check_document_standards(db, document, offset=offset, limit=limit, refresh=refresh)
+    if code is not None and offset != 0:
+        raise HTTPException(422, "A single-code check requires offset=0")
+    try:
+        return check_document_standards(db, document, offset=offset, limit=limit,
+                                        refresh=refresh or code is not None, only_code=code)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
