@@ -197,7 +197,7 @@ class ZnPFirstAgent:
             if "truncated" not in str(exc).casefold():
                 raise
             if len(rows) == 1:
-                return {}  # The existing atom-level path will retry this atom.
+                return {}  # A single truncated atom stays incomplete.
             middle = len(rows) // 2
             return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
         return split_reply(reply, [atom.id for atom, _, _ in rows])
@@ -599,7 +599,7 @@ class ZnPFirstAgent:
                         wait([future for _, future in wave if future is not None])
                         for batch, future in wave:
                             for atom, page, ranking in batch:
-                                yield atom, page, ranking, AtomReply(future, atom.id) if future else None
+                                yield atom, page, ranking, AtomReply(future, atom.id, len(batch)) if future else None
                         wave = []
                 if wave:
                     wait([future for _, future in wave if future is not None])
@@ -720,15 +720,10 @@ class ZnPFirstAgent:
                     if prefetched is not None:
                         future, prefetched = prefetched, None
                         reply = future.result()
-                        if reply is None:
-                            # A malformed or omitted group row is not a negative result.
+                        if reply is None and future.group_size > 1:
+                            # Retry only the omitted atom, using the compact format.
                             group_stats["atomic_retries"] += 1
-                            # Preserve the old fallback only for small complete payloads.
-                            # Oversized groups never fall back to the inflated legacy format.
-                            if len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates):
-                                reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
-                            else:
-                                reply = self._judge(atom, candidates, context)
+                            reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
                     elif self.grouped_matching:
                         reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
                     else:
