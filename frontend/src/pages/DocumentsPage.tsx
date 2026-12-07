@@ -1,4 +1,5 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
+import {Link} from 'react-router-dom'
 import {Document, Fragment, Project, request} from '../api/client'
 import {useOptionalOperations} from '../operations/OperationsPanel'
 
@@ -247,6 +248,15 @@ export function DocumentsPage({projectId}: {projectId?: string} = {}) {
           </div>
         ))}
       </section>
+
+      {projectId && <div className="workspace-next-action">
+        <div><strong>{docs.some(doc => doc.kind === 'tu') && docs.some(doc => doc.kind === 'znp')
+          ? 'Документы для сверки загружены' : 'Для сверки необходимы оба типа документов'}</strong>
+          <p>ТУ: {docs.filter(doc => doc.kind === 'tu').length} · ЗнП: {docs.filter(doc => doc.kind === 'znp').length}.
+          {docs.some(doc => doc.kind === 'tu') && docs.some(doc => doc.kind === 'znp') ? ' Выберите пару документов на следующем шаге.' : ' Загрузите недостающий документ.'}</p>
+        </div>
+        {docs.some(doc => doc.kind === 'tu') && docs.some(doc => doc.kind === 'znp') && <Link className="workspace-link" to={`/projects/${projectId}/comparisons`}>Далее: сверка документов →</Link>}
+      </div>}
 
       {selected && (
         <section className="panel documents-viewer">
