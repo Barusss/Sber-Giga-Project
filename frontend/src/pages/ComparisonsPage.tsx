@@ -34,7 +34,7 @@ const statusLabels: Record<ComparisonPair['status'], string> = {
 }
 
 export function ComparisonsPage({projectId, approved}: {projectId: string; approved: boolean}) {
-  const {operations} = useOperations()
+  const {operations,start} = useOperations()
   const seenFinished = useRef(new Set<string>())
   const [documents, setDocuments] = useState<Document[]>([])
   const [pairs, setPairs] = useState<ComparisonPair[]>([])
@@ -120,6 +120,23 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
     finally {setBusy(false)}
   }
 
+  async function runWaiting() {
+    const ids = waiting.filter(pair => !runningPairs.has(pair.id)).map(pair => pair.id)
+    if (!ids.length || busy || approved) return
+    setBusy(true);setError('')
+    try {
+      const audits = await Promise.all(ids.map(id => request<{
+        available:boolean;unclassified_count:number;tu_source_coverage?:{unclassified_count:number}|null
+      }>(`${base}/${id}/source-coverage`)))
+      if (audits.some(a => !a.available)) throw new Error('В одной из пар нет исходных фрагментов. Проверьте документы.')
+      const unclassified = audits.reduce((sum,a) => sum+a.unclassified_count+(a.tu_source_coverage?.unclassified_count ?? 0),0)
+      if (!window.confirm('Запустить платную сверку '+ids.length+' пар?'+(unclassified ? ' Неклассифицированных фрагментов по парам: '+unclassified+'. Автоматические выводы могут быть ограничены.' : ''))) return
+      await start({kind:ids.length === 1 ? 'comparison' : 'comparison_batch',
+        pair_ids:ids,allow_incomplete_sources:unclassified > 0})
+    } catch (e) {setError(e instanceof Error ? e.message : String(e))}
+    finally {setBusy(false)}
+  }
+
   async function remove(pair: ComparisonPair) {
     if (busy || runningPairs.has(pair.id) || !window.confirm(
       `Удалить сверку «${pair.tu_filename} / ${pair.znp_filename}» и всю её историю запусков? Исходные документы останутся.`
@@ -187,7 +204,8 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
       </section>}
     {pairs.length > 0 && <details className="panel pilot-fold">
       <summary>Управление созданными сверками ({pairs.length})</summary>
-      <p className="workspace-help">Поиск, история и удаление пар. Для обычной работы достаточно матрицы.</p>
+      <p className="workspace-help">Поиск, история, пакетный запуск и удаление пар. Для обычной работы достаточно матрицы.</p>
+      {!approved && waiting.length > 0 && <button className="secondary" type="button" disabled={busy || waiting.every(pair => runningPairs.has(pair.id))} onClick={() => void runWaiting()}>Запустить ожидающие пары</button>}
       <div className="workspace-toolbar">
         <input type="search" aria-label="Поиск сверок" placeholder="Поиск по документам"
           value={search} onChange={e => setSearch(e.target.value)}/>
