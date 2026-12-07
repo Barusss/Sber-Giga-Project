@@ -71,10 +71,17 @@ def _scope(atom, fragments_by_id):
             # Paths containing only 2.1 / 2.2 still belong to root 2.
             return ("numbered", *parts[:index], number[0])
     number = _number(atom.clause_number)
-    if number and not table_containers(atom, fragments_by_id):
+    if len(number) > 1 and not table_containers(atom, fragments_by_id):
         return ("numbered", *parts[:1], number[0])
     if parts:
         return ("heading", parts[0])
+    return None
+
+
+def _explicit_root_heading(atom):
+    for part in (atom.section_path or "").split(" / "):
+        if len(_number(part)) == 1:
+            return part.strip()
     return None
 
 
@@ -86,18 +93,24 @@ def section_groups(atoms, fragments_by_id=None):
     """
     group = []
     previous_scope = None
+    root_heading = None
     for atom in atoms:
         scope = _scope(atom, fragments_by_id)
+        heading = _explicit_root_heading(atom)
         # Unnumbered continuation/table rows inherit request placement only.
         if scope is None or (scope[0] == "heading" and previous_scope
                              and previous_scope[0] == "numbered"
                              and tuple(scope[1:]) == tuple(previous_scope[1:-1])):
             scope = previous_scope or ("unscoped",)
-        if group and scope != previous_scope:
+        if group and (scope != previous_scope or
+                      (heading and root_heading and heading != root_heading)):
             yield group
             group = []
+            root_heading = None
         group.append(atom)
         previous_scope = scope
+        if heading:
+            root_heading = heading
     if group:
         yield group
 
