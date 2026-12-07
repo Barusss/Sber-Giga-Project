@@ -2,6 +2,8 @@
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from app.ai.deepseek import DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.core.config import settings
@@ -218,3 +220,50 @@ def test_oversized_single_atom_never_uses_legacy_fallback(monkeypatch):
     assert result.trace_info["grouped_matching"]["oversized_atoms"] == 1
     assert result.trace_info["comparison_stages"]["matching"]["unreviewed"] == 1
     assert result.trace_info["znp_atom_results"][0]["outcome"] == "context_limit"
+
+
+@pytest.mark.parametrize("parallelism,section_count", [
+    (1, 1), (10, 1), (10, 10), (10, 11), (10, 37), (100, 37),
+])
+def test_grouped_full_and_partial_waves_preserve_every_atom(monkeypatch, parallelism, section_count):
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512_000)
+    ai = GroupAI()
+    atoms = []
+    for section in range(1, section_count + 1):
+        for child in (1, 2):
+            a = scoped(len(atoms) + 1, f"{section}. Раздел")
+            a.clause_number = f"{section}.{child}"
+            atoms.append(a)
+
+    result = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True, parallelism=parallelism).verify_all(
+                               [requirement()], atoms)
+
+    trace = result.trace_info
+    assert len(ai.groups) == section_count
+    assert all(len(group["znp_atoms"]) == 2 for group in ai.groups)
+    assert sorted(a["id"] for group in ai.groups for a in group["znp_atoms"]) == sorted(
+        a.id for a in atoms)
+    assert not ai.atomic
+    assert trace["grouped_matching"]["requests_planned"] == section_count
+    assert trace["grouped_matching"]["atomic_retries"] == 0
+    assert trace["comparison_stages"]["matching"]["checked"] == len(atoms)
+    assert trace["comparison_stages"]["matching"]["unreviewed"] == 0
+    assert [a["atom_id"] for a in trace["znp_atom_results"]] == [a.id for a in atoms]
+    assert all(a["model_checked"] and a["validated_links"] == 1
+               for a in trace["znp_atom_results"])
+
+
+@pytest.mark.parametrize("parallelism", [10, 100])
+def test_missing_reply_in_final_partial_wave_retries_only_missing_atom(parallelism):
+    ai = GroupAI(omit=True)
+    atoms = [scoped(1), scoped(2)]
+    result = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True, parallelism=parallelism).verify_all(
+                               [requirement()], atoms)
+    assert [[a["id"] for a in g["znp_atoms"]] for g in ai.groups] == [
+        ["znp-1", "znp-2"], ["znp-2"]]
+    assert not ai.atomic
+    assert result.trace_info["grouped_matching"]["atomic_retries"] == 1
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
