@@ -601,3 +601,60 @@ def test_local_first_refresh_provenance_and_manual_edits(client, monkeypatch):
     assert item["reason"] == "refresh_failed_local_fallback"
     assert client.get(f"/api/v1/projects/{project_id}/findings").status_code == 200
 
+
+
+def test_single_code_checks_do_not_touch_other_references(client, monkeypatch):
+    project_id, document_id = make_document(client, monkeypatch)
+    calls = []
+
+    def official(self, code, source_url=None):
+        calls.append(code)
+        return RegistryResult(code=code, status="active", registry_status="Действует",
+                              source_url=CARD_URL, checked_at=datetime.now(timezone.utc))
+
+    monkeypatch.setattr("app.normatives.registry.RosstandartClient.lookup", official)
+    url = f"/api/v1/documents/{document_id}/check-normatives"
+    initial = client.post(url)
+    assert initial.status_code == 200, initial.text
+    calls.clear()
+    before = client.get(f"/api/v1/projects/{project_id}/normative-report").json()
+    response = client.post(url, params={"code": "ГОСТ 29322—92"})
+    assert response.status_code == 200, response.text
+    assert response.json()["document_total"] == response.json()["total"] == 1
+    assert calls == ["ГОСТ 29322-92"]
+    after = client.get(f"/api/v1/projects/{project_id}/normative-report").json()
+    untouched = "ГОСТ 30804.4.30-2013"
+    assert next(x for x in before["items"] if x["code"] == untouched) == next(
+        x for x in after["items"] if x["code"] == untouched)
+    calls.clear()
+    assert client.post(url, params={"code": "ГОСТ 29322-2014"}).status_code == 404
+    assert not calls
+    response = client.post("/api/v1/normatives/check-code", params={"code": "ГОСТ 29322-2014"})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "active"
+    assert calls == ["ГОСТ 29322-2014"]
+    assert client.get("/api/v1/normatives", params={"search": "29322-2014"}).json()[0]["checked_at"]
+    # Checking a proposed replacement never invents a mention in the document.
+    assert client.get(f"/api/v1/projects/{project_id}/normative-report").json() == after
+
+
+def test_manual_replacement_edit_invalidates_confirmation_without_network(client, monkeypatch):
+    calls = []
+
+    def official(self, code, source_url=None):
+        calls.append(code)
+        return RegistryResult(code=code, status="obsolete", registry_status="Заменен",
+                              replacement="ГОСТ 29322-2014", source_url=CARD_URL,
+                              checked_at=datetime.now(timezone.utc))
+
+    monkeypatch.setattr("app.normatives.registry.RosstandartClient.lookup", official)
+    checked = client.post("/api/v1/normatives/check-code", params={"code": "ГОСТ 29322-92"})
+    assert checked.status_code == 200, checked.text
+    item = client.get("/api/v1/normatives", params={"search": "29322-92"}).json()[0]
+    calls.clear()
+    edited = client.patch(f"/api/v1/normatives/{item['id']}",
+                          json={"replacement": "ГОСТ 29322-2025"})
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["checked_at"] is None
+    assert edited.json()["registry_status"] is None
+    assert not calls

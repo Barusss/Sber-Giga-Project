@@ -15,6 +15,15 @@ type CheckedStandard = {
   reason: string | null
   source: string | null
   registry_kind?: 'gost' | 'sp' | null
+  official_reason?: string | null
+}
+
+type SingleCheck = {
+  code: string
+  status: string
+  registry_status: string | null
+  checked_at: string | null
+  reason: string | null
 }
 
 type VerificationReport = {
@@ -55,6 +64,8 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const [replacement, setReplacement] = useState('')
   const [sourceUrl, setSourceUrl] = useState('')
   const [error, setError] = useState('')
+  const [singleChecks, setSingleChecks] = useState<Record<string, SingleCheck>>({})
+  const [singleBusy, setSingleBusy] = useState<string | null>(null)
 
   const [projects, setProjects] = useState<Project[]>([])
   const [documents, setDocuments] = useState<Document[]>([])
@@ -329,6 +340,47 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     }
   }
 
+  async function handleSingleCheck(value: string) {
+    if (singleBusy || checking || extracting) return
+    setSingleBusy(value)
+    setError('')
+    try {
+      const result = await request<SingleCheck>(
+        '/normatives/check-code?' + new URLSearchParams({code: value}), {method: 'POST'}
+      )
+      setSingleChecks(previous => ({...previous, [value]: result}))
+      loadNormatives()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSingleBusy(null)
+    }
+  }
+
+  const reasonLabel = (reason?: string | null) => {
+    if (reason === 'registry_rate_limited') return 'Росстандарт ограничил частоту запросов. Повторите позже.'
+    if (reason === 'registry_access_denied') return 'Росстандарт отказал в доступе. Запросы временно остановлены.'
+    if (reason === 'registry_temporarily_unavailable') return 'Росстандарт временно недоступен.'
+    if (reason === 'registry_network_unavailable') return 'Не удалось установить связь с Росстандартом.'
+    if (reason === 'unsupported_or_incomplete_designation') return 'Нет поддерживаемого полного обозначения.'
+    if (reason === 'exact_official_card_not_found') return 'Точная карточка не найдена.'
+    return reason ? 'Официальное подтверждение не получено.' : ''
+  }
+
+  const singleCheckControl = (value: string, label: string) => {
+    const result = singleChecks[value]
+    return <div>
+      <button type="button" className="secondary" disabled={!!singleBusy || checking || extracting}
+        onClick={() => handleSingleCheck(value)}>{singleBusy === value ? 'Проверяем…' : label}</button>
+      {result && <small style={{display:'block'}} role="status">
+        {result.status === 'unknown' ? 'Актуальность не подтверждена. ' :
+          (result.registry_status || statusLabel(result.status)) + '. '}
+        {result.checked_at ? new Date(result.checked_at).toLocaleDateString('ru-RU') + '. ' : ''}
+        {reasonLabel(result.reason)}
+      </small>}
+    </div>
+  }
+
   const sourceLabel = (value: string | null, reason: string | null) => {
     if (reason === 'refresh_failed_local_fallback') return 'Локальный реестр (обновление не удалось)'
     if (value === 'rosstandart') return 'Росстандарт'
@@ -465,8 +517,11 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
                       <td><strong>{item.code}</strong></td>
                       <td>{item.reference_kind === 'informative' ? 'Справочная' : 'Нормативная'}</td>
                       <td><span className={'normative-status ' + item.status}>
+                        {item.source === 'local' && 'Последний известный: '}
                         {item.registry_status || statusLabel(item.status)}</span></td>
-                      <td>{item.replacement || '—'}</td>
+                      <td>{item.replacement || '—'}
+                        {item.replacement && singleCheckControl(item.replacement, 'Проверить замену')}
+                      </td>
                       <td>{documents.find(document => document.id === selectedDocId)?.pagination_kind === 'physical'
                         ? item.pages.join(', ') || '—' : 'не определена'}</td>
                       <td>
@@ -480,6 +535,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
                             ? `Официально подтверждено: ${new Date(item.checked_at).toLocaleDateString('ru-RU')}`
                             : 'Дата официального подтверждения не указана'}
                         </small>
+                        {item.official_reason && <small style={{display:'block'}}>{reasonLabel(item.official_reason)}</small>}
                       </td>
                     </tr>
                   ))}
@@ -489,7 +545,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Локальные значения могут устареть; для новой официальной проверки используйте «2б. Проверить через Росстандарт».
+              в экспертном отчёте. Статусы из локального реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. для новой официальной проверки используйте «2б. Проверить через Росстандарт».
             </p>
           </div>
         )}
@@ -590,7 +646,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
                 <td>{i.code}</td>
                 <td>{i.title}</td>
                 <td><span className={'normative-status ' + i.status}>{statusLabel(i.status)}</span></td>
-                <td>{i.replacement ?? '—'}</td>
+                <td>{i.replacement ?? '—'}{i.replacement && singleCheckControl(i.replacement, 'Проверить замену')}</td>
                 <td>
                   {i.checked_at && i.registry_status
                     ? <><strong>{i.registry_status}</strong><small style={{display:'block'}}>
@@ -598,6 +654,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
                     : <span className="muted">Только справочная запись</span>}
                 </td>
                 <td><div className="normative-mini-buttons">
+                  {singleCheckControl(i.code, 'Проверить')}
                   <button type="button"
                     onClick={() => startEdit(i)} 
                     className="secondary"
