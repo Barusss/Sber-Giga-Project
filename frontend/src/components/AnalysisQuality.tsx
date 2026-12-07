@@ -65,6 +65,7 @@ export type AnalysisTrace = {
     clause_number: string
     text: string
     page?: number|null
+    fragment_id?: string|null
     sources?: Array<{fragment_id:string; text:string; page?:number|null}>
     context_sources?: Array<{fragment_id:string; text:string; page?:number|null}>
     warnings?: string[]
@@ -95,6 +96,8 @@ export type AnalysisTrace = {
   }>
   matching_limit_reached?: boolean
   agent_runs?: Array<{
+    atom_id?: string
+    outcome?: string
     requirement_id?: string
     steps?: Array<{tool?: string; reason?: string}>
   }>

@@ -653,3 +653,17 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .pilot-atom[open] > :not(summary) { margin-inline:13px; }
   .pilot-atom-heading { align-items:flex-start; }
 }
+
+/* Distinguish the role of a source from the outcome of evidence matching. */
+.pilot-atom-role { display:block; font-size:12px; font-weight:650; color:#526e80; }
+.pilot-atom-role[data-role="metadata"] { color:#526e80; }
+.pilot-atom-role[data-role="uncertain"],.pilot-atom-role[data-role="unclassified"] { color:#795b23; }
+.pilot-atom-status { display:block; font-size:14px; line-height:1.45; color:#36566a; }
+.pilot-atom-status.support { color:#266746; }
+.pilot-atom-status.warning { color:#795b23; }
+.pilot-atom-status.conflict { color:#9b4143; }
+.pilot-atom-empty,.pilot-atom-description { display:block; max-width:90ch; color:#526e80; font-weight:400; font-size:13px; line-height:1.5; }
+.pilot-atom-explanation { padding:12px 14px; margin-bottom:16px; background:#f6f8fa; border:1px solid #e0e8ed; border-radius:6px; color:#36566a; }
+.pilot-atom-explanation strong { font-size:13px; }
+.pilot-atom-explanation p { margin:5px 0 12px; line-height:1.55; font-size:13px; max-width:90ch; }
+.pilot-atom-explanation p:last-child { margin-bottom:0; }

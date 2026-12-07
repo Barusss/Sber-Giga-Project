@@ -143,7 +143,7 @@ async function tab(page,pending,key) {
   await page.waitForURL(u=>u.pathname.endsWith('/'+key));
   await settle(page,pending);
 }
-async function runViewport(size,project,pair,docs,items,atoms) {
+async function runViewport(size,project,pair,docs,items,atoms,sourceRoles) {
   const prefix=size.name;
   const context=await browser.newContext({
     viewport:{width:size.width,height:size.height},deviceScaleFactor:1,
@@ -352,7 +352,17 @@ async function runViewport(size,project,pair,docs,items,atoms) {
           assert.equal(await group.count(),count ? 1 : 0,'Relation group '+relation);
           if (count) assert.equal(await group.locator('strong').innerText(),label+': '+count);
         }
+        assert.equal(await summary.locator('.pilot-atom-role').count(),1,'Source role is visible');
+        assert.equal(await summary.locator('.pilot-atom-status').count(),1,'Matching outcome is visible');
         if (!entry.links.length) assert.equal(await summary.locator('.pilot-atom-empty').count(),1);
+        const ids=[...new Set((entry.sources || []).map(s=>s.fragment_id).filter(Boolean))];
+        const id=ids.length===1 ? ids[0] : ids.length===0 ? entry.fragment_id : undefined;
+        const role=id && sourceRoles[id];
+        if (role==='metadata') {
+          assert.equal(await summary.locator('.pilot-atom-role').getAttribute('data-role'),'metadata');
+          if (!entry.links.length) assert.match(await summary.locator('.pilot-atom-status').innerText(),/Служебный текст/);
+        }
+        if (role==='uncertain') assert.equal(await summary.locator('.pilot-atom-role').getAttribute('data-role'),'uncertain');
       }
       await snap('reverse-list',{focus:page.locator('.pilot-atom').first()});
       if (await atom.count()) {
@@ -420,7 +430,7 @@ async function main() {
   // Same actual saved result, at both desktop and narrow viewport widths.
   for (const size of [{name:'desktop',width:1440,height:900},{name:'narrow',width:390,height:844}]) {
     console.log('Auditing '+size.name+' '+size.width+'x'+size.height);
-    await runViewport(size,project,pair,docs,items,detail.result.trace_info?.znp_atom_results || []);
+    await runViewport(size,project,pair,docs,items,detail.result.trace_info?.znp_atom_results || [],detail.result.trace_info?.source_recovery?.roles || {});
   }
 }
 main().catch(error=>{
