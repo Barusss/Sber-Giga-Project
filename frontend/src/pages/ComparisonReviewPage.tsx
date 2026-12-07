@@ -518,7 +518,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {pending.length > 0 && <div className="pilot-review-queue">
               <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Требования ТУ: все условия подтверждены локально</span><small>Доказательства найдены, но итоговое решение ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
+                <strong>{pendingWithCoverage.length}</strong><span>Полное покрытие, итоговое соответствие не подтверждено</span><small>Все условия ТУ прошли проверку доказательств, но итоговый статус ещё требует рассмотрения.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
               </button>
               <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
                 <strong>{pendingWithoutCoverage.length}</strong><span>Требования ТУ: покрытие условий не подтверждено</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть требования с неполным покрытием <span aria-hidden="true">→</span></span>
@@ -770,7 +770,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <option value="fulfilled">Соответствуют</option>
               <option value="missing">Не соответствуют</option>
               <option value="needs_review">Требуют решения</option>
-              <option value="local_covered_pending">Без решения, все условия покрыты</option>
+              <option value="local_covered_pending">Полное покрытие, требуется решение</option>
               <option value="local_incomplete_pending">Без решения, покрытие неполное</option>
             </select>
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Без окончательного решения инженера</label>

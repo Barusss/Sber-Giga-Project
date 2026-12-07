@@ -195,14 +195,14 @@ export function AnalysisFallbackNotice({trace, items}: {
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>
     {((trace?.source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (trace?.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) && <p>OCR: требуется визуальная проверка знака между числами (+ может быть ошибочно распознанным ±). Автоматическая замена не выполнялась.</p>}
-    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы локальны, не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
+    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы по отдельным требованиям не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.
       Не получили подтверждённой роли при извлечении: <strong>{missingSources}</strong>.
       Они могут содержать требования, параметры или исключения.
       Роли дополнительно оценены моделью: {trace?.source_coverage?.model_reviewed_count ?? 0}.
       {trace?.source_coverage?.verdict_policy === 'local_evidence_only'
-        ? ' Локальные подтверждения сохранены; полнота документа не доказана.'
+        ? ' Подтверждения отдельных требований сохранены; полнота документа не доказана.'
         : <> Автоматические «Соответствуют» понижены до «Требуют рассмотрения»:
             {trace?.source_coverage?.downgraded_fulfilled ?? 0}.</>}
       {' '}Для проверки откройте отчёт аудита исходных фрагментов.
