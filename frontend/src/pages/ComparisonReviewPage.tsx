@@ -72,6 +72,7 @@ const date = (stamp: string) => new Date(stamp).toLocaleString('ru-RU', {
 export function ComparisonReviewPage({projectId, approved}: {projectId: string; approved: boolean}) {
   const {pairId} = useParams<{pairId:string}>()
   const {operations, start} = useOperations()
+  const observedActiveRuns = useRef(new Set<string>())
   const processedRuns = useRef(new Set<string>())
   const processedAtomJobs = useRef(new Set<string>())
   const [searchParams, setSearchParams] = useSearchParams()
@@ -94,24 +95,14 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const root = `${base}/${pairId}`
   const requestedRun = searchParams.get('run') || ''
 
-  const load = async () => {
-    if (!pairId) return
-    const [nextPair, nextRuns] = await Promise.all([
-      request<ComparisonPair>(root),
-      request<RunSummary[]>(`${root}/runs`),
-    ])
-    setPair(nextPair)
-    setRuns(nextRuns)
-    if (!requestedRun && nextRuns.length) {
-      setSearchParams({run: nextPair.current_run_id || nextRuns[0].id}, {replace: true})
-    } else if (!nextRuns.length) {
-      setDetail(null)
-    }
-  }
+  // Async refreshes must not overwrite an explicitly selected historical run.
+  const selection = useRef({root, requestedRun, currentRun:pair?.current_run_id})
+  selection.current = {root, requestedRun, currentRun:pair?.current_run_id}
 
   useEffect(() => {
     let active = true
     if (!pairId) return
+    observedActiveRuns.current.clear();processedRuns.current.clear()
     setPair(null);setRuns([]);setDetail(null);setAtomReviews([]);setError('');setExpandedRequirement('');setPerspective('tu');setSearch('');setStatus('all');setReviewOnly(false)
     Promise.all([
       request<ComparisonPair>(root),
@@ -119,7 +110,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
     ]).then(([p,r]) => {
       if (!active) return
       setPair(p);setRuns(r)
-      if (!searchParams.get('run') && r.length) {
+      if (!selection.current.requestedRun && r.length) {
         setSearchParams({run:p.current_run_id || r[0].id}, {replace:true})
       }
     }).catch(e => {if (active) setError(e instanceof Error ? e.message : String(e))})
@@ -206,27 +197,33 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
 
   useEffect(() => {
     if (!pairId) return
-    for (const job of operations) {
-      if ((job.kind !== 'comparison' && job.kind !== 'comparison_batch') ||
-          !job.pair_ids.includes(pairId) ||
-          (job.status !== 'completed' && job.status !== 'failed') ||
-          processedRuns.current.has(job.id)) continue
-      processedRuns.current.add(job.id)
-      if (job.status === 'completed') {
-        const saved = job.result?.runs
-        const selected = Array.isArray(saved)
-          ? saved.find(item => typeof item === 'object' && item !== null &&
-              'pair_id' in item && item.pair_id === pairId)
-          : undefined
-        if (selected && typeof selected.run_id === 'string') {
-          if (!requestedRun || requestedRun === pair?.current_run_id) {
-            setSearchParams({run:selected.run_id}, {replace:true})
-          }
-        }
-      }
-      void load().catch(e => setError(e instanceof Error ? e.message : String(e)))
+    const relevant = operations.filter(job =>
+      (job.kind === 'comparison' || job.kind === 'comparison_batch') &&
+      job.pair_ids.includes(pairId))
+    for (const job of relevant) {
+      if (['queued','running','paused'].includes(job.status)) observedActiveRuns.current.add(job.id)
     }
-  }, [operations, pairId, requestedRun, pair?.current_run_id])
+    const finished = relevant.filter(job => observedActiveRuns.current.has(job.id) &&
+      ['completed','failed','cancelled'].includes(job.status) && !processedRuns.current.has(job.id))
+    if (!finished.length) return
+    finished.forEach(job => processedRuns.current.add(job.id))
+    const previousCurrent = selection.current.currentRun
+    // Completed history must never redirect a user to an older result.
+    void Promise.all([
+      request<ComparisonPair>(root), request<RunSummary[]>(root+'/runs'),
+    ]).then(([nextPair,nextRuns]) => {
+      if (selection.current.root !== root) return
+      setPair(nextPair);setRuns(nextRuns)
+      const selected = selection.current.requestedRun
+      if ((!selected || selected === previousCurrent) && nextPair.current_run_id) {
+        setSearchParams({run:nextPair.current_run_id},{replace:true})
+      } else if (!selected && nextRuns.length) {
+        setSearchParams({run:nextRuns[0].id},{replace:true})
+      }
+    }).catch(e => {
+      if (selection.current.root === root) setError(e instanceof Error ? e.message : String(e))
+    })
+  }, [operations, root, pairId])
 
   useEffect(() => {
     if (!requestedRun || !pairId) return
@@ -304,12 +301,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       await request(`${root}/runs/${run.id}`, {method:'DELETE'})
       const nextRuns = runs.filter(item => item.id !== run.id)
       setRuns(nextRuns)
-      if (requestedRun === run.id) {
-        setSearchParams(nextRuns.length ? {run:nextRuns[0].id} : {}, {replace:true})
-        if (!nextRuns.length) setDetail(null)
-      }
       const current = await request<ComparisonPair>(root)
       setPair(current)
+      if (requestedRun === run.id) {
+        const nextId = current.current_run_id || nextRuns[0]?.id
+        setSearchParams(nextId ? {run:nextId} : {}, {replace:true})
+        if (!nextId) setDetail(null)
+      }
     } catch(e) {setError(e instanceof Error ? e.message : String(e))}
     finally {setBusy(false)}
   }
@@ -350,7 +348,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             Пробная сверка 10 × 10
           </button>
         </details>
-        <button type="button" disabled={busy || running} onClick={() => rerun(false)}>
+        <button type="button" className={detail ? 'secondary' : ''} disabled={busy || running} onClick={() => rerun(false)}>
           {running ? 'Проверка выполняется' : busy ? 'Запускаем…' : runs.length ? 'Новая полная сверка' : 'Запустить полную сверку'}
         </button>
       </div>}
@@ -385,7 +383,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
     {!pair ? <p className="muted">Загружаем сверку…</p> :
       <>
         <details className="panel workspace-history pilot-fold">
-          <summary>История запусков ({runs.length}){detail ? ' · выбран '+date(detail.run.created_at) : ''}</summary>
+          <summary>История запусков ({runs.length})</summary>
           {runs.length ? <div className="workspace-run-list">
             {runs.map(run => <div key={run.id} className={'workspace-run-row '+(requestedRun === run.id ? 'active' : '')}>
               <button type="button" className="workspace-run-select" onClick={() => setSearchParams({run:run.id})}>
@@ -406,18 +404,21 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
         {!detail && runs.length > 0 && <p className="muted">Загружаем результат выбранной сверки…</p>}
 
         {detail && <div className="workspace-verification">
-          <div className="workspace-section-heading">
-            <div><h3>Результат сверки</h3><p>Результат от {date(detail.run.created_at)}</p></div>
+          <div className="workspace-section-heading pilot-result-heading">
+            <div><h3>Результат сверки</h3><p>{date(detail.run.created_at)}</p></div>
             {detail.run.test_mode && <span className="workspace-status queued">
               Тест 10 ТУ × 10 ЗнП · только чтение · основная проверка не изменена
             </span>}
-            {!detail.run.is_current && !detail.run.test_mode &&
-              <span className="workspace-status queued">Исторический результат, только чтение</span>}
+            {!detail.run.is_current && !detail.run.test_mode && <div className="pilot-history-notice">
+              <span className="workspace-status queued">Исторический результат · только чтение</span>
+              {pair?.current_run_id && <button className="secondary" type="button" onClick={() => setSearchParams({run:pair.current_run_id!})}>К актуальному результату</button>}
+            </div>}
+            {detail.run.is_current && !detail.run.test_mode && <span className="workspace-status completed">Актуальный результат</span>}
           </div>
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
               <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Единица итога — требование ТУ целиком. Неподтверждённое требование не считается нарушением. Условий внутри требования может быть несколько.</p></div>
-              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>доля требований со статусом «Соответствует»</small></div>
+              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small></div>
             </div>
             <div className="pilot-metrics">
               <button type="button" onClick={() => {setPerspective('tu');setStatus('fulfilled');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
@@ -430,7 +431,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {obligations.length > 0 && <div className="pilot-layer-metrics">
               <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условий подтверждено локально</span><small>Пройдена проверка покрытия; итог может быть заблокирован полнотой источников или противоречиями.</small></div>
-              <div><strong>{modelMeasured ? modelPositive+'/'+obligations.length+' · '+percent(modelPositive,obligations.length) : 'Нет данных'}</strong><span>Положительная оценка модели</span><small>{modelMeasured ? 'Сохранены ответы для '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
+              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Положительная оценка модели</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
             </div>}
             {(() => {
               const trace = detail.result.trace_info
