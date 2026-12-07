@@ -19,6 +19,8 @@ export type RequirementCategory =
   | 'equipment'
   | 'other'
 
+export type SourceExcerpt = {fragment_id: string; text: string; page?: number|null; start_offset?: number; end_offset?: number}
+
 export type TURequirement = {
   id: string
   clause_number: string
@@ -27,6 +29,10 @@ export type TURequirement = {
   fragment_id?: string | null
   page?: number | null
   fragment_text?: string | null
+  section_path?: string|null
+  sources?: SourceExcerpt[]
+  context_sources?: SourceExcerpt[]
+  warnings?: string[]
 }
 
 export type ZNPClause = {
@@ -36,6 +42,10 @@ export type ZNPClause = {
   fragment_id?: string | null
   page?: number | null
   fragment_text?: string | null
+  section_path?: string|null
+  sources?: SourceExcerpt[]
+  context_sources?: SourceExcerpt[]
+  warnings?: string[]
 }
 
 export type RequirementCheckItem = {
@@ -64,8 +74,11 @@ export type RequirementCheckItem = {
     pipeline?: string
     matches?: Array<{
       atom_id: string; clause_number: string; relation: string; quote: string
+      link_id?: string; proposed_relation?: string; warnings?: string[]
+      scope_consistent?: boolean; model_confidence_available?: boolean
+      context_sources?: SourceExcerpt[]
       reasoning?: string; page?: number|null; fragment_id?: string|null
-      confidence?: number|null; param_check?: {mismatches?: string[]}
+      confidence?: number|null; param_check?: {mismatches?: string[]; supports_safe?: boolean; comparison_status?: string; mismatch_types?: string[]}
       atom_text?: string; tu_quote?: string; source_phase?: string
       search_score?: number|null
     }>
@@ -73,9 +86,13 @@ export type RequirementCheckItem = {
     obligation_coverage?: Array<{
       obligation_id: string; text: string; status: string; reasoning: string
       evidence_ids?: string[]; checked?: boolean
+      model_covered?: boolean; model_object_consistent?: boolean
+      selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean
+      obligation_param_check?: {supports_safe?: boolean; mismatches?: string[]}
     }>
     contradiction_audit?: {
       candidates_checked: number
+      complete?: boolean; skipped_uncovered?: boolean; unreviewed_count?: number
       confirmed: Array<{atom_id: string; clause_number: string; quote: string; reasoning?: string}>
       uncertain_atom_ids: string[]
     }
@@ -88,6 +105,9 @@ export type RequirementCheckItem = {
       checked_candidates?: number; unchecked_candidates?: number
       truncated_responses?: number
     }
+    source_coverage_incomplete?: boolean
+    tu_source_coverage_incomplete?: boolean
+    local_obligations_covered?: boolean
     candidate_limit_reached?: boolean
     model_error?: string|null
     model_status?: string; model_reasoning?: string; items?: Array<{
