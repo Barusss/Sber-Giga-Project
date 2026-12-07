@@ -86,6 +86,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
   const section = item.requirement.section_path?.split(' / ').at(-1)
   const caption = isTableRow ? 'ТУ · строка '+item.requirement.clause_number : 'ТУ · '+item.requirement.clause_number
   const pending = !item.is_confirmed_by_human || item.status === 'needs_review'
+  const allCovered = conditions.length > 0 && local === conditions.length
   return <article className={'panel pilot-requirement '+(expanded ? 'expanded' : '')} id={'req-'+item.requirement.id}>
     <button className="pilot-requirement-toggle" type="button" onClick={onToggle} aria-expanded={expanded}>
       <div className="pilot-requirement-title">
@@ -93,19 +94,29 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         <span className="pilot-title-text">{title}</span>
       </div>
       <div className="pilot-requirement-meta">
-        <span className={'workspace-status '+item.status}>{reviewStatusLabels[item.status]}</span>
-        {conditions.length > 0 && <small>{local}/{conditions.length} условий локально</small>}
+        <span className={'workspace-status '+item.status}>{reviewStatusLabels[item.status]}{item.is_confirmed_by_human && !pending ? ' · инженер' : ''}</span>
+        {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий локально</small>}
         <small>Связей: {matches.length}{item.is_confirmed_by_human && !pending ? ' · Решение сохранено' : ''}</small>
       </div>
       <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
     </button>
     {expanded && <div className="pilot-requirement-body">
       <div className="pilot-verdict">
-        <strong>{item.status === 'needs_review' ? 'Что нужно проверить' : 'Результат проверки'}</strong>
-        <p>{item.reasoning || 'Откройте доказательства и сопоставьте условия документов.'}</p>
-        {hasSourceBlock && <p>Локальные совпадения не означают итогового соответствия: не подтверждена полнота исходных документов.</p>}
-        {item.is_confirmed_by_human && <p>Решение инженера: {reviewStatusLabels[item.status]}{item.human_comment ? ' · '+item.human_comment : ''}.</p>}
-        {item.automatic_status && item.automatic_status !== item.status && <small>Автоматический результат: {reviewStatusLabels[item.automatic_status]}.</small>}
+        {item.is_confirmed_by_human && !pending ? <>
+          <strong>Решение инженера: {reviewStatusLabels[item.status]}</strong>
+          {item.human_comment && <p>{item.human_comment}</p>}
+          <details className="workspace-evidence-details">
+            <summary>Автоматическая проверка до решения инженера</summary>
+            {item.automatic_status && <p>Автоматический статус: {reviewStatusLabels[item.automatic_status]}.</p>}
+            {item.reasoning && <p>{item.reasoning}</p>}
+          </details>
+        </> : <>
+          <strong>{item.status === 'needs_review' ? 'Что нужно проверить' : 'Автоматический результат'}</strong>
+          {allCovered && item.status === 'needs_review' && <p>Все отдельные условия подтверждены доказательствами. Итоговое соответствие ещё не установлено.</p>}
+          <p>{item.reasoning || 'Откройте доказательства и сопоставьте условия документов.'}</p>
+          {hasSourceBlock && <p>Автоматическое подтверждение ограничено полнотой источников.</p>}
+          {item.is_confirmed_by_human && item.human_comment && <p>Комментарий инженера: {item.human_comment}</p>}
+        </>}
         {editable && <a className="workspace-link pilot-decision-jump" href={'#decision-'+item.requirement.id} onClick={event => {event.preventDefault();document.getElementById('decision-'+item.requirement.id)?.scrollIntoView({block:'start',behavior:'smooth'})}}>Перейти к решению ↓</a>}
       </div>
       <section>
@@ -116,8 +127,8 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         <Sources sources={item.requirement.context_sources} label="Дополнительный контекст ТУ"/>
       </section>
       {conditions.length > 0 && <section>
-        <h4>2. Покрытие отдельных условий — {local} из {conditions.length}</h4>
-        <p className="muted">Это проверка содержания ТУ по найденным доказательствам, не итоговое решение по документам.</p>
+        <h4>2. Проверка доказательств — {local} из {conditions.length} условий</h4>
+        <p className="muted">Статусы отдельных условий до решения инженера.</p>
         {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
           <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
             <small>{condition.evidence_ids?.length || 0} выбранных связей</small></div>
