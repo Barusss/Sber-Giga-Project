@@ -59,13 +59,23 @@ def _scope(atom):
     return (tuple(parts), None)
 
 
-def section_groups(atoms):
+def section_groups(atoms, fragments_by_id=None):
     """Contiguous groups; numbering resets and unknown scope are boundaries."""
     group = []
     previous_number = ()
     previous_scope = None
     for atom in atoms:
         scope, number = _scope(atom), _number(atom)
+        if scope is not None and fragments_by_id is not None:
+            fragments = [fragments_by_id.get(source.get("fragment_id"))
+                         for source in atom.sources]
+            table_ids = {getattr(fragment, "container_id", None)
+                         for fragment in fragments
+                         if getattr(fragment, "block_type", None) == "table_row"}
+            if None in table_ids or len(table_ids) > 1:
+                scope = None
+            else:
+                scope = (scope, tuple(sorted(table_ids)))
         if group and (scope is None or scope != previous_scope
                       or (number and previous_number and number < previous_number)
                       or len(group) >= MAX_ATOMS):
