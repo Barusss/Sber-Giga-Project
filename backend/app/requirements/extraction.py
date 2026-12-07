@@ -191,6 +191,35 @@ def is_table_header(text: str) -> bool:
     return True
 
 
+def verified_toc_metadata_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Recover tabbed index rows from older DOCX extraction without rewriting it.
+
+    Require an explicit contents heading, a tab-separated page number and
+    the exact heading later in the body. Never treat a free-standing
+    numeric statement or a normal numbered clause as a contents entry.
+    """
+    ordered = sorted(fragments, key=lambda f: (f.page, f.position))
+    start = next((i for i, f in enumerate(ordered)
+                  if f.text.strip().casefold() in ("содержание", "оглавление")), None)
+    if start is None:
+        return set()
+    body = next((i for i in range(start + 1, len(ordered))
+                 if ordered[i].block_type == "heading"
+                 and "\t" not in ordered[i].text
+                 and any(f.block_type == "toc" and f.text.strip().startswith(ordered[i].text.strip())
+                         for f in ordered[start+1:i])), None)
+    if body is None:
+        return set()
+    titles = {" ".join(f.text.split()).casefold() for f in ordered[body:]
+              if f.block_type == "heading"}
+    result = set()
+    for fragment in ordered[start+1:body]:
+        match = re.fullmatch(r"([^\n\t]+)\t+\s*\d{1,4}\s*", fragment.text.strip())
+        if match and " ".join(match.group(1).split()).casefold() in titles:
+            result.add(fragment.id)
+    return result
+
+
 def blank_signature_table_ids(fragments: Sequence[Fragment]) -> set[str]:
     """Only proven Word tables of job labels and empty signature/date slots."""
     tables: dict[str, list[Fragment]] = {}
@@ -296,6 +325,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
     )
 
     signature_ids = blank_signature_table_ids(ordered)
+    verified_toc_ids = verified_toc_metadata_ids(ordered)
     drafts: list[_Draft] = []
     preamble: _Draft | None = None
     current: _Draft | None = None
@@ -307,7 +337,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
 
     for index, fragment in enumerate(ordered):
         text = fragment.text.strip()
-        if fragment.id in signature_ids:
+        if fragment.id in signature_ids or fragment.id in verified_toc_ids:
             current = None
             pending_heading = None
             continue
