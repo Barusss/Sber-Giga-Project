@@ -1,9 +1,11 @@
 """Offline regression tests for section matching; no provider requests."""
 import json
+from types import SimpleNamespace
 
 from app.ai.deepseek import DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
-from app.requirements.grouped_matching import build_payload, section_groups, split_reply
+from app.core.config import settings
+from app.requirements.grouped_matching import build_payload, fit_reason, section_groups, split_reply
 from app.requirements.llm_tracking import TrackedRequirementsLLM
 from app.requirements.znp_first import ZnPFirstAgent
 from test_znp_first import PositiveAI, atom, requirement
@@ -22,12 +24,39 @@ def row(aid, **extra):
 
 
 def test_group_boundaries_and_size():
-    atoms = [scoped(i) for i in range(1, 11)]
-    assert [len(g) for g in section_groups(atoms)] == [8, 2]
+    atoms = [scoped(i) for i in range(1, 21)]
+    assert [len(g) for g in section_groups(atoms)] == [20]
     assert [len(g) for g in section_groups([scoped(1), scoped(2),
-            scoped(1), scoped(2, "Приложение / 2. Оборудование")])] == [2, 1, 1]
-    unknown = atom(1)
-    assert [len(g) for g in section_groups([unknown, atom(2)])] == [1, 1]
+            scoped(1), scoped(2, "Приложение / 2. Оборудование")])] == [3, 1]
+    assert [len(g) for g in section_groups([atom(1), atom(2)])] == [2]
+
+
+def test_nested_sections_and_tables_share_root_not_semantic_scope():
+    a, b, c, d = [scoped(i) for i in range(1, 5)]
+    a.section_path = "2. Оборудование / 2.1. Электрика"
+    b.section_path = c.section_path = "2. Оборудование / 2.2. Комплектность"
+    b.clause_number = c.clause_number = "1"  # independent table ordinals
+    d.section_path = "3. Документация"
+    fragments = {
+        "f2": SimpleNamespace(block_type="table_row", container_id="table-1"),
+        "f3": SimpleNamespace(block_type="table_row", container_id="table-2"),
+    }
+    groups = list(section_groups([a, b, c, d], fragments))
+    assert [[item.id for item in group] for group in groups] == [
+        [a.id, b.id, c.id], [d.id]]
+    payload = build_payload([(a, [], []), (b, [], []), (c, [], [])], fragments)
+    assert [item["table_container_ids"] for item in payload["znp_atoms"]] == [
+        [], ["table-1"], ["table-2"]]
+    assert payload["znp_atoms"][1]["section_path"] == b.section_path
+
+
+def test_numbered_children_without_explicit_root_heading():
+    atoms = [scoped(1, "2.1. Первый"), scoped(2, "2.2. Второй"),
+             scoped(3, "3.1. Другой раздел")]
+    atoms[-1].clause_number = "3.1"
+    assert [len(g) for g in section_groups(atoms)] == [2, 1]
+    assert [len(g) for g in section_groups([
+        scoped(1, "2. Первый"), scoped(1, "2. Второй")])] == [1, 1]
 
 
 def test_payload_deduplicates_candidates_and_sources_preserving_local_rank():
@@ -43,7 +72,40 @@ def test_payload_deduplicates_candidates_and_sources_preserving_local_rank():
     assert result["znp_atoms"][1]["candidate_ids"] == ["b", "a"]
     assert result["znp_atoms"][0]["context_candidate_ids"] == ["c"]
     assert len(result["source_pool"]) == 3
+    for original, encoded in zip([a, b], result["znp_atoms"]):
+        assert result["text_pool"][encoded["text_id"]] == original.text
+        for source_id, original_source in zip(encoded["source_ids"], original.sources):
+            source = result["source_pool"][source_id]
+            decoded = {k: v for k, v in source.items() if k != "text_id"}
+            decoded["text"] = result["text_pool"][source["text_id"]]
+            assert decoded == original_source
+    assert list(result["text_pool"].values()).count(a.text) == 1
     assert TrackedRequirementsLLM.phase(json.dumps(result)) == "matching"
+
+
+def test_repeated_large_sources_are_losslessly_interned(monkeypatch):
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512_000)
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    a, b = scoped(1), scoped(2)
+    huge = "Параметр и условие. " * 4000
+    for item in [a, b]:
+        item.context_sources = [{"fragment_id": "context", "text": huge}]
+    rows = [(a, [], []), (b, [], [])]
+    payload = build_payload(rows)
+    assert list(payload["text_pool"].values()).count(huge) == 1
+    assert fit_reason(rows) is None
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 8_000)
+    assert fit_reason(rows) == "context_budget"
+
+
+def test_estimated_output_budget_not_fixed_atom_count(monkeypatch):
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512_000)
+    candidate = {"requirement_id": "tu-1", "clause_number": "1", "text": "Текст"}
+    rows = [(scoped(i), [candidate], []) for i in range(1, 21)]
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    assert fit_reason(rows) is None
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 2000)
+    assert fit_reason(rows) == "output_budget"
 
 
 def test_invalid_duplicate_and_missing_rows_are_not_negative_results():
@@ -78,7 +140,8 @@ class GroupAI(PositiveAI):
             target = payload["tu_candidates"]["tu-1"]
             replies.append(row(a["id"], links=[{
                 "requirement_id": "tu-1", "relation": "supports",
-                "tu_quote": target["text"], "znp_quote": a["text"],
+                "tu_quote": payload["text_pool"][target["text_id"]],
+                "znp_quote": payload["text_pool"][a["text_id"]],
                 "confidence": 0.93, "reasoning": "Цитата"}]))
         return {"links": replies}
 
@@ -103,7 +166,9 @@ def test_grouped_primary_reuses_existing_validation():
 def test_missing_group_row_retries_only_missing_atom():
     ai = GroupAI(omit=True)
     result = run(ai)
-    assert ai.atomic == ["znp-2"]
+    assert not ai.atomic
+    assert [[a["id"] for a in g["znp_atoms"]] for g in ai.groups] == [
+        ["znp-1", "znp-2"], ["znp-2"]]
     assert result.trace_info["grouped_matching"]["atomic_retries"] == 1
     assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
 
@@ -123,3 +188,33 @@ def test_metadata_remains_in_atom_diagnostics():
     assert item["model_role"] == "metadata"
     assert item["text"] == scoped(2).text
     assert item["model_checked"]
+
+
+def test_twenty_atoms_one_primary_request(monkeypatch):
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512_000)
+    ai = GroupAI()
+    atoms = [scoped(i) for i in range(1, 21)]
+    # Large duplicated context used to force the old 48 KB fallback.
+    for a in atoms:
+        a.context_sources = [{"fragment_id": "shared", "text": "Общий контекст. " * 3000}]
+    result = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True).verify_all([requirement()], atoms)
+    assert len(ai.groups) == 1
+    assert len(ai.groups[0]["znp_atoms"]) == 20
+    assert not ai.atomic
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 20
+    assert result.trace_info["grouped_matching"]["sections"] == 1
+
+
+def test_oversized_single_atom_never_uses_legacy_fallback(monkeypatch):
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 8_000)
+    ai = GroupAI()
+    a = scoped(1)
+    a.context_sources = [{"fragment_id": "large", "text": "Контекст. " * 5000}]
+    result = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True).verify_all([requirement()], [a])
+    assert not ai.groups and not ai.atomic
+    assert result.trace_info["grouped_matching"]["oversized_atoms"] == 1
+    assert result.trace_info["comparison_stages"]["matching"]["unreviewed"] == 1
+    assert result.trace_info["znp_atom_results"][0]["outcome"] == "context_limit"
