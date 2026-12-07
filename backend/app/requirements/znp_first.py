@@ -591,21 +591,24 @@ class ZnPFirstAgent:
                     future = pool.submit(copy_context().run, self._judge_group, rows)
                 return entries, future
 
+            def completed_wave(wave):
+                # Full and final partial waves must use the same result adapter.
+                # Wait before the coordinator publishes progress or touches the DB.
+                wait([future for _, future in wave if future is not None])
+                for batch, future in wave:
+                    for atom, page, ranking in batch:
+                        reply = AtomReply(future, atom.id, len(batch)) if future is not None else None
+                        yield atom, page, ranking, reply
+
             with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
                 wave = []
                 for entries, rows in prepared_groups():
                     wave.append(submit(pool, entries, rows))
                     if len(wave) == self.parallelism:
-                        wait([future for _, future in wave if future is not None])
-                        for batch, future in wave:
-                            for atom, page, ranking in batch:
-                                yield atom, page, ranking, AtomReply(future, atom.id, len(batch)) if future else None
+                        yield from completed_wave(wave)
                         wave = []
                 if wave:
-                    wait([future for _, future in wave if future is not None])
-                    for batch, future in wave:
-                        for atom, page, ranking in batch:
-                            yield atom, page, ranking, AtomReply(future, atom.id) if future else None
+                    yield from completed_wave(wave)
 
         def matching_inputs():
             if self.grouped_matching:
