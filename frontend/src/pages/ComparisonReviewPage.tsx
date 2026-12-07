@@ -15,6 +15,21 @@ type AnalysisResult = {
   trace_info?: AnalysisTrace|null
 }
 type RunDetail = {run: RunSummary; result: AnalysisResult}
+type ReviewFilter = 'all' | Status | 'local_covered_pending' | 'local_incomplete_pending'
+
+function needsDecision(item:VerificationItem) {
+  return !item.is_confirmed_by_human || item.status === 'needs_review'
+}
+function locallyCovered(item:VerificationItem) {
+  const conditions = item.validation_details?.obligation_coverage || []
+  return conditions.length > 0 && conditions.every(c => c.status === 'fulfilled' && c.checked !== false)
+}
+function matchesReviewFilter(item:VerificationItem, filter:ReviewFilter) {
+  if (filter === 'all') return true
+  if (filter === 'local_covered_pending') return needsDecision(item) && locallyCovered(item)
+  if (filter === 'local_incomplete_pending') return needsDecision(item) && !locallyCovered(item)
+  return item.status === filter
+}
 type SourceCoveragePreflight = {
   available: boolean
   complete: boolean
@@ -82,7 +97,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const [atomReviews, setAtomReviews] = useState<AtomReview[]>([])
   const [sourceCoverage, setSourceCoverage] = useState<SourceCoveragePreflight|null>(null)
   const layoutUnverified = Boolean(sourceCoverage?.table_structure_unverified?.length)
-  const [status, setStatus] = useState<'all'|Status>('all')
+  const [status, setStatus] = useState<ReviewFilter>('all')
   const [perspective, setPerspective] = useState<'znp'|'tu'>('tu')
   const [expandedRequirement, setExpandedRequirement] = useState('')
   const [reviewOnly, setReviewOnly] = useState(false)
@@ -163,8 +178,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const linkedAtoms = atomResults.filter(atom => atom.links.length > 0).length
   const checkedAtoms = atomResults.filter(atom => atom.model_checked).length
   const filtered = useMemo(() => items.filter(item =>
-    (status === 'all' || item.status === status)
-    && (!reviewOnly || !item.is_confirmed_by_human || item.status === 'needs_review')
+    matchesReviewFilter(item,status)
+    && (!reviewOnly || needsDecision(item))
     && (!search.trim() || [item.requirement.text, item.requirement.clause_number,
       item.matched_clause?.text || '', item.reasoning || '']
       .some(text => text.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))))
@@ -175,9 +190,14 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const modelMeasured = obligations.filter(c => typeof c.model_covered === 'boolean' && typeof c.model_object_consistent === 'boolean').length
   const modelPositive = obligations.filter(c => c.model_covered === true && c.model_object_consistent === true).length
   const humanDecided = items.filter(item => item.is_confirmed_by_human && item.status !== 'needs_review').length
-  const pending = items.filter(item => !item.is_confirmed_by_human || item.status === 'needs_review')
+  const pending = items.filter(needsDecision)
+  const pendingWithCoverage = pending.filter(locallyCovered)
+  const pendingWithoutCoverage = pending.filter(item => !locallyCovered(item))
+  const reviewQueue = [...pendingWithCoverage,...pendingWithoutCoverage]
+  const humanFulfilled = items.filter(item => item.status === 'fulfilled' && item.is_confirmed_by_human).length
+  const autoFulfilled = items.filter(item => item.status === 'fulfilled' && !item.is_confirmed_by_human).length
   const percent = (n:number,total:number) => total ? Math.round(100*n/total) + '%' : '—'
-  const showStatus = (value:Status) => {
+  const showStatus = (value:ReviewFilter) => {
     setPerspective('tu');setStatus(value);setReviewOnly(false);setSearch('');setExpandedRequirement('')
     requestAnimationFrame(() => requestAnimationFrame(() =>
       document.getElementById('pilot-requirement-list')?.scrollIntoView({block:'start',behavior:'smooth'})))
@@ -423,8 +443,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           </div>
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
-              <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Единица итога — требование ТУ целиком. Неподтверждённое требование не считается нарушением. Условий внутри требования может быть несколько.</p></div>
-              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small></div>
+              <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Итоговые статусы целых требований ТУ с учётом решений инженера. Неподтверждённое требование не означает нарушение.</p></div>
+              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small><small>Автоматически: {autoFulfilled} · инженером: {humanFulfilled}</small></div>
             </div>
             <div className="pilot-metrics">
               <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
@@ -436,21 +456,31 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               {(['fulfilled','needs_review','missing'] as Status[]).map(value => <span key={value} className={value} style={{width:percent(items.filter(i => i.status === value).length,items.length) === '—' ? '0%' : 100*items.filter(i => i.status === value).length/items.length+'%'}}/>)}
             </div>
             {obligations.length > 0 && <div className="pilot-layer-metrics">
-              <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условий подтверждено локально</span><small>Пройдена проверка покрытия; итог может быть заблокирован полнотой источников или противоречиями.</small></div>
-              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Положительная оценка модели</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
+              <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, прошедшие проверку доказательств</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
+              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, поддержанные моделью</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
             </div>}
             {(() => {
               const trace = detail.result.trace_info
               const tu = trace?.tu_source_coverage, znp = trace?.source_coverage
               const unresolved = (tu?.remaining_unreviewed_count ?? 0)+(znp?.remaining_unreviewed_count ?? 0)
-              return unresolved > 0 ? <p className="pilot-caution"><strong>Ограничение результата:</strong> {unresolved} исходных фрагментов требуют уточнения (ТУ: {tu?.remaining_unreviewed_count ?? '—'}, ЗнП: {znp?.remaining_unreviewed_count ?? '—'}). Это может блокировать итоговые подтверждения даже при наличии локальных совпадений.</p> :
+              return unresolved > 0 ? <p className="pilot-caution"><strong>Ограничение результата:</strong> {unresolved} исходных фрагментов требуют уточнения (ТУ: {tu?.remaining_unreviewed_count ?? '—'}, ЗнП: {znp?.remaining_unreviewed_count ?? '—'}). До уточнения источников автоматический итог может оставаться неподтверждённым, даже если доказательства найдены.</p> :
                 (tu?.complete === false || znp?.complete === false) ? <p className="pilot-caution">Полнота источников структурно не доказана. Подробнее в диагностике ниже.</p> : null
             })()}
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">
-              <div><strong>{pending.length ? (detail.run.is_current && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong><p>{pending.length ? 'Осталось '+pending.length+' требований без окончательного решения инженера. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Откройте требование, сравните цитаты и сохраните решение.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p></div>
-              {pending.length ? <button type="button" onClick={() => focusRequirement(pending[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
+              <div><strong>{pending.length ? (detail.run.is_current && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong>
+                <p>{pending.length ? 'Без окончательного решения: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Начните с требований, для которых уже найдены доказательства.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
+              </div>
+              {pending.length ? <button type="button" onClick={() => focusRequirement(reviewQueue[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
+            {pending.length > 0 && <div className="pilot-review-queue">
+              <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
+                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены локально</span><small>Проверить итог и оставшиеся ограничения</small>
+              </button>
+              <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
+                <strong>{pendingWithoutCoverage.length}</strong><span>Покрытие условий не подтверждено</span><small>Проверить недостающие доказательства</small>
+              </button>
+            </div>}
           </section>
           {detail.run.test_mode && <p className="workspace-analysis-note">
             Тестовый запуск: выбрано до 10 технических требований ТУ
@@ -697,6 +727,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <option value="fulfilled">Соответствуют</option>
               <option value="missing">Не соответствуют</option>
               <option value="needs_review">Требуют решения</option>
+              <option value="local_covered_pending">Без решения, все условия покрыты</option>
+              <option value="local_incomplete_pending">Без решения, покрытие неполное</option>
             </select>
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Без окончательного решения инженера</label>
           </div>
@@ -709,7 +741,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             onDecision={value => setDecisions(prev => ({...prev,[item.id]:value}))}
             onComment={value => setComments(prev => ({...prev,[item.id]:value}))}
             onSave={() => void save(item)}
-            onNext={pending.some(next => next.id !== item.id) ? () => focusRequirement((pending.find(next => next.id !== item.id))!.requirement.id) : undefined}/>)}
+            onNext={reviewQueue.some(next => next.id !== item.id) ? () => {
+              const position = reviewQueue.findIndex(next => next.id === item.id)
+              const next = reviewQueue.slice(position+1).find(entry => entry.id !== item.id) || reviewQueue.find(entry => entry.id !== item.id)
+              if (next) focusRequirement(next.requirement.id)
+            } : undefined}/>)}
           {!filtered.length && <p className="muted">По фильтру требований не найдено.</p>}
           </>}
         </div>}
