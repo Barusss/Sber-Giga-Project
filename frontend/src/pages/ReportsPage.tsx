@@ -103,6 +103,18 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
   if(project)setSearchParams({project_id:project,document_id:value})
  }
  function reload(){setRefreshKey(value=>value+1)}
+ // The report remains complete on paper even when entries are folded on screen.
+ useEffect(()=>{
+  let folded: HTMLDetailsElement[] = []
+  const before=()=>{
+   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open])'))
+   folded.forEach(entry=>{entry.open=true})
+  }
+  const after=()=>{folded.forEach(entry=>{entry.open=false});folded=[]}
+  window.addEventListener('beforeprint',before)
+  window.addEventListener('afterprint',after)
+  return ()=>{window.removeEventListener('beforeprint',before);window.removeEventListener('afterprint',after)}
+ },[])
 
  useEffect(()=>{
   if(!project){
