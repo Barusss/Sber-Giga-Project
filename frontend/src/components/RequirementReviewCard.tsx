@@ -80,18 +80,22 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
   const primary = prioritized.length ? prioritized : matches.slice(0,1)
   const remaining = matches.filter(m => !primary.includes(m))
   const hasSourceBlock = d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete
-  const title = item.requirement.text.replace(/\s+/g,' ')
+  const rawTitle = item.requirement.text.replace(/\s+/g,' ').trim()
+  const isTableRow = /^\d+\s*\|/.test(rawTitle)
+  const title = isTableRow ? rawTitle.replace(/^\d+\s*\|\s*/,'').replace(/\s*\|\s*/g,' · ') : rawTitle
+  const section = item.requirement.section_path?.split(' / ').at(-1)
+  const caption = isTableRow ? 'ТУ · строка '+item.requirement.clause_number : 'ТУ · '+item.requirement.clause_number
   const pending = !item.is_confirmed_by_human || item.status === 'needs_review'
   return <article className={'panel pilot-requirement '+(expanded ? 'expanded' : '')} id={'req-'+item.requirement.id}>
     <button className="pilot-requirement-toggle" type="button" onClick={onToggle} aria-expanded={expanded}>
       <div className="pilot-requirement-title">
-        <strong>ТУ · {item.requirement.clause_number}</strong>
+        <strong>{caption}{section && <span className="pilot-section-label"> · {section}</span>}</strong>
         <span className="pilot-title-text">{title}</span>
       </div>
       <div className="pilot-requirement-meta">
         <span className={'workspace-status '+item.status}>{reviewStatusLabels[item.status]}</span>
         {conditions.length > 0 && <small>{local}/{conditions.length} условий локально</small>}
-        <small>{matches.length} связей · {pending ? 'Нужно решение' : 'Решение сохранено'}</small>
+        <small>Связей: {matches.length}{item.is_confirmed_by_human && !pending ? ' · Решение сохранено' : ''}</small>
       </div>
       <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
     </button>
@@ -102,6 +106,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         {hasSourceBlock && <p>Локальные совпадения не означают итогового соответствия: не подтверждена полнота исходных документов.</p>}
         {item.is_confirmed_by_human && <p>Решение инженера: {reviewStatusLabels[item.status]}{item.human_comment ? ' · '+item.human_comment : ''}.</p>}
         {item.automatic_status && item.automatic_status !== item.status && <small>Автоматический результат: {reviewStatusLabels[item.automatic_status]}.</small>}
+        {editable && <a className="workspace-link pilot-decision-jump" href={'#decision-'+item.requirement.id} onClick={event => {event.preventDefault();document.getElementById('decision-'+item.requirement.id)?.scrollIntoView({block:'start',behavior:'smooth'})}}>Перейти к решению ↓</a>}
       </div>
       <section>
         <h4>1. Что требует ТУ</h4>
@@ -117,7 +122,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
           <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
             <small>{condition.evidence_ids?.length || 0} выбранных связей</small></div>
           <p>{condition.text}</p>
-          {condition.reasoning && <p className="muted">{condition.reasoning}</p>}
+          {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла покрытие' : 'не подтвердила покрытие или объект'}.</small>}
           {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(warningLabel).join(' · ')}</p>}
           {!!condition.obligation_param_check?.mismatches?.length && <p className="pilot-caution">{condition.obligation_param_check.mismatches.join('; ')}</p>}
@@ -146,10 +151,10 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
             {part.evidence?.map((e,index) => <blockquote key={index}>ЗнП {e.clause_number}: {e.quote}</blockquote>)}</div>)}
         </details>}
       </section>
-      <section className="workspace-engineer">
+      <section className="workspace-engineer pilot-decision" id={'decision-'+item.requirement.id}>
         <h4>Решение инженера</h4>
         {editable ? <>
-          <p className="muted">Сопоставьте цитаты и условия, затем зафиксируйте решение по этому требованию.</p>
+          <p className="muted">Выберите итог после проверки источников. «Требует решения» оставляет вопрос открытым.</p>
           <div className="workspace-engineer-fields">
             <label>Результат<select value={decision} disabled={busy} onChange={e => onDecision(e.target.value as Status)}>
               {Object.entries(reviewStatusLabels).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
