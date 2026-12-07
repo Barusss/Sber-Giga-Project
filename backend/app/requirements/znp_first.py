@@ -21,7 +21,7 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
-    GROUP_PROMPT, AtomReply, encode_payload, fits, section_groups, split_reply,
+    GROUP_PROMPT, AtomReply, encode_payload, fit_reason, section_groups, split_reply,
 )
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
@@ -190,7 +190,8 @@ class ZnPFirstAgent:
     def _judge_group(self, rows):
         try:
             reply = self.ai.complete_json(
-                system_prompt=GROUP_PROMPT, user_prompt=encode_payload(rows),
+                system_prompt=GROUP_PROMPT,
+                user_prompt=encode_payload(rows, self._fragments_by_id),
             )
         except DeepSeekResponseError as exc:
             if "truncated" not in str(exc).casefold():
@@ -545,13 +546,16 @@ class ZnPFirstAgent:
 
         group_stats = {"requests_planned": 0, "atoms_batched": 0,
                        "candidate_entries": 0, "unique_candidates": 0,
-                       "atomic_retries": 0}
+                       "atomic_retries": 0, "sections": 0,
+                       "context_splits": 0, "output_splits": 0,
+                       "oversized_atoms": 0}
 
         def grouped_inputs():
             # Ranking and context expansion remain per atom, in source order.
             # Only the model requests are grouped and run in parallel.
             def prepared_groups():
                 for section in section_groups(znp_clauses, self._fragments_by_id):
+                    group_stats["sections"] += 1
                     pending = []
                     rows = []
                     for atom in section:
@@ -559,14 +563,15 @@ class ZnPFirstAgent:
                         candidates = page["candidates"]
                         context, _ = retriever.matching_context(candidates)
                         row = (atom, candidates, context)
-                        eligible = (bool(candidates) and len(atom.text) <= 10000
-                                    and all(len(item["text"]) <= 10000 for item in candidates)
-                                    and fits([row]))
-                        if not eligible or (rows and not fits([*rows, row])):
-                            if pending:
-                                yield pending, rows
-                                pending, rows = [], []
-                        if not eligible:
+                        reason = fit_reason([*rows, row], self._fragments_by_id)
+                        if rows and reason:
+                            group_stats["context_splits" if reason == "context_budget"
+                                        else "output_splits"] += 1
+                            yield pending, rows
+                            pending, rows = [], []
+                            reason = fit_reason([row], self._fragments_by_id)
+                        if reason:
+                            group_stats["oversized_atoms"] += 1
                             yield [(atom, page, ranking)], []
                         else:
                             pending.append((atom, page, ranking))
@@ -689,7 +694,7 @@ class ZnPFirstAgent:
                 candidates = page["candidates"]
                 if not model_available and prefetched is None:
                     break
-                if len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates):
+                if not self.grouped_matching and (len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates)):
                     atom_trace["steps"].append({
                         "tool": "context_limit",
                         "reason": "An oversized source was not truncated for a compliance verdict",
@@ -698,6 +703,14 @@ class ZnPFirstAgent:
                 # Expand around the highest-ranked TU clauses while preserving
                 # distinct IDs; neighboring requirements are evidence candidates too.
                 context, candidate_by_id = retriever.matching_context(candidates)
+                if self.grouped_matching and prefetched is None and fit_reason(
+                    [(atom, candidates, context)], self._fragments_by_id,
+                ):
+                    atom_trace["steps"].append({
+                        "tool": "context_limit",
+                        "reason": "Grouped source exceeds the configured context budget; no truncation",
+                    })
+                    break
                 diagnostics.record(
                     "matching.batch.begin", atom_index=number, batch=batches,
                     candidate_count=len(candidates), context_count=len(context),
@@ -710,7 +723,14 @@ class ZnPFirstAgent:
                         if reply is None:
                             # A malformed or omitted group row is not a negative result.
                             group_stats["atomic_retries"] += 1
-                            reply = self._judge(atom, candidates, context)
+                            # Preserve the old fallback only for small complete payloads.
+                            # Oversized groups never fall back to the inflated legacy format.
+                            if len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates):
+                                reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
+                            else:
+                                reply = self._judge(atom, candidates, context)
+                    elif self.grouped_matching:
+                        reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
                     else:
                         reply = self._judge(atom, candidates, context)
                 except DeepSeekError as exc:
@@ -822,6 +842,8 @@ class ZnPFirstAgent:
                 atom_trace["outcome"] = "model_error"
             elif "matching_budget" in step_tools:
                 atom_trace["outcome"] = "request_limit"
+            elif "context_limit" in step_tools:
+                atom_trace["outcome"] = "context_limit"
             elif "invalid_response" in step_tools:
                 atom_trace["outcome"] = "invalid_response"
             elif atom_trace["proposed_links"]:
@@ -1492,7 +1514,7 @@ class ZnPFirstAgent:
                     "independent_conflict_links": audit_link_counts[atom.id],
                     "error": next((step.get("reason") for step in reversed(trace["steps"])
                                    if step["tool"] in {"llm_fallback", "invalid_response",
-                                                       "matching_budget", "targeted_error",
+                                                       "matching_budget", "context_limit", "targeted_error",
                                                        "targeted_budget", "targeted_invalid_response",
                                                        "audit_error"}), None),
                     "candidates_count": (
