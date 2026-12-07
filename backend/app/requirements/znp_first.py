@@ -28,6 +28,7 @@ from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
     build_obligations, assess_coverage, all_obligations_covered, blocking_coverage_warnings,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
+    parameter_scope_disjoint, operating_mode_conflict,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -439,7 +440,9 @@ class ZnPFirstAgent:
                     or (required_type and type_status != "match")
                     or not scope_consistent):
                 relation = "partial"
-        if relation == "conflicts" and (params["comparison_status"] != "mismatch"
+        if relation == "conflicts" and (parameter_scope_disjoint(requirement.text, atom.text)
+                or operating_mode_conflict(requirement.text, atom.text)
+                or params["comparison_status"] != "mismatch"
                 or (required_type and (type_status == "unknown" or warnings
                                        or requirement.warnings))):
             # Semantic opposition may be real, but Python cannot certify it.
