@@ -287,8 +287,46 @@ def prescription_conflict(tu_text: str, znp_text: str) -> bool:
                and polarity != stated[action] for action, polarity in required.items())
 
 
+def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
+    """Explicitly different rows/axes are not conflicting scalar values.
+
+    Restrict inference to labelled table rows. In unstructured prose, or if
+    both axes appear, leave interpretation to the existing semantic audit.
+    """
+    def axis(text):
+        line = text.split("\n", 1)[0]
+        if "|" not in line:
+            return set()
+        cells = [cell.strip() for cell in line.split("|")]
+        if cells and cells[0].isdigit():
+            cells = cells[1:]
+        label = " ".join(cells[:-1]).casefold()
+        if re.search(r"реактивн\w*\s+(?:электрическ\w*\s+)?мощност\w*", label):
+            axes = set()
+            if re.search(r"нижн\w*\s+границ\w*|\(\s*потреблен\w*\s*\)", label):
+                axes.add("reactive_lower")
+            if re.search(r"верхн\w*\s+границ\w*|\(\s*выдач\w*\s*\)", label):
+                axes.add("reactive_upper")
+            return axes
+        # Row labels that explicitly distinguish the initial and commissioned
+        # network configuration must not be compared as the same calculation.
+        if re.search(r"\b(?:шин\w*|точк\w*|узел|узл\w*)\b", label):
+            axes = set()
+            if re.search(r"\b(?:нормальн\w*\s+режим\w*|до\s+ввода)\b", label):
+                axes.add("network_baseline")
+            if re.search(r"\bпосле\s+ввода\b", label):
+                axes.add("network_commissioned")
+            return axes
+        return set()
+    left, right = axis(tu_text), axis(znp_text)
+    pairs = ({"reactive_lower", "reactive_upper"}, {"network_baseline", "network_commissioned"})
+    return len(left) == len(right) == 1 and any(left | right == pair for pair in pairs)
+
+
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
-    return operating_mode_conflict(tu_text, znp_text) or prescription_conflict(tu_text, znp_text)
+    return (operating_mode_conflict(tu_text, znp_text)
+            or prescription_conflict(tu_text, znp_text)
+            or parameter_scope_disjoint(tu_text, znp_text))
 
 
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
@@ -333,6 +371,10 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     )
     candidates = []
     for atom in atoms:
+        if parameter_scope_disjoint(requirement.text, atom.text) or operating_mode_conflict(
+            requirement.text, atom.text
+        ):
+            continue
         other_ids = _object_ids(atom.text)
         shared_ids = tu_ids & other_ids
         # A model/type value is not the identity of the object whose type is
