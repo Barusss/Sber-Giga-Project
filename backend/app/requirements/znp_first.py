@@ -551,7 +551,7 @@ class ZnPFirstAgent:
             # Ranking and context expansion remain per atom, in source order.
             # Only the model requests are grouped and run in parallel.
             def prepared_groups():
-                for section in section_groups(znp_clauses):
+                for section in section_groups(znp_clauses, self._fragments_by_id):
                     pending = []
                     rows = []
                     for atom in section:
@@ -744,7 +744,9 @@ class ZnPFirstAgent:
                     })
                     break
                 atom_trace["model_checked"] = True
-                if self.grouped_matching and reply.get("role") in {"technical", "context", "metadata", "uncertain"} and isinstance(reply.get("role_reason"), str):
+                if (self.grouped_matching and isinstance(reply.get("role"), str)
+                        and reply["role"] in {"technical", "context", "metadata", "uncertain"}
+                        and isinstance(reply.get("role_reason"), str)):
                     atom_trace["model_role"] = reply["role"]
                     atom_trace["model_role_reason"] = reply["role_reason"][:500]
                 # A valid model response is still AI analysis when it concludes
@@ -1257,7 +1259,7 @@ class ZnPFirstAgent:
                         continue
                     trace = traces_by_atom[atom_id]
                     trace["steps"].append({"tool": "audit_uncertain"})
-                    if trace["outcome"] == "no_links":
+                    if trace["outcome"] in {"no_links", "nontechnical_reviewed"}:
                         trace["outcome"] = "audit_uncertain"
             elif selected:
                 pending_count += len(selected)
