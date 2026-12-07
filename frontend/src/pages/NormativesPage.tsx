@@ -381,30 +381,32 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
           </select></label>
         </div>
 
-        {projectId && <p className="workspace-help">1. Извлеките ссылки из выбранного документа. 2. Проверьте их по реестру. 3. Рассмотрите замечания в итоговом отчёте.</p>}
+        <p className="workspace-help"><strong>Шаг 1.</strong> Извлеките нормативные ссылки из выбранного документа с помощью ИИ. Если ссылки уже извлечены, переходите к проверке.</p>
         <div className="normative-actions">
           <button 
             onClick={handleExtract} 
             disabled={extracting || checking || !selectedDocId} 
             className="secondary"
           >
-            {extracting ? 'Извлекаем...' : 'Извлечь нормативные ссылки'}
+            {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
           </button>
-          
+        </div>
+        <p className="workspace-help"><strong>Шаг 2.</strong> Выберите один способ проверки: предварительный (по локальному реестру, новые ссылки — через Росстандарт) или официальный (повторный запрос в Росстандарт для всех поддерживаемых обозначений). Обе кнопки нажимать не нужно. Если Росстандарт недоступен, сохранённый статус не подтверждает актуальность на сегодня.</p>
+        <div className="normative-actions">
           <button 
             onClick={() => handleCheck(false)} 
             disabled={checking || extracting || !selectedDocId} 
 
           >
             {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId
-              ? 'Продолжить проверку' : 'Проверить по реестру'}
+              ? 'Продолжить проверку' : '2а. Проверить по локальному реестру'}
           </button>
           <button type="button" className="secondary"
             onClick={() => handleCheck(true)}
             disabled={checking || extracting || !selectedDocId}
             title="Проверить все обозначения через Росстандарт, не полагаясь на сохранённый статус">
             {checkResume.current?.docId === selectedDocId && checkResume.current.refresh
-              ? 'Продолжить обновление' : 'Обновить из Росстандарта'}
+              ? 'Продолжить обновление' : '2б. Проверить через Росстандарт'}
           </button>
         </div>
 
@@ -487,7 +489,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Локальные значения могут устареть; для новой официальной проверки используйте «Обновить из Росстандарта».
+              в экспертном отчёте. Локальные значения могут устареть; для новой официальной проверки используйте «2б. Проверить через Росстандарт».
             </p>
           </div>
         )}
