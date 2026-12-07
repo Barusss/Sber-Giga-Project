@@ -5,11 +5,18 @@ import json
 import re
 from collections import Counter
 
+from app.core.config import settings
+
 GROUP_PROMPT = """Проверь положения одного раздела ЗнП на соответствие ТУ.
 Каждый атом ЗнП имеет собственный ID, список ранжированных candidate_ids
 и context_candidate_ids. Тексты ТУ переданы единожды в tu_candidates;
 source_pool содержит исходные фрагменты, на которые указывают source_ids
-и context_source_ids. Сохраняй границы атомов и исходных цитат.
+и context_source_ids. Все полные тексты хранятся в text_pool; поле text_id
+указывает на дословный текст соответствующего атома, ТУ или фрагмента.
+section_path, source_ids и table_container_ids определяют собственный
+контекст каждой строки. Совместное присутствие в запросе не доказывает
+общность оборудования, таблицы или области применимости.
+Сохраняй границы атомов и исходных цитат.
 Рассмотри весь раздел как контекст, но для каждого атома связывай только
 его собственные candidate_ids и context_candidate_ids. Не переноси
 числа, условия, исключения, отрицания и оборудование из соседнего атома.
@@ -32,67 +39,84 @@ source_pool содержит исходные фрагменты, на кото�
 о полноте покрытия ТУ из ограниченного списка кандидатов.
 """
 
-MAX_ATOMS = 8
-MAX_INPUT_BYTES = 48_000
 ROLES = {"technical", "context", "metadata", "uncertain"}
 
 
-def _number(atom):
-    match = re.match(r"^(\d+(?:\.\d+)*)(?=$|[\s.#)])", atom.clause_number)
+def _number(value):
+    match = re.match(r"^\s*(?:раздел\s+)?(\d+(?:\.\d+)*)(?=$|[\s.#):—–-])",
+                     value or "", re.I)
     return tuple(map(int, match.group(1).split("."))) if match else ()
 
 
-def _scope(atom):
-    """Use explicit structural scope, never just the first number globally."""
-    path = (atom.section_path or "").strip()
-    number = _number(atom)
-    if not path:
-        return None
-    parts = path.split(" / ")
-    if number:
-        # Use the actual ancestor heading for this numbered section, if known.
-        for index, part in enumerate(parts):
-            match = re.match(r"^\s*(?:раздел\s+)?(\d+)(?=$|[.\s)])", part, re.I)
-            if match and int(match.group(1)) == number[0]:
-                return (tuple(parts[:index + 1]), number[0])
-        return (tuple(parts), number[0])
-    return (tuple(parts), None)
+def table_containers(atom, fragments_by_id):
+    return sorted({
+        str(fragment.container_id or "unknown")
+        for source in atom.sources
+        if (fragment := (fragments_by_id or {}).get(source.get("fragment_id"))) is not None
+        and getattr(fragment, "block_type", None) == "table_row"
+    })
+
+
+def _scope(atom, fragments_by_id):
+    # A row's ordinal is not a section number. Prefer the actual heading path,
+    # even when rows restart numbering or come from different tables.
+    parts = [part.strip() for part in (atom.section_path or "").split(" / ")
+             if part.strip()]
+    for index, part in enumerate(parts):
+        if re.match(r"^приложение\b", part, re.I):
+            return ("appendix", *parts[:index + 1])
+    for index, part in enumerate(parts):
+        number = _number(part)
+        if number:
+            # Paths containing only 2.1 / 2.2 still belong to root 2.
+            return ("numbered", *parts[:index], number[0])
+    number = _number(atom.clause_number)
+    if number and not table_containers(atom, fragments_by_id):
+        return ("numbered", *parts[:1], number[0])
+    if parts:
+        return ("heading", parts[0])
+    return None
 
 
 def section_groups(atoms, fragments_by_id=None):
-    """Contiguous groups; numbering resets and unknown scope are boundaries."""
+    """Group contiguous root sections, not their numbered children or tables.
+
+    Unscoped material can share a request, without asserting a semantic
+    parent. Original atom paths and warnings remain the source of truth.
+    """
     group = []
-    previous_number = ()
     previous_scope = None
     for atom in atoms:
-        scope, number = _scope(atom), _number(atom)
-        if scope is not None and fragments_by_id is not None:
-            fragments = [fragments_by_id.get(source.get("fragment_id"))
-                         for source in atom.sources]
-            table_ids = {getattr(fragment, "container_id", None)
-                         for fragment in fragments
-                         if getattr(fragment, "block_type", None) == "table_row"}
-            if None in table_ids or len(table_ids) > 1:
-                scope = None
-            else:
-                scope = (scope, tuple(sorted(table_ids)))
-        if group and (scope is None or scope != previous_scope
-                      or (number and previous_number and number < previous_number)
-                      or len(group) >= MAX_ATOMS):
+        scope = _scope(atom, fragments_by_id)
+        # Unnumbered continuation/table rows inherit request placement only.
+        if scope is None or (scope[0] == "heading" and previous_scope
+                             and previous_scope[0] == "numbered"
+                             and tuple(scope[1:]) == tuple(previous_scope[1:-1])):
+            scope = previous_scope or ("unscoped",)
+        if group and scope != previous_scope:
             yield group
             group = []
         group.append(atom)
-        previous_scope, previous_number = scope, number
+        previous_scope = scope
     if group:
         yield group
 
 
-def build_payload(rows):
+def build_payload(rows, fragments_by_id=None):
     """rows: (atom, ranked candidates, neighboring candidates)."""
     source_pool = {}
     source_keys = {}
+    text_pool = {}
+    text_keys = {}
     tu = {}
     atoms = []
+
+    def text_ref(value):
+        if value not in text_keys:
+            tid = f"t{len(text_keys) + 1}"
+            text_keys[value] = tid
+            text_pool[tid] = value
+        return text_keys[value]
 
     def refs(sources):
         ids = []
@@ -101,14 +125,18 @@ def build_payload(rows):
             if key not in source_keys:
                 sid = f"s{len(source_keys) + 1}"
                 source_keys[key] = sid
-                source_pool[sid] = source
+                source_pool[sid] = {
+                    **{k: v for k, v in source.items() if k != "text"},
+                    "text_id": text_ref(source.get("text", "")),
+                }
             ids.append(source_keys[key])
         return list(dict.fromkeys(ids))
 
     for atom, candidates, context in rows:
         atoms.append({
             "id": atom.id, "clause_number": atom.clause_number,
-            "text": atom.text, "section_path": atom.section_path,
+            "text_id": text_ref(atom.text), "section_path": atom.section_path,
+            "table_container_ids": table_containers(atom, fragments_by_id),
             "source_ids": refs(atom.sources),
             "context_source_ids": refs(atom.context_sources),
             "warnings": atom.warnings,
@@ -120,21 +148,42 @@ def build_payload(rows):
             if rid not in tu:
                 tu[rid] = {
                     "clause_number": item["clause_number"],
-                    "text": item["text"], "section_path": item.get("section_path"),
+                    "text_id": text_ref(item["text"]), "section_path": item.get("section_path"),
                     "source_ids": refs(item.get("sources")),
                     "context_source_ids": refs(item.get("context_sources")),
                     "warnings": item.get("warnings", []),
                 }
     return {"phase": "matching", "znp_atoms": atoms,
-            "tu_candidates": tu, "source_pool": source_pool}
+            "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
 
 
-def encode_payload(rows):
-    return json.dumps(build_payload(rows), ensure_ascii=False)
+def encode_payload(rows, fragments_by_id=None):
+    return json.dumps(build_payload(rows, fragments_by_id), ensure_ascii=False,
+                      separators=(",", ":"))
 
 
-def fits(rows):
-    return len(encode_payload(rows).encode("utf-8")) <= MAX_INPUT_BYTES
+def fit_reason(rows, fragments_by_id=None):
+    """Conservative context reservation and estimated answer size, not atom caps.
+
+    UTF-8 bytes overestimate token usage for the configured DeepSeek model.
+    The actual tokenizer is deliberately not loaded or downloaded at runtime.
+    """
+    payload = encode_payload(rows, fragments_by_id)
+    reserved = (len(GROUP_PROMPT.encode("utf-8")) + len(payload.encode("utf-8"))
+                + 256 + settings.deepseek_max_tokens)
+    if reserved > settings.requirements_grouped_context_tokens:
+        return "context_budget"
+    # Allow a singleton to attempt the normal output limit. Longer responses
+    # are handled by the existing truncation/checkpoint path.
+    expected_output = 100 + sum(80 + 120 * min(1, len(candidates))
+                                for _, candidates, _ in rows)
+    if len(rows) > 1 and expected_output > settings.deepseek_max_tokens:
+        return "output_budget"
+    return None
+
+
+def fits(rows, fragments_by_id=None):
+    return fit_reason(rows, fragments_by_id) is None
 
 
 def split_reply(reply, expected_ids):
