@@ -206,7 +206,8 @@ class CheckpointedDeepSeek:
                     phase=phase, calls_saved=row.attempts,
                 )
                 return deepcopy(row.response)
-            if row.status == "truncated" and phase == "targeted":
+            if row.status == "truncated" and (phase == "targeted" or
+                    (phase == "matching" and "znp_atoms" in json.loads(user_prompt))):
                 # Known provider finish_reason=length is deterministic evidence
                 # for adaptive batch splitting; never pay again for the batch.
                 diagnostics.record(
@@ -214,7 +215,7 @@ class CheckpointedDeepSeek:
                     phase=phase,
                 )
                 raise DeepSeekResponseError(
-                    "DeepSeek response was truncated; split targeted batch."
+                    "DeepSeek response was truncated; split batch."
                 )
             if not bool(job.params.get("retry_uncertain", False)):
                 raise ComparisonUncertain(
@@ -305,7 +306,8 @@ class CheckpointedDeepSeek:
                 validate_phase_reply(phase, result)
             except Exception as exc:
                 split_targeted = (
-                    phase == "targeted"
+                    (phase == "targeted" or (phase == "matching" and
+                     "znp_atoms" in json.loads(user_prompt)))
                     and isinstance(exc, DeepSeekResponseError)
                     and "truncated" in str(exc).casefold()
                 )
