@@ -11,7 +11,10 @@ fields), so a single parser handles them after the section is selected by the
 designation prefix.
 """
 import re
+import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from threading import Lock
 from urllib.parse import urlparse
 
 import httpx
@@ -48,6 +51,10 @@ TITLE_FIELD = "Заглавие на русском языке"
 
 class RegistryError(Exception):
     """Official site unreachable, changed layout or inconsistent content."""
+
+    def __init__(self, message: str, reason: str = "official_verification_unavailable"):
+        super().__init__(message)
+        self.reason = reason
 
 
 class RegistryResult(BaseModel):
@@ -197,23 +204,93 @@ def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
     )
 
 
+def _retry_after(value: str | None, default: float) -> float:
+    if value:
+        try:
+            if value.isascii() and value.isdigit():
+                return float(int(value))
+            date = parsedate_to_datetime(value)
+            if date.tzinfo is None:
+                date = date.replace(tzinfo=timezone.utc)
+            return max(0.0, (date - datetime.now(timezone.utc)).total_seconds())
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return default
+
+
+class _RequestGate:
+    """One HTTP request at a time per API process, with a shared cooldown.
+
+    The interval is a conservative application policy, not a published
+    Rosstandart quota. A long Retry-After never occupies a worker sleeping.
+    """
+    def __init__(self, client=None, *, clock=time.monotonic, sleep=time.sleep):
+        self.client = client
+        self.clock = clock
+        self.sleep = sleep
+        self.lock = Lock()
+        self.next_request = 0.0
+        self.blocked_until = 0.0
+        self.blocked_reason = "official_verification_unavailable"
+
+    def _block(self, seconds: float, reason: str) -> None:
+        self.blocked_until = self.clock() + seconds
+        self.blocked_reason = reason
+        raise RegistryError("Official registry temporarily unavailable", reason)
+
+    def get(self, url: str, params: dict | None) -> httpx.Response:
+        with self.lock:
+            if self.clock() < self.blocked_until:
+                raise RegistryError("Official registry cooldown", self.blocked_reason)
+            if self.client is None:
+                self.client = httpx.Client(timeout=6.0, follow_redirects=False)
+            for attempt in range(3):
+                delay = self.next_request - self.clock()
+                if delay > 0:
+                    self.sleep(delay)
+                try:
+                    response = self.client.get(url, params=params, timeout=6.0,
+                                               follow_redirects=False)
+                except httpx.RequestError as exc:
+                    self.blocked_until = self.clock() + 30.0
+                    self.blocked_reason = "registry_network_unavailable"
+                    raise RegistryError("Cannot reach official Rosstandart registry",
+                                        self.blocked_reason) from exc
+                self.next_request = self.clock() + 1.0
+                status = response.status_code
+                retry_after = response.headers.get("Retry-After")
+                if status == 403:
+                    self._block(max(600.0, _retry_after(retry_after, 600.0)),
+                                "registry_access_denied")
+                if status == 429:
+                    self._block(max(1.0, _retry_after(retry_after, 60.0)),
+                                "registry_rate_limited")
+                if status == 503:
+                    delay = max(2.0 ** attempt, _retry_after(retry_after, 0.0))
+                    if attempt == 2 or delay > 4.0:
+                        self._block(max(60.0, delay), "registry_temporarily_unavailable")
+                    self.next_request = max(self.next_request, self.clock() + delay)
+                    continue
+                return response
+            raise AssertionError("Unreachable registry retry state")
+
+
+_SHARED_GATE = _RequestGate()
+
+
 class RosstandartClient:
-    def __init__(self, http_client: httpx.Client | None = None):
-        self.http_client = http_client
+    def __init__(self, http_client: httpx.Client | None = None, *, gate=None):
+        # Explicit mock transports get isolated state. Production callers
+        # share a single rate limiter and persistent connection pool.
+        self._gate = gate if gate is not None else (
+            _RequestGate(http_client) if http_client is not None else _SHARED_GATE
+        )
 
     def _fetch(self, path: str, params: dict | None = None) -> str:
         if path not in SEARCH_PATHS and not DETAIL_PATH.fullmatch(path):
             raise RegistryError("Refused unexpected registry URL")
         url = BASE_URL + path
-        try:
-            if self.http_client is None:
-                with httpx.Client(timeout=6.0, follow_redirects=False) as client:
-                    response = client.get(url, params=params)
-            else:
-                response = self.http_client.get(url, params=params, timeout=6.0,
-                                                follow_redirects=False)
-        except httpx.RequestError as exc:
-            raise RegistryError("Cannot reach official Rosstandart registry") from exc
+        response = self._gate.get(url, params)
         if response.status_code != 200:
             raise RegistryError("Official Rosstandart registry returned an unsuccessful status")
         if len(response.content) > MAX_HTML_BYTES:
@@ -241,5 +318,5 @@ class RosstandartClient:
             url = BASE_URL + path
             detail = self._fetch(path)
             return parse_detail(detail, code, url)
-        except RegistryError:
-            return RegistryResult(code=code, reason="official_verification_unavailable")
+        except RegistryError as exc:
+            return RegistryResult(code=code, reason=exc.reason)

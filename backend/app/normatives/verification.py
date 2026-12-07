@@ -35,6 +35,7 @@ class StandardCheck(BaseModel):
     reason: str | None
     source: str | None  # "local" | "rosstandart" | "unknown"
     registry_kind: str | None = None  # "gost" | "sp" | None (не проверяется по Росстандарту)
+    official_reason: str | None = None
 
 
 class VerificationReport(BaseModel):
@@ -68,9 +69,50 @@ def is_ignored_legacy_finding(finding: Finding) -> bool:
                     for item in finding.evidence))
 
 
+def _store_confirmed(db: Session, code: str, official: RegistryResult,
+                     local_normative: Normative | None) -> Normative:
+    if local_normative is None:
+        local_normative = Normative(code=code, title=official.title or code)
+        db.add(local_normative)
+    local_normative.title = official.title or local_normative.title
+    local_normative.status = official.status
+    local_normative.registry_status = official.registry_status
+    local_normative.replacement = official.replacement
+    local_normative.source_url = official.source_url
+    local_normative.checked_at = official.checked_at
+    return local_normative
+
+
+def _confirmed(official: RegistryResult, code: str) -> bool:
+    return (official.code == code and official.status in {"active", "obsolete"}
+            and bool(official.source_url) and official.checked_at is not None)
+
+
+def refresh_registry_code(db: Session, code: str, registry=None) -> RegistryResult:
+    """Check one designation only; do not modify any document snapshots."""
+    code = normalize_code(code)
+    rows = [row for row in db.scalars(select(Normative))
+            if normalize_code(row.code) == code]
+    if len(rows) > 1:
+        raise LookupError("Ambiguous local normative designation")
+    hint = rows[0].source_url if rows else None
+    db.commit()  # release the connection during external I/O
+    official = (registry or RosstandartClient()).lookup(code, source_url=hint)
+    if _confirmed(official, code):
+        # Re-read after the network request: another check may have saved it.
+        rows = [row for row in db.scalars(select(Normative))
+                if normalize_code(row.code) == code]
+        if len(rows) > 1:
+            raise LookupError("Ambiguous local normative designation")
+        _store_confirmed(db, code, official, rows[0] if rows else None)
+        db.commit()
+    return official
+
+
 def check_document_standards(
     db: Session, document: Document, registry: RosstandartClient | None = None,
     offset: int = 0, limit: int = DEFAULT_STANDARDS_BATCH, refresh: bool = False,
+    only_code: str | None = None,
 ) -> VerificationReport:
     """Verify a bounded batch of sorted codes using local-first status with traceable provenance.
 
@@ -96,6 +138,12 @@ def check_document_standards(
         code = fact.value.get("code")
         if isinstance(code, str) and code.strip() and not is_ignored_reference(code):
             grouped.setdefault(normalize_code(code), []).append(fact)
+
+    if only_code is not None:
+        code = normalize_code(only_code)
+        if code not in grouped:
+            raise LookupError("Normative reference not found in document")
+        grouped = {code: grouped[code]}
 
     document_total = len(grouped)
     selected_codes = sorted(grouped)[offset:offset + limit]
@@ -183,11 +231,7 @@ def check_document_standards(
         else:
             hint = local_normative.source_url if local_normative and code not in ambiguous_codes else None
             official = registry.lookup(code, source_url=hint)
-            confirmed = (
-                official.status in {"active", "obsolete"}
-                and bool(official.source_url)
-                and official.checked_at is not None
-            )
+            confirmed = _confirmed(official, code)
             if confirmed:
                 final_status = official.status
                 source = "rosstandart"
@@ -202,25 +246,8 @@ def check_document_standards(
 
                 # Persist the confirmed card so subsequent checks can work
                 # offline without inventing a fresh timestamp.
-                if local_normative is None:
-                    local_normative = Normative(
-                        code=code,
-                        title=final_title or code,
-                        status=official.status,
-                        registry_status=official.registry_status,
-                        replacement=official.replacement,
-                        source_url=official.source_url,
-                        checked_at=official.checked_at,
-                    )
-                    db.add(local_normative)
-                    local_cache[code] = local_normative
-                else:
-                    local_normative.title = final_title or local_normative.title
-                    local_normative.status = official.status
-                    local_normative.registry_status = official.registry_status
-                    local_normative.replacement = official.replacement
-                    local_normative.source_url = official.source_url
-                    local_normative.checked_at = official.checked_at
+                if code not in ambiguous_codes:
+                    local_cache[code] = _store_confirmed(db, code, official, local_normative)
             elif local_usable:
                 # A forced refresh failed: keep the archived record instead of
                 # dropping to unknown, but label why it was used.
@@ -257,6 +284,7 @@ def check_document_standards(
             reason=reason,
             source=source,
             registry_kind=standard_kind(code),
+            official_reason=official.reason if official is not None else None,
         ))
 
         # Обновляем snapshot проверки

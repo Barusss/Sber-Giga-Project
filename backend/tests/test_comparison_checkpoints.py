@@ -457,10 +457,14 @@ def test_provider_failure_keeps_uncertain_reserve_without_automatic_retry(databa
             http_client=http,
         )
         payload = '{"znp_atom":{"id":"a1"}}'
-        with pytest.raises(ComparisonInterrupted):
+        with pytest.raises(ComparisonInterrupted) as interrupted:
             CheckpointedDeepSeek(job_id, model, Factory).complete_json(
                 system_prompt="compare", user_prompt=payload,
             )
+        expected = {"402": "HTTP 402", "429": "HTTP 429", "timeout": "timed out"}
+        if failure in expected:
+            assert expected[failure] in str(interrupted.value)
+        assert "local test error" not in str(interrupted.value)
         assert calls == 1
         totals = checkpoint_counts(job_id, Factory)
         assert totals["tokens_used"] == totals["tokens_reserved"] == 0
