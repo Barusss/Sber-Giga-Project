@@ -187,6 +187,11 @@ async function runViewport(size,project,pair,docs,items) {
   const review=async()=>{
     await go(base+'/comparisons/'+pair.id+'?run='+encodeURIComponent(pair.current_run_id));
     await visible(page.locator('.pilot-overview'),20000);
+    await settle(page,pending);
+    assert.equal(new URL(page.url()).searchParams.get('run'),pair.current_run_id,
+      'Current run must not be replaced by a completed historical job');
+    assert.equal(await page.locator('.pilot-requirement').count(),items.length,
+      'Visible requirements must belong to the selected current run');
   };
   try {
     await task('projects',async()=>{
@@ -221,6 +226,8 @@ async function runViewport(size,project,pair,docs,items) {
       await page.locator('.workspace-matrix a[href="'+base+'/comparisons/'+pair.id+'"]').click();
       await visible(page.locator('.pilot-overview'),20000);
       await page.waitForURL(u=>u.searchParams.get('run')===pair.current_run_id);
+      await settle(page,pending);
+      assert.equal(new URL(page.url()).searchParams.get('run'),pair.current_run_id,'Matrix opens current run');
     });
     await task('result-overview',async()=>{
       await review();
@@ -235,7 +242,22 @@ async function runViewport(size,project,pair,docs,items) {
         const diag=page.getByText('Техническая диагностика запуска и источников',{exact:true});
         await openDetails(diag);await snap('run-diagnostics',{focus:diag,full:true});await diag.click();
         const history=page.locator('.workspace-history > summary');
-        await openDetails(history);await snap('run-history',{focus:history});await history.click();
+        await openDetails(history);await snap('run-history',{focus:history});
+        const older=page.locator('.workspace-run-select').filter({hasText:'Исторический снимок'}).first();
+        if (await older.count()) {
+          await older.click();
+          await visible(page.getByRole('button',{name:'К актуальному результату',exact:true}));
+          await settle(page,pending);
+          const historic=new URL(page.url()).searchParams.get('run');
+          assert.notEqual(historic,pair.current_run_id,'Explicit history selection');
+          await snap('historical-result',{full:true});
+          await page.getByRole('button',{name:'К актуальному результату',exact:true}).click();
+          await page.waitForURL(u=>u.searchParams.get('run')===pair.current_run_id);
+          await visible(page.getByText('Актуальный результат',{exact:true}));
+          await settle(page,pending);
+          assert.equal(await page.locator('.pilot-requirement').count(),items.length);
+        }
+        if (await history.evaluate(el=>el.parentElement.open)) await history.click();
       }
     });
     await task('requirements',async()=>{
@@ -247,7 +269,8 @@ async function runViewport(size,project,pair,docs,items) {
       await filter.selectOption('needs_review');
       await settle(page,pending);
       const expected=items.filter(i=>i.status==='needs_review').length;
-      assert.equal(await page.locator('.pilot-requirement').count(),expected,'Status filter count');
+      const actual=await page.locator('.pilot-requirement').count();
+      assert.equal(actual,expected,'Status filter count: actual '+actual+', expected '+expected+', run '+new URL(page.url()).searchParams.get('run'));
       await search.fill('__audit_no_matching_requirement__');
       await visible(page.getByText('По фильтру требований не найдено.',{exact:true}));
       await snap('requirements-empty-filter',{focus:filter});
@@ -310,11 +333,14 @@ async function runViewport(size,project,pair,docs,items) {
       await tab(page,pending,'prepare');await visible(page.locator('.normatives-workspace'));
       await snap('normatives',{full:true});
       if (size.name==='desktop') {
+        await page.getByRole('link',{name:'Общий реестр НТД',exact:true}).click();
+        await visible(page.getByRole('heading',{name:'Локальный реестр',exact:true}));
         await snap('normative-registry',{focus:page.getByRole('heading',{name:'Локальный реестр',exact:true})});
+        await go(base+'/prepare');await visible(page.locator('.normatives-workspace'));
       }
     });
     await task('report',async()=>{
-      await tab(page,pending,'report');
+      await go(base+'/report');
       await visible(page.locator('.report-cover'),20000);
       const selection=page.getByLabel('Пара документов',{exact:true});
       if (await selection.count()) {
