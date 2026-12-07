@@ -8,6 +8,8 @@ import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} fr
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
+import {explainAtom} from '../components/atomExplanation'
+import type {AtomResult} from '../components/atomExplanation'
 
 type AnalysisResult = {
   checked_requirements: VerificationItem[]
@@ -66,24 +68,8 @@ type AtomReview = {
   }
 }
 
-const atomOutcomes: Record<string,string> = {
-  accepted_links: 'Проверенные связи сохранены',
-  no_links: 'DeepSeek ответил: связей нет',
-  rejected_links: 'Предложенные связи отклонены проверкой',
-  model_error: 'Запрос к DeepSeek завершился ошибкой',
-  targeted_error: 'Дополнительный запрос к DeepSeek завершился ошибкой',
-  audit_error: 'Проверка противоречий завершилась ошибкой',
-  audit_uncertain: 'Проверка противоречий не дала однозначного ответа',
-  model_skipped: 'ИИ-проверка пропущена после ошибки',
-  request_limit: 'Достигнут лимит запросов',
-  invalid_response: 'Ответ DeepSeek имеет неверный формат',
-  no_candidates: 'Поиск не вернул кандидатов',
-  not_checked: 'ИИ-проверка не завершена',
-}
-type AtomResult = NonNullable<AnalysisTrace['znp_atom_results']>[number]
-
 // These are evidence relations, not a verdict on the whole ZnP provision or TU requirement.
-function AtomResultSummary({atom}: {atom:AtomResult}) {
+function AtomResultSummary({atom,info}: {atom:AtomResult;info:ReturnType<typeof explainAtom>}) {
   const groups = [
     {key:'supports',label:'Подтверждают',className:'support'},
     {key:'partial',label:'Частично подтверждают',className:'partial'},
@@ -93,14 +79,14 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
   const explanation = ['conflicts','partial','supports'].map(relation =>
     atom.links.find(link => link.relation === relation && link.reasoning?.trim())
   ).find(Boolean)
-  const failed = Boolean(atom.error) || ['model_error','targeted_error','audit_error','audit_uncertain',
-    'model_skipped','request_limit','invalid_response','not_checked'].includes(atom.outcome || '')
   return <>
     <span className="pilot-atom-heading">
       <strong>ЗнП · {atom.clause_number}{atom.page != null ? ' · стр. '+atom.page : ''}</strong>
       <span className="pilot-atom-open"><span className="pilot-atom-open-label">Открыть подробности</span><span className="pilot-atom-close-label">Свернуть подробности</span><span aria-hidden="true" className="pilot-atom-chevron">›</span></span>
     </span>
+    <span className="pilot-atom-role" data-role={info.role}>{info.roleLabel}</span>
     <span className="pilot-atom-preview">{atom.text.replace(/\s+/g,' ')}</span>
+    <span className={'pilot-atom-status '+info.tone}><strong>{info.title}</strong></span>
     {atom.links.length > 0 ? <span className="pilot-atom-results" aria-label="Результаты сопоставления с ТУ">
       {groups.map(group => {
         const links = atom.links.filter(link => link.relation === group.key)
@@ -112,14 +98,10 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
         </span>
       })}
       {other.length > 0 && <span className="pilot-atom-relation"><strong>Другие связи: {other.length}</strong></span>}
-    </span> : <span className="pilot-atom-empty">
-      {failed || !atom.model_checked ? 'Проверка не завершена — подтверждённых связей нет' :
-        atom.outcome === 'rejected_links' ? 'Предложенные связи не прошли проверку' :
-        'Подтверждённых связей не найдено'}
-      <small>Это не означает, что положение не соответствует ТУ.</small>
-    </span>}
+    </span> : <span className="pilot-atom-empty">{info.detail}</span>}
+    {atom.links.length > 0 && <span className="pilot-atom-description">{info.detail}</span>}
     {explanation && <span className="pilot-atom-reason"><strong>ТУ {explanation.tu_clause_number} · {relationLabel(explanation.relation)}:</strong> {explanation.reasoning}</span>}
-    {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
+    {info.problems.length > 0 && <span className="pilot-atom-warning">{info.problems.join(' ')} Подробнее в диагностике.</span>}
   </>
 }
 
@@ -219,7 +201,16 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       link.tu_clause_number + ' ' + link.tu_text)].some(text =>
       text.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))))
   const linkedAtoms = atomResults.filter(atom => atom.links.length > 0).length
-  const checkedAtoms = atomResults.filter(atom => atom.model_checked).length
+  const atomInfo = useMemo(() => {
+    const trace = detail?.result.trace_info
+    const runsByAtom = new Map((trace?.agent_runs || []).filter(run => run.atom_id).map(run => [run.atom_id,run]))
+    return new Map((trace?.znp_atom_results || []).map(atom =>
+      [atom.atom_id, explainAtom(atom,trace,runsByAtom.get(atom.atom_id))]))
+  },[detail])
+  const primaryAtoms = atomResults.filter(atom => !atomInfo.get(atom.atom_id)?.secondary)
+  const checkedAtoms = primaryAtoms.filter(atom => atom.model_checked).length
+  const metadataAtoms = atomResults.filter(atom => atomInfo.get(atom.atom_id)?.role === 'metadata').length
+  const unresolvedAtoms = atomResults.length-primaryAtoms.length-metadataAtoms
   const filtered = useMemo(() => items.filter(item =>
     matchesReviewFilter(item,status)
     && (!reviewOnly || needsDecision(item))
@@ -600,7 +591,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 Обратный просмотр ЗнП ({atomResults.length})
               </button>
             </div>
-            {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют связи с ТУ. В каждой карточке показаны подтверждающие, частичные и противоречащие связи, номера пунктов ТУ и краткое пояснение. Связь не означает выполнения всего требования.</p>}
+            {showZnp && <p className="workspace-help">Основной поиск: получен ответ модели для {checkedAtoms} из {primaryAtoms.length} технических положений. Дополнительные источники: {metadataAtoms} служебных, {unresolvedAtoms} с неуточнённой ролью. Всего источников со связями с ТУ: {linkedAtoms}. Связь не означает выполнения всего требования.</p>}
             {detail.result.trace_info?.matching_limit_reached && <p className="workspace-analysis-note">
               Достигнут лимит запросов основного поиска ЗнП → ТУ.
               Необработанные положения сохранены, отсутствие связи не означает отсутствие соответствия.
@@ -609,37 +600,42 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           {showZnp ? <>
             <div className="workspace-analysis-note">
               <strong>Обратный просмотр: какие требования ТУ связаны с положением ЗнП</strong>
-              <p>Каждое положение ЗнП является исходным запросом. Поиск подбирает кандидатов ТУ,
-                DeepSeek оценивает соответствие, а сервер проверяет цитаты. Ниже показаны
-                именно положения ЗнП и найденные для них связи — включая частичные и спорные.
-                Для итогового решения откройте связанное требование ТУ.</p>
+              <p>Технические положения проходят основной поиск ЗнП → ТУ. Служебные и неопределённые фрагменты
+                сохранены как дополнительные источники: они могут участвовать в обратном поиске и контроле противоречий,
+                но для них не требуется отдельный основной запрос. Роль источника, результат сопоставления и ограничения
+                показаны в каждой карточке. Для итогового решения откройте связанное требование ТУ.</p>
             </div>
             <div className="workspace-toolbar">
               <input type="search" value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Поиск по ЗнП и связанным ТУ" aria-label="Поиск по положениям ЗнП"/>
             </div>
-            {filteredAtoms.map(atom => <details className="panel workspace-requirement pilot-fold pilot-atom" key={atom.atom_id}>
-              <summary><AtomResultSummary atom={atom}/></summary>
+            {filteredAtoms.map(atom => {
+              const info = atomInfo.get(atom.atom_id) || explainAtom(atom,detail.result.trace_info)
+              return <details className="panel workspace-requirement pilot-fold pilot-atom" key={atom.atom_id}>
+              <summary><AtomResultSummary atom={atom} info={info}/></summary>
               <div className="workspace-requirement-head">
-                <h3>Положение ЗнП {atom.clause_number}</h3>
-                <span className="workspace-status queued">
-                  {atom.links.length ? `Найдено связей с ТУ: ${atom.links.length} (не итоговый статус)` :
-                    atom.model_checked ? 'Основной поиск: связей не найдено' : 'Основной поиск не завершён'}
-                </span>
+                <h3>{info.secondary ? 'Источник ЗнП' : 'Положение ЗнП'} {atom.clause_number}</h3>
               </div>
-              {!approved && <div className="workspace-row-actions">
+              <div className="pilot-atom-explanation">
+                <strong>{info.roleLabel}</strong>
+                <p>{info.roleDetail}</p>
+                <strong>{info.title}</strong>
+                <p>{info.detail}</p>
+              </div>
+              {!approved && info.canRecheck && <div className="workspace-row-actions">
                 <button type="button" className="secondary"
                   disabled={busy || running || !atom.sources?.length}
                   onClick={() => {if (window.confirm('Запустить платную повторную проверку этого положения?')) void rerunAtom(atom.atom_id)}}
                   title={!atom.sources?.length
                     ? 'В старом отчёте отсутствуют сохранённые исходные фрагменты'
                     : 'Новая отдельная ИИ-проверка связей; опубликованный итог не изменяется'}>
-                  {atomInProgress.has(atom.atom_id) ? 'Перепроверяется…' : 'Повторить ИИ-проверку ЗнП'}
+                  {atomInProgress.has(atom.atom_id) ? 'Перепроверяется…' : info.secondary ? 'Отдельно проверить связи с ТУ (платно)' : 'Повторить ИИ-проверку ЗнП'}
                 </button>
                 {!atom.sources?.length && <small className="muted">
                   Для этой записи нет достаточных данных источника. Доступно в новых отчётах.
                 </small>}
               </div>}
+              {!info.canRecheck && <p className="workspace-help">Отдельный платный запрос для служебного фрагмента без связей не требуется.</p>}
               {atomReviews.filter(review => review.atom_id === atom.atom_id).map(review =>
                 <details key={review.id} className="workspace-evidence-details">
                   <summary>Отдельная повторная проверка от {date(review.created_at)} ·
@@ -664,12 +660,10 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <p className="pilot-full-text">{atom.text}</p>
               <details className="workspace-evidence-details"><summary>Диагностика поиска положения</summary>
               <p className="muted">
-                {atom.model_checked ? 'Основной поиск: DeepSeek проверил кандидатов ТУ' :
-                  'Основной поиск: DeepSeek не завершил проверку положения'}.
-                {atom.outcome && atom.outcome !== 'accepted_links' && atom.outcome !== 'no_links'
-                  ? ` ${atomOutcomes[atom.outcome] || atom.outcome}.` : ''}
-                Кандидатов в первом поиске: {atom.candidates_count}.
-                {atom.targeted_checked ? ' Дополнительный поиск ТУ → ЗнП также рассматривал это положение.' : ''}
+                {info.primarySearch}
+                {!info.secondary && ` Кандидатов в первом поиске: ${atom.candidates_count}.`}
+                {atom.targeted_checked ? ' Дополнительный поиск ТУ → ЗнП рассматривал этот источник.' : ' Нет отметки о рассмотрении в дополнительном поиске.'}
+                {atom.audit_checked ? ' Источник рассматривался при контроле противоречий.' : ' Нет отметки о рассмотрении при контроле противоречий.'}
                 {atom.links.filter(link => link.source_phase === 'targeted').length > 0
                   ? ` Дополнительным обратным поиском найдено связей: ${atom.links.filter(link => link.source_phase === 'targeted').length}.`
                   : ''}
@@ -677,7 +671,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               </p>
               {atom.search_channels?.length === 1 && atom.search_channels[0] === 'lexical' &&
                 <p className="workspace-analysis-note">Семантический поиск недоступен; использован лексический поиск.</p>}
-              {atom.error && <p className="workspace-analysis-note">Ошибка: {atom.error}</p>}
+              {info.problems.length > 0 && <p className="workspace-analysis-note">{info.problems.join(' ')}</p>}
+              {atom.error && <p className="workspace-analysis-note">Техническая подробность: {atom.error}</p>}
               {(atom.proposed_links ?? 0) > 0 && <p className="muted">
                 Основной и дополнительный поиск предложили: {atom.proposed_links}.
                 Прошло проверку: {atom.validated_links ?? 0}.
@@ -747,18 +742,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                         Ранжирование поиска: {Math.round(link.search_score * 100)}%
                       </small>}
                   </div>
-                </details>) :
-                <div className="workspace-evidence-grid">
-                  <section>
-                    <h4>Задание на проектирование</h4>
-                    <p>{atom.text}</p>
-                  </section>
-                  <section>
-                    <h4>Технические условия</h4>
-                    <p className="muted">Проверяемых связей пока нет. Это не вывод об отсутствии соответствия.</p>
-                  </section>
-                </div>}
-            </details>)}
+                </details>) : null}
+            </details>})}
             {!filteredAtoms.length && <p className="muted">Положения ЗнП по запросу не найдены.</p>}
           </> : <>
           <div id="pilot-requirement-list" className="workspace-toolbar pilot-review-toolbar">
