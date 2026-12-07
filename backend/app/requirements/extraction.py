@@ -164,7 +164,50 @@ def is_table_header(text: str) -> bool:
         r"наименование(?:\s+параметра)?|единиц[аы]\s+измерения|ед\.\s*изм\.?|"
         r"функци[яи](?:\s+РЗА\s*/\s*ПА)?|нормативн(?:ый|ые)\s+документ(?:ы)?", re.I,
     )
-    return all(label.fullmatch(cell) for cell in cells)
+    if all(label.fullmatch(cell) for cell in cells):
+        return True
+    # Nominal columns only: do not infer a table header from a unit, an
+    # arbitrary noun or a row containing an engineering value.
+    nominal = re.compile(
+        r"объект|место установки|услови[ея]|режим|точка КЗ\s*/\s*режим|"
+        r"место расч[её]та\s*/\s*режим|(?:минимальная\s+)?степень защиты",
+        re.I,
+    )
+    if all(nominal.fullmatch(cell) for cell in cells):
+        return True
+    if not nominal.fullmatch(cells[0]):
+        return False
+    from app.requirements.tools import _verification_table_unit
+    for cell in cells[1:]:
+        parts = cell.rsplit(",", 1)
+        if (len(parts) != 2 or not _verification_table_unit(parts[1].strip())
+                or not re.fullmatch(r"[а-яёa-z0-9() /_-]{2,100}", parts[0].strip(), re.I)
+                or re.search(r"\b(?:долж\w*|необходим\w*|если|при|кроме|только|предусмотр\w*)\b", cell, re.I)):
+            return False
+        # Digits are allowed in conventional parameter symbols I(3),
+        # not in numeric engineering statements.
+        if re.search(r"\d", re.sub(r"\([0-9]+\)", "", parts[0])):
+            return False
+    return True
+
+
+def blank_signature_table_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Only proven Word tables of job labels and empty signature/date slots."""
+    tables: dict[str, list[Fragment]] = {}
+    for fragment in sorted(fragments, key=lambda f: (f.page, f.position)):
+        if fragment.block_type == "table_row" and (fragment.container_id or "").startswith("docx-table-"):
+            tables.setdefault(fragment.container_id, []).append(fragment)
+    result = set()
+    for rows in tables.values():
+        cells = [[c.strip() for c in row.text.split("|")] for row in rows]
+        if len(cells) < 2 or [c.casefold() for c in cells[0]] != ["должность", "подпись", "дата"]:
+            continue
+        if all(len(row) == 3 and re.fullmatch(r"[А-ЯЁа-яёA-Za-z-]+(?:\s+[А-ЯЁа-яёA-Za-z-]+){0,5}", row[0])
+               and not re.search(r"\b(?:долж\w*|если|при|кроме|только|не|необходим\w*)\b", row[0], re.I)
+               and all(re.fullmatch(r"[_\s—–-]*", value) for value in row[1:])
+               for row in cells[1:]):
+            result.update(row.id for row in rows)
+    return result
 
 
 def is_table_description(text: str) -> bool:
@@ -252,6 +295,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
         key=lambda fragment: (fragment.page, fragment.position),
     )
 
+    signature_ids = blank_signature_table_ids(ordered)
     drafts: list[_Draft] = []
     preamble: _Draft | None = None
     current: _Draft | None = None
@@ -263,6 +307,10 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
 
     for index, fragment in enumerate(ordered):
         text = fragment.text.strip()
+        if fragment.id in signature_ids:
+            current = None
+            pending_heading = None
+            continue
         if is_noise(text):
             continue
         block_type = fragment.block_type or "paragraph"
