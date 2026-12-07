@@ -437,7 +437,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <div className="normative-actions">
           <button 
             onClick={handleExtract} 
-            disabled={extracting || checking || !selectedDocId} 
+            disabled={extracting || checking || !!singleBusy || !selectedDocId} 
             className="secondary"
           >
             {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
@@ -447,7 +447,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <div className="normative-actions">
           <button 
             onClick={() => handleCheck(false)} 
-            disabled={checking || extracting || !selectedDocId} 
+            disabled={checking || extracting || !!singleBusy || !selectedDocId} 
 
           >
             {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId
@@ -455,7 +455,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
           </button>
           <button type="button" className="secondary"
             onClick={() => handleCheck(true)}
-            disabled={checking || extracting || !selectedDocId}
+            disabled={checking || extracting || !!singleBusy || !selectedDocId}
             title="Проверить все обозначения через Росстандарт, не полагаясь на сохранённый статус">
             {checkResume.current?.docId === selectedDocId && checkResume.current.refresh
               ? 'Продолжить обновление' : '2б. Проверить через Росстандарт'}
@@ -545,7 +545,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Статусы из локального реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. для новой официальной проверки используйте «2б. Проверить через Росстандарт».
+              в экспертном отчёте. Статусы из локального реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить через Росстандарт».
             </p>
           </div>
         )}

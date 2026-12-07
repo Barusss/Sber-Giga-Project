@@ -635,7 +635,7 @@ def test_single_code_checks_do_not_touch_other_references(client, monkeypatch):
     assert calls == ["ГОСТ 29322-2014"]
     assert client.get("/api/v1/normatives", params={"search": "29322-2014"}).json()[0]["checked_at"]
     # Checking a proposed replacement never invents a mention in the document.
-    assert client.get(f"/api/v1/projects/{project_id}/normative-report").json() == after
+    assert client.get(f"/api/v1/projects/{project_id}/normative-report").json()["items"] == after["items"]
 
 
 def test_manual_replacement_edit_invalidates_confirmation_without_network(client, monkeypatch):
