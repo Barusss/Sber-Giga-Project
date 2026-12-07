@@ -7,6 +7,7 @@ import {ComparisonPair, RunSummary} from './ComparisonsPage'
 import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} from '../components/AnalysisQuality'
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
+import {UnresolvedSources} from '../components/UnresolvedSources'
 
 type AnalysisResult = {
   checked_requirements: VerificationItem[]
@@ -258,6 +259,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
 
   async function rerun(testMode = false) {
     if (busy || approved || running) return
+    if (!testMode && !window.confirm('Запустить платную полную сверку? Предыдущий результат сохранится в истории.')) return
     setBusy(true)
     setError('')
     try {
@@ -415,13 +417,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
               <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Единица итога — требование ТУ целиком. Условий внутри одного требования может быть несколько.</p></div>
-              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>итоговое соответствие</small></div>
+              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>доля требований со статусом «Соответствует»</small></div>
             </div>
             <div className="pilot-metrics">
               <button type="button" onClick={() => {setPerspective('tu');setStatus('fulfilled');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
               <button type="button" onClick={() => {setPerspective('tu');setStatus('needs_review');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span></button>
               <button type="button" onClick={() => {setPerspective('tu');setStatus('missing');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span></button>
-              <button type="button" onClick={() => {setPerspective('tu');setStatus('all');setReviewOnly(true);setSearch('')}}><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></button>
+              <div className="pilot-metric-static"><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></div>
             </div>
             <div className="pilot-progress" aria-label="Распределение итоговых статусов">
               {(['fulfilled','needs_review','missing'] as Status[]).map(value => <span key={value} className={value} style={{width:percent(items.filter(i => i.status === value).length,items.length) === '—' ? '0%' : 100*items.filter(i => i.status === value).length/items.length+'%'}}/>)}
@@ -437,8 +439,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               return unresolved > 0 ? <p className="pilot-caution"><strong>Ограничение результата:</strong> {unresolved} исходных фрагментов требуют уточнения (ТУ: {tu?.remaining_unreviewed_count ?? '—'}, ЗнП: {znp?.remaining_unreviewed_count ?? '—'}). Это может блокировать итоговые подтверждения даже при наличии локальных совпадений.</p> :
                 (tu?.complete === false || znp?.complete === false) ? <p className="pilot-caution">Полнота источников структурно не доказана. Подробнее в диагностике ниже.</p> : null
             })()}
+            {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">
-              <div><strong>{pending.length ? 'Следующий шаг: проверить требования' : 'Решения по требованиям сохранены'}</strong><p>{pending.length ? 'Осталось '+pending.length+' требований без окончательного решения инженера. Откройте требование, сравните цитаты и сохраните решение.' : 'Откройте отчёт проекта для итогового рассмотрения.'}</p></div>
+              <div><strong>{pending.length ? (detail.run.is_current && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong><p>{pending.length ? 'Осталось '+pending.length+' требований без окончательного решения инженера. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Откройте требование, сравните цитаты и сохраните решение.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p></div>
               {pending.length ? <button type="button" onClick={() => focusRequirement(pending[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
           </section>
@@ -508,13 +511,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           </details>
           {atomResults.length > 0 && <>
             <div className="workspace-toolbar pilot-view-tabs">
-              <button type="button" onClick={() => {setPerspective('znp');setSearch('')}}
-                aria-pressed={showZnp} className={showZnp ? 'primary' : ''}>
-                Обратный просмотр ЗнП ({atomResults.length})
-              </button>
               <button type="button" onClick={() => {setPerspective('tu');setSearch('')}}
-                aria-pressed={!showZnp} className={!showZnp ? 'primary' : ''}>
+                aria-pressed={!showZnp} className={!showZnp ? 'primary' : 'secondary'}>
                 Проверка требований ТУ ({items.length})
+              </button>
+              <button type="button" onClick={() => {setPerspective('znp');setSearch('')}}
+                aria-pressed={showZnp} className={showZnp ? 'primary' : 'secondary'}>
+                Обратный просмотр ЗнП ({atomResults.length})
               </button>
             </div>
             {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют связи с ТУ. Это обратный просмотр источников, а не процент соответствия.</p>}
