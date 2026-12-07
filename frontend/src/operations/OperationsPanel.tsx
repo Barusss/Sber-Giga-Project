@@ -397,10 +397,12 @@ export function OperationsPanel() {
   const completed = operations.filter(job => !active(job) && job.status !== 'paused')
   const [expanded, setExpanded] = useState(false)
   const [dismissed, setDismissed] = useState<string[]>([])
-  const visibleDone = completed.filter(job => !dismissed.includes(job.id)).slice(0, 1)
+  // Successful completed work belongs in history; failed jobs still need
+  // an obvious recovery action. Do not cover the main task with old banners.
+  const failed = completed.filter(job => job.status === 'failed' && !dismissed.includes(job.id)).slice(0,1)
   if (loading) return null
-  if (!current.length && !paused.length && !visibleDone.length && !connectionError) return null
-  return <section className="operations-panel" aria-label="Процессы проекта">
+  if (!current.length && !paused.length && !completed.length && !connectionError) return null
+  return <section className="operations-panel pilot-operations" aria-label="Процессы проекта">
     {connectionError && <div className="operation-connection">
       Не удалось обновить статусы операций. Повторное подключение выполняется автоматически.
     </div>}
@@ -408,16 +410,16 @@ export function OperationsPanel() {
       pause={pause} resume={resume}/>)}
     {paused.map(job => <OperationRow key={job.id} job={job} cancel={cancel}
       pause={pause} resume={resume}/>)}
-    {!current.length && !paused.length && visibleDone.map(job => <div className="operation-finished" key={job.id}>
+    {!current.length && !paused.length && failed.map(job => <div className="operation-finished" key={job.id}>
       <OperationRow job={job} cancel={cancel} pause={pause} resume={resume}/>
       <button type="button" className="operation-dismiss" onClick={() => setDismissed(
         previous => [...previous, job.id]
-      )} aria-label="Скрыть завершённую операцию">Закрыть</button>
+      )} aria-label="Скрыть ошибку операции">Закрыть</button>
     </div>)}
-    {completed.length > 1 && <div className="operation-history">
+    {completed.length > 0 && <div className="operation-history">
       <button type="button" className="operation-history-toggle"
         onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        {expanded ? 'Скрыть историю операций' : 'История операций'}
+        {expanded ? 'Скрыть историю операций' : 'История операций ('+completed.length+')'}
       </button>
       {expanded && <div className="operation-history-items">
         {completed.slice(0, 10).map(job =>
