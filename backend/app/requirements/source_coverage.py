@@ -17,7 +17,7 @@ from typing import Sequence
 from app.core.models import Fragment
 from app.documents.parser import OCR_OPERATOR_REVIEW, ocr_operator_requires_review
 from app.requirements.atomization import DocumentAtom, is_identity_preamble
-from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption, is_table_metadata
+from app.requirements.extraction import is_noise, is_toc_line, is_table_header, is_table_description, is_table_caption, is_table_metadata, blank_signature_table_ids
 from app.requirements.schemas import AtomSource
 
 
@@ -90,6 +90,7 @@ def source_coverage_ledger(
     This audits the full *parser* output, not the semantic search candidates.
     No generated verdict or LLM response influences classification.
     """
+    signature_ids = blank_signature_table_ids(fragments)
     source_ids = {s.fragment_id for atom in atoms for s in atom.sources}
     context_ids = {s.fragment_id for atom in atoms for s in atom.context_sources}
     incompleteness_ids = {f.id for f in fragments if _declares_incomplete(f.text or '')}
@@ -145,7 +146,9 @@ def source_coverage_ledger(
                 reason = 'document_incompleteness_notice_unverified'
                 unclassified_by_block_type[fragment.block_type or "unknown"] += 1
         else:
-            reason = _skip_reason(fragment, side=side)
+            reason = ('blank_signature_sheet' if fragment.id in signature_ids else
+                      'table_header' if fragment.block_type == 'table_row' and is_table_header(fragment.text)
+                      else _skip_reason(fragment, side=side))
             role = "excluded" if reason else "unclassified"
             if role == "unclassified" and not (fragment.text or "").strip() and fragment.extraction_method == "ocr":
                 reason = "ocr_page_without_recognized_text"
@@ -324,6 +327,7 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
         summary = response.trace_info[key]
         summary["model_reviewed_count"] = len(reviewed)
         summary["remaining_unreviewed_count"] = len(remaining)
+        summary["remaining_unreviewed_fragment_ids"] = sorted(remaining)
         if unresolved and not remaining and ledger.get("document_completeness") != "declared_incomplete":
             summary["verdict_policy"] = "local_evidence_only"
             summary["downgraded_fulfilled"] = 0
