@@ -30,7 +30,7 @@ export type AnalysisTrace = {
   }
   degraded?: boolean
   primary_matching_mode?: 'atomic'|'grouped'
-  grouped_matching?: {requests_planned:number; atoms_batched:number; candidate_entries:number; unique_candidates:number; atomic_retries:number}|null
+  grouped_matching?: {requests_planned:number; atoms_batched:number; candidate_entries:number; unique_candidates:number; atomic_retries:number; sections?:number; context_splits?:number; output_splits?:number; oversized_atoms?:number}|null
   ai_evaluated_requirements?: number
   proposed_links?: number
   validated_links?: number
