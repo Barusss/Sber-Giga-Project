@@ -69,6 +69,7 @@ type AtomReview = {
 const atomOutcomes: Record<string,string> = {
   accepted_links: 'Проверенные связи сохранены',
   no_links: 'DeepSeek ответил: связей нет',
+  nontechnical_reviewed: 'ИИ отнёс положение к контексту или служебному тексту',
   rejected_links: 'Предложенные связи отклонены проверкой',
   model_error: 'Запрос к DeepSeek завершился ошибкой',
   targeted_error: 'Дополнительный запрос к DeepSeek завершился ошибкой',
@@ -114,9 +115,10 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
       {other.length > 0 && <span className="pilot-atom-relation"><strong>Другие связи: {other.length}</strong></span>}
     </span> : <span className="pilot-atom-empty">
       {failed || !atom.model_checked ? 'Проверка не завершена — подтверждённых связей нет' :
+        atom.outcome === 'nontechnical_reviewed' ? 'ИИ отнёс положение к контексту или служебному тексту' :
         atom.outcome === 'rejected_links' ? 'Предложенные связи не прошли проверку' :
         'Подтверждённых связей не найдено'}
-      <small>Это не означает, что положение не соответствует ТУ.</small>
+      <small>{atom.outcome === 'nontechnical_reviewed' ? 'Источник сохранён и доступен для обратного поиска и аудита.' : 'Это не означает, что положение не соответствует ТУ.'}</small>
     </span>}
     {explanation && <span className="pilot-atom-reason"><strong>ТУ {explanation.tu_clause_number} · {relationLabel(explanation.relation)}:</strong> {explanation.reasoning}</span>}
     {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
@@ -666,9 +668,10 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     </div>)}
                 </details>)}
               <p className="pilot-full-text">{atom.text}</p>
+              {atom.model_role_reason && <p className="muted">Классификация ИИ: {atom.model_role_reason}</p>}
               <details className="workspace-evidence-details"><summary>Диагностика поиска положения</summary>
               <p className="muted">
-                {atom.model_checked ? 'Основной поиск: DeepSeek проверил кандидатов ТУ' :
+                {atom.outcome === 'nontechnical_reviewed' ? 'Основной поиск: ИИ классифицировал положение' : atom.model_checked ? 'Основной поиск: DeepSeek проверил кандидатов ТУ' :
                   'Основной поиск: DeepSeek не завершил проверку положения'}.
                 {atom.outcome && atom.outcome !== 'accepted_links' && atom.outcome !== 'no_links'
                   ? ` ${atomOutcomes[atom.outcome] || atom.outcome}.` : ''}
