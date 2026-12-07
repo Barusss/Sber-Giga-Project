@@ -1,5 +1,5 @@
 export type AnalysisTrace = {
-  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number; remaining_unreviewed_count?: number}
+  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number; remaining_unreviewed_count?: number; remaining_unreviewed_fragment_ids?: string[]; unclassified_fragment_ids?: string[]}
   source_coverage?: {
     schema: string
     total_fragments: number
@@ -15,8 +15,9 @@ export type AnalysisTrace = {
     verdict_policy?: string
     model_reviewed_count?: number
     remaining_unreviewed_count?: number
+    remaining_unreviewed_fragment_ids?: string[]
   }
-  source_recovery?: {planned: number; reviewed: number; recovered_tu: number; recovered_znp: number; secondary_znp: number}
+  source_recovery?: {roles?: Record<string,string>; planned: number; reviewed: number; recovered_tu: number; recovered_znp: number; secondary_znp: number}
   atomization?: {
     mode: string
     clauses_total: number
