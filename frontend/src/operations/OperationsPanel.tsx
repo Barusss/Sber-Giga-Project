@@ -317,13 +317,13 @@ function OperationRow({job, cancel, pause, resume}: {
       <p>{job.error || job.message}</p>
       {(working || job.status === 'paused') && isComparison && job.stage !== 'budget_paused'
         && <ComparisonProgress job={job}/>}
-      {canControl && job.checkpoint && <p className="muted">
+      {canControl && job.checkpoint && <details className="workspace-evidence-details"><summary>Расход и сохранённые ответы</summary><p className="muted">
         Сохранено ответов DeepSeek: {job.checkpoint.saved}.
         Выполнено платных попыток: {job.checkpoint.requests_attempted}.
         {job.checkpoint.uncertain > 0 &&
           ` Запросов с неопределённым результатом: ${job.checkpoint.uncertain}.`}
-      </p>}
-      {canControl && job.checkpoint && <div className="operation-token-budget">
+      </p>
+      <div className="operation-token-budget">
         <p>Токены: использовано фактически {job.checkpoint.tokens_used.toLocaleString('ru-RU')};
           зарезервировано для запросов {job.checkpoint.tokens_reserved.toLocaleString('ru-RU')};
           расход не определён {job.checkpoint.tokens_uncertain.toLocaleString('ru-RU')};
@@ -335,7 +335,9 @@ function OperationRow({job, cancel, pause, resume}: {
           Старых запросов без данных о токенах: {job.checkpoint.unaccounted_attempts}.
           Безопасное продолжение этого запуска невозможно.
         </p>}
-      </div>}
+      </div></details>}
+      {canControl && job.checkpoint?.token_budget_warning && <p role="alert">Достигнуто не менее 80% бюджета с учётом резервов. Подробнее в расходе.</p>}
+      {canControl && (job.checkpoint?.unaccounted_attempts || 0) > 0 && <p role="alert">Есть запросы без учёта токенов. Продолжение заблокировано.</p>}
       {job.status === 'paused' && job.stage === 'budget_paused' && job.checkpoint &&
         <label className="operation-budget-control">Новый бюджет токенов
           <input type="number" min={job.checkpoint.token_budget + 1} max={1000000000}
