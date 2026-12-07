@@ -470,7 +470,8 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .pilot-overview-total strong { font-size:34px; font-weight:750; line-height:1; color:#27465b; font-variant-numeric:tabular-nums; }
 .pilot-overview-total small { color:var(--ui-muted); }
 .pilot-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
-.pilot-metrics button { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; text-align:left; gap:6px; min-height:82px; padding:12px 14px; background:#fff; color:#294558; border:1px solid #dbe5ea; border-radius:7px; box-shadow:none; white-space:normal; }
+.pilot-metrics button,.pilot-metric-static { display:flex; flex-direction:column; align-items:flex-start; justify-content:center; text-align:left; gap:6px; min-height:82px; padding:12px 14px; background:#fff; color:#294558; border:1px solid #dbe5ea; border-radius:7px; box-shadow:none; white-space:normal; }
+.pilot-metric-static { min-width:0; }
 .pilot-metrics button:hover:not(:disabled) { background:#f3f8fa; border-color:#a6c6d6; color:#294558; }
 .pilot-metrics strong { font-size:23px; line-height:1.2; font-variant-numeric:tabular-nums; }
 .pilot-metrics span { font-size:12px; color:#587080; }
