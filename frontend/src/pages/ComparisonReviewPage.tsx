@@ -177,6 +177,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const humanDecided = items.filter(item => item.is_confirmed_by_human && item.status !== 'needs_review').length
   const pending = items.filter(item => !item.is_confirmed_by_human || item.status === 'needs_review')
   const percent = (n:number,total:number) => total ? Math.round(100*n/total) + '%' : '—'
+  const showStatus = (value:Status) => {
+    setPerspective('tu');setStatus(value);setReviewOnly(false);setSearch('');setExpandedRequirement('')
+    requestAnimationFrame(() => requestAnimationFrame(() =>
+      document.getElementById('pilot-requirement-list')?.scrollIntoView({block:'start',behavior:'smooth'})))
+  }
   const focusRequirement = (id:string) => {
     setPerspective('tu');setStatus('all');setReviewOnly(false);setSearch('');setExpandedRequirement(id)
     requestAnimationFrame(() => requestAnimationFrame(() =>
@@ -281,10 +286,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
         )) return
         allowIncompleteSources = unclassified > 0
       }
-      await start({
+      const job = await start({
         kind:'comparison', pair_ids:[pairId!], test_mode:testMode,
         allow_incomplete_sources:allowIncompleteSources,
       })
+      observedActiveRuns.current.add(job.id)
     } catch(e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -313,7 +319,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   }
 
   async function save(item: VerificationItem) {
-    if (!detail?.run.is_current || busy || approved) return
+    if (!detail?.run.is_current || detail.run.test_mode || busy || approved) return
     setBusy(true);setError('')
     try {
       const next = await request<RunDetail>(`${root}/runs/${detail.run.id}/confirm`,
@@ -382,7 +388,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
     {error && <p role="alert" className="error">{error}</p>}
     {!pair ? <p className="muted">Загружаем сверку…</p> :
       <>
-        <details className="panel workspace-history pilot-fold">
+        <details className="panel workspace-history pilot-fold pilot-history">
           <summary>История запусков ({runs.length})</summary>
           {runs.length ? <div className="workspace-run-list">
             {runs.map(run => <div key={run.id} className={'workspace-run-row '+(requestedRun === run.id ? 'active' : '')}>
@@ -421,9 +427,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small></div>
             </div>
             <div className="pilot-metrics">
-              <button type="button" onClick={() => {setPerspective('tu');setStatus('fulfilled');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
-              <button type="button" onClick={() => {setPerspective('tu');setStatus('needs_review');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span></button>
-              <button type="button" onClick={() => {setPerspective('tu');setStatus('missing');setReviewOnly(false);setSearch('')}}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span></button>
+              <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
+              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span></button>
+              <button type="button" onClick={() => showStatus('missing')}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span></button>
               <div className="pilot-metric-static"><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></div>
             </div>
             <div className="pilot-progress" aria-label="Распределение итоговых статусов">
@@ -682,7 +688,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </details>)}
             {!filteredAtoms.length && <p className="muted">Положения ЗнП по запросу не найдены.</p>}
           </> : <>
-          <div className="workspace-toolbar">
+          <div id="pilot-requirement-list" className="workspace-toolbar pilot-review-toolbar">
             <input type="search" value={search} onChange={e => setSearch(e.target.value)}
               placeholder="Поиск по требованиям" aria-label="Поиск по требованиям"/>
             <select value={status} aria-label="Фильтр статусов"
