@@ -594,3 +594,5 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 @media (max-width:760px) {
   .pilot-review-queue { grid-template-columns:1fr; }
 }
+
+.pilot-requirement-meta small.pilot-coverage-complete { color:#176580; font-weight:650; }
