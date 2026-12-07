@@ -534,3 +534,44 @@ def test_legacy_checkpoint_without_usage_blocks_new_billable_calls(database):
             system_prompt="compare", user_prompt='{"znp_atom":{"id":"new"}}',
         )
     assert provider.calls == 0
+
+
+def test_grouped_checkpoint_replays_partial_result_and_truncated_batch(database):
+    import json
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.requirements.llm_tracking import TrackedRequirementsLLM
+
+    Factory, job_id = database
+
+    class Model:
+        calls = 0
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.calls += 1
+            if len(json.loads(user_prompt)["znp_atoms"]) > 2:
+                raise DeepSeekResponseError("DeepSeek response was truncated")
+            return {"links": [{"atom_id": "a0", "role": "technical",
+                               "role_reason": "technical", "links": [],
+                               "search_more": False}]}
+
+    model = Model()
+    def prompt(n):
+        return json.dumps({"phase": "matching",
+                           "znp_atoms": [{"id": f"a{i}"} for i in range(n)],
+                           "tu_candidates": {}})
+
+    for _ in range(2):
+        llm = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, model, Factory))
+        with pytest.raises(DeepSeekResponseError, match="truncated"):
+            llm.complete_json(system_prompt="group", user_prompt=prompt(3))
+    assert model.calls == 1
+    for _ in range(2):
+        llm = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, model, Factory))
+        answer = llm.complete_json(system_prompt="group", user_prompt=prompt(2))
+        assert answer["links"][0]["atom_id"] == "a0"
+    assert model.calls == 2
+    with Factory() as db:
+        records = db.scalars(select(ComparisonLLMCheckpoint).where(
+            ComparisonLLMCheckpoint.job_id == job_id)).all()
+        assert {record.phase for record in records} == {"matching"}
+        assert {record.status for record in records} == {"truncated", "succeeded"}
