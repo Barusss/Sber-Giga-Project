@@ -196,7 +196,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  return <div className="expert-report">
   <header className="report-header">
    <h1>Экспертный отчёт</h1>
-   <p className="muted">Результаты сопоставления ТУ и ЗнП, нормативные ссылки, исходные цитаты и решения эксперта.</p>
+   <p className="muted">Итог по документам, решения инженера и нормативные замечания. Для изменения решения вернитесь к сверке соответствующей пары.</p>
   </header>
   <section className="panel stack no-print">
    {!projectId&&<label>Проект
@@ -244,10 +244,10 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     {requirements.pair&&requirements.stats&&<>
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
      <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат полный.':'Сохранённый результат неполный — требуется проверка.'}</p>
-     <p>Всего: {requirements.stats.total} · Отражено: {requirements.stats.fulfilled} · Требуют проверки: {requirements.stats.needs_review} · Пропущено: {requirements.stats.missing} · Решений инженера: {requirements.confirmed}</p>
+     <p>Всего требований ТУ: {requirements.stats.total} · Соответствуют: {requirements.stats.fulfilled} · Требуют решения: {requirements.stats.needs_review} · Не соответствуют: {requirements.stats.missing} · Сохранено решений инженера: {requirements.confirmed}</p>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
-     {requirements.items.map(item=><article className="report-entry" key={item.id}>
-      <h3>Требование ТУ {item.requirement.clause_number}</h3>
+     {requirements.items.map(item=><details className="report-entry pilot-report-entry" key={item.id}>
+      <summary><strong>ТУ {item.requirement.clause_number}</strong> · {item.status==='fulfilled'?'Соответствует':item.status==='missing'?'Не соответствует':'Требует решения'} · {item.requirement.text.replace(/\s+/g,' ').slice(0,120)}</summary>
       <p>Автоматический результат: {item.automatic_status==='fulfilled'?'отражено':item.automatic_status==='missing'?'не найдено':'требует проверки'}</p>
       <p>{item.requirement.text}</p>
       {item.tu_quote&&<blockquote>ТУ: «{item.tu_quote}» {item.tu_page!=null?`(стр. ${item.tu_page})`:'(физическая страница не определена)'}</blockquote>}
@@ -261,7 +261,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
       {item.validation_details?.model_reasoning&&<><details className="no-print"><summary>Предварительный вывод модели</summary><p>{item.validation_details.model_reasoning}</p></details>
        <p className="print-only"><b>Предварительный вывод модели:</b> {item.validation_details.model_reasoning}</p></>}
       <p>Решение инженера: {item.is_confirmed_by_human?(item.status==='fulfilled'?'подтверждено':item.status==='missing'?'зафиксирован пропуск':'на уточнение'):'ожидается'}{item.human_comment&&` · ${item.human_comment}`}</p>
-     </article>)}
+     </details>)}
     </>}
    </section>}
    <section className="report-cover panel">
