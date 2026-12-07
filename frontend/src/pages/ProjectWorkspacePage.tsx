@@ -9,10 +9,10 @@ import {ComparisonReviewPage} from './ComparisonReviewPage'
 import {OperationsPanel, OperationsProvider} from '../operations/OperationsPanel'
 
 const tabs = [
-  {key: 'documents', title: 'Документы'},
-  {key: 'prepare', title: 'Подготовка'},
-  {key: 'comparisons', title: 'Сверки'},
-  {key: 'report', title: 'Отчёт'},
+  {key: 'documents', title: '1. Документы'},
+  {key: 'comparisons', title: '2. Сверка ТУ и ЗнП'},
+  {key: 'prepare', title: '3. Нормативные ссылки'},
+  {key: 'report', title: '4. Итоговый отчёт'},
 ]
 
 type Overview = {documents: Document[]; pairs: ComparisonPair[]}
