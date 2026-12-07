@@ -213,9 +213,10 @@ def split_reply(reply, expected_ids):
 
 class AtomReply:
     """Reuse a single group future while exposing the existing per-atom interface."""
-    def __init__(self, future, atom_id):
+    def __init__(self, future, atom_id, group_size):
         self.future = future
         self.atom_id = atom_id
+        self.group_size = group_size
 
     def result(self):
         return self.future.result().get(self.atom_id)
