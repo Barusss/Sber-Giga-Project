@@ -7,7 +7,7 @@ import pytest
 
 from app.documents.parser import ExtractedBlock
 from app.normatives.registry import (
-    RegistryResult, RosstandartClient, detail_path, parse_detail, parse_search, standard_kind,
+    RegistryError, RegistryResult, RosstandartClient, detail_path, parse_detail, parse_search, standard_kind,
 )
 
 OFFICIAL_ID = "ddd080ed-1dd3-41bd-8cf7-f55a18dc2c5e"
@@ -39,6 +39,45 @@ def test_parse_official_card_and_status():
     active = parse_detail(card(status="Действует", replacement="-"), "ГОСТ 29322-92", CARD_URL)
     assert active.status == "active"
     assert active.replacement is None
+
+
+@pytest.mark.parametrize("code,suffix,status,replacement", [
+    ("ГОСТ 29322-92", "МЭК 38-83", "Заменен", "ГОСТ 29322-2014"),
+    ("ГОСТ 29322-2014", "IEC 60038:2009", "Действует", "-"),
+    ("ГОСТ Р 1.0-2020", "ISO 9001:2015", "Действует", "-"),
+])
+def test_full_gost_designation_with_international_reference(code, suffix, status, replacement):
+    html = card(code=code, status=status, replacement=replacement).replace(
+        f"<div>Полное обозначение</div><span>{code}</span>",
+        f"<div>Полное обозначение</div><span>{code} ({suffix})</span>",
+    )
+    result = parse_detail(html, code, CARD_URL)
+    assert result.status == ("obsolete" if status == "Заменен" else "active")
+    assert result.replacement == (replacement if replacement != "-" else None)
+
+
+@pytest.mark.parametrize("full", [
+    "ГОСТ 29322-2014 (IEC 60038:2009)",
+    "ГОСТ 29322-92 (ГОСТ 29322-2014)",
+    "ГОСТ 29322-92 (IEC 60038:2009) ГОСТ 29322-2014",
+    "ГОСТ 29322-920 (МЭК 38-83)",
+])
+def test_full_designation_rejects_conflicting_domestic_editions(full):
+    html = card().replace(
+        "<div>Полное обозначение</div><span>ГОСТ 29322-92</span>",
+        f"<div>Полное обозначение</div><span>{full}</span>",
+    )
+    with pytest.raises(RegistryError):
+        parse_detail(html, "ГОСТ 29322-92", CARD_URL)
+
+
+def test_wrong_short_designation_cannot_be_overridden_by_full():
+    html = card().replace(
+        "<div>Обозначение</div><span>ГОСТ 29322-92</span>",
+        "<div>Обозначение</div><span>ГОСТ 29322-2014</span>",
+    )
+    with pytest.raises(RegistryError):
+        parse_detail(html, "ГОСТ 29322-92", CARD_URL)
 
 
 def test_exact_official_lookup_and_host_safety():
