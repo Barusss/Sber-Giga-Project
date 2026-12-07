@@ -70,7 +70,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [searchParams,setSearchParams]=useSearchParams()
  const [projects,setProjects]=useState<Project[]>([])
  const [project,setProject]=useState(projectId||searchParams.get('project_id')||'')
- const [documentSelection,setDocumentSelection]=useState(searchParams.get('document_id')||'latest')
+ const [documentSelection,setDocumentSelection]=useState(searchParams.get('document_id')||(projectId?'all':'latest'))
  const [documents,setDocuments]=useState<Document[]>([])
  const [activeDocumentId,setActiveDocumentId]=useState<string|null>(null)
  const [loading,setLoading]=useState(false)
@@ -89,7 +89,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  },[projectId])
 
  useEffect(()=>{
-  if(projectId && projectId!==project){setProject(projectId);setPairSelection('');setDocumentSelection('latest')}
+  if(projectId && projectId!==project){setProject(projectId);setPairSelection('');setDocumentSelection('all')}
  },[projectId])
 
  function changeProject(id:string){
@@ -218,12 +218,12 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     </select>
    </label>}
    {project&&<>
-    <label>Отображаемые документы
+    <label>Документы для проверки нормативов
      <select value={documentSelection} onChange={e=>changeDocument(e.target.value)} disabled={loading}>
       <option value="latest">Последняя загрузка</option>
       <option value="all">Весь проект ({documents.length} документов)</option>
       {documents.map(d=><option key={d.id} value={d.id}>
-       {d.filename} · {date(d.created_at)} · {d.id.slice(0,8)}…
+       {d.filename} · {date(d.created_at)}
       </option>)}
      </select>
     </label>
@@ -231,8 +231,10 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     <div className="horizontal">
      <span>Статус проекта: <b>{state==='approved'?'Утверждён':'В работе'}</b></span>
      <button className="secondary" onClick={reload} disabled={loading}>Обновить отчёт</button>
-     <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
-     <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
+     <details className="pilot-report-exports"><summary>Выгрузка JSON</summary>
+       <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
+       <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
+     </details>
      <button className="secondary" onClick={()=>window.print()} disabled={!report||loading}>Печать / Сохранить PDF</button>
      <button onClick={approve} disabled={busy||loading||state==='approved'||pending||!report}>Утвердить проект</button>
     </div>
@@ -255,8 +257,13 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     {!requirements.pair&&<p>{requirements.available_pairs.length?'Выберите пару документов.':'Сохранённых проверок ТУ и ЗнП нет.'}</p>}
     {requirements.pair&&requirements.stats&&<>
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
-     <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат полный.':'Сохранённый результат неполный — требуется проверка.'}</p>
-     <p>Всего требований ТУ: {requirements.stats.total} · Соответствуют: {requirements.stats.fulfilled} · Требуют решения: {requirements.stats.needs_review} · Не соответствуют: {requirements.stats.missing} · Сохранено решений инженера: {requirements.confirmed}</p>
+     <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
+     <div className="pilot-layer-metrics pilot-report-metrics">
+      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Требований соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
+      <div><strong>{requirements.stats.needs_review}</strong><span>Требуют решения</span><small>Не подтверждены автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.missing}</strong><span>Не соответствуют</span></div>
+      <div><strong>{requirements.items.filter(item=>item.is_confirmed_by_human&&item.status!=='needs_review').length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span></div>
+     </div>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
      {requirements.items.map(item=><details className="report-entry pilot-report-entry" key={item.id}>
       <summary><strong>ТУ {item.requirement.clause_number}</strong> · {item.status==='fulfilled'?'Соответствует':item.status==='missing'?'Не соответствует':'Требует решения'} · {item.requirement.text.replace(/\s+/g,' ').slice(0,120)}</summary>
