@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
     requirements_llm_parallelism: int = Field(default=1, ge=1, le=100)
     requirements_grouped_matching_enabled: bool = False
+    # Conservative estimated full context reservation for grouped matching.
+    requirements_grouped_context_tokens: int = Field(default=512_000, ge=8_000, le=900_000)
     # Resumable per-operation token budget (not a provider billing guarantee).
     requirements_llm_token_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     requirements_llm_targeted_calls: int = Field(default=35, ge=0)
