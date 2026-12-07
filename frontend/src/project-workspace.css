@@ -533,3 +533,45 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .pilot-chevron { grid-row:1; grid-column:2; }
   .pilot-overview,.pilot-requirement-body { padding:14px; }
 }
+
+
+/* Visual audit: the active result starts near the project tabs, not below
+   large banners for work which already finished. */
+.workspace-breadcrumb { margin-bottom:8px; }
+.workspace-heading { margin-bottom:10px; }
+.workspace-tabs { margin-bottom:14px; }
+.pilot-operations { margin-bottom:12px; }
+.pilot-operations .operation-history { margin:0; }
+.pilot-history:not([open]) { padding:8px 14px; margin-bottom:10px; background:transparent; border-color:transparent; }
+.pilot-history:not([open]) > summary { font-size:12px; color:#537185; padding:2px 0; }
+.pilot-result-heading { margin-bottom:10px; }
+.pilot-overview { padding:18px 20px; gap:12px; }
+.pilot-overview-head { gap:16px; }
+.pilot-overview-head p { max-width:90ch; }
+.pilot-layer-metrics > div { padding:10px 12px; }
+.pilot-metrics button,.pilot-metric-static { min-height:70px; padding:10px 14px; }
+.pilot-next { padding-top:12px; }
+.pilot-history-notice { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.pilot-section-label { font-weight:500; color:#687f8d; }
+.pilot-decision,.pilot-review-toolbar { scroll-margin-top:85px; }
+.pilot-decision-jump { display:inline-block; margin-top:5px; }
+.pilot-requirement-body h4 { font-size:15px; }
+.pilot-requirement-body p,.pilot-quote-grid blockquote { font-size:14px; }
+.pilot-quote-grid > div { background:#f6f8fa; }
+.pilot-requirement-toggle { padding:13px 16px; }
+.pilot-metrics button:focus-visible { outline-offset:2px; }
+@media (max-width:760px) {
+  .workspace-tabs { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2px 10px; overflow:visible; }
+  .workspace-tabs .workspace-tab { justify-content:flex-start; min-height:38px; white-space:normal; padding:7px 3px; }
+  .pilot-overview-total { text-align:left; }
+  .pilot-overview,.pilot-requirement-body { padding:14px; }
+  .pilot-overview-head { gap:10px; }
+  .pilot-metrics strong { font-size:21px; }
+  .pilot-next > button { width:100%; }
+  .projects-workspace .workspace-table { min-width:0; table-layout:auto; }
+  .projects-workspace .workspace-table th:nth-child(3),
+  .projects-workspace .workspace-table td:nth-child(3) { display:none; }
+  .projects-workspace .workspace-table td,.projects-workspace .workspace-table th { padding:10px 6px; }
+  .projects-workspace .workspace-table td:first-child { overflow-wrap:anywhere; }
+  .pilot-history-notice { width:100%; }
+}
