@@ -428,7 +428,8 @@ def _analyze_test_subset(
     # One candidate batch per ZnP atom. Coverage budget reflects the ACTUAL
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
-    agent.batch_size = 10
+    agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    agent.batch_size = 6 if agent.grouped_matching else 10
     agent.max_batches = 1
     # Preview tests the primary ZnP -> TU route and TU coverage only.
     # Reverse targeted matching is a separate, costly full-run fallback.
@@ -673,6 +674,7 @@ def analyze_project_requirements(
     )
     agent.ai = llm_ledger
     agent.parallelism = settings.requirements_llm_parallelism
+    agent.grouped_matching = settings.requirements_grouped_matching_enabled
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
