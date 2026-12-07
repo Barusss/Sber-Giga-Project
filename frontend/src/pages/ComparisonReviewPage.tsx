@@ -78,6 +78,7 @@ const atomOutcomes: Record<string,string> = {
   model_skipped: 'ИИ-проверка пропущена после ошибки',
   request_limit: 'Достигнут лимит запросов',
   invalid_response: 'Ответ DeepSeek имеет неверный формат',
+  context_limit: 'Исходный материал не помещается в настроенный контекст запроса',
   no_candidates: 'Поиск не вернул кандидатов',
   not_checked: 'ИИ-проверка не завершена',
 }
@@ -95,7 +96,7 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
     atom.links.find(link => link.relation === relation && link.reasoning?.trim())
   ).find(Boolean)
   const failed = Boolean(atom.error) || ['model_error','targeted_error','audit_error','audit_uncertain',
-    'model_skipped','request_limit','invalid_response','not_checked'].includes(atom.outcome || '')
+    'model_skipped','request_limit','invalid_response','context_limit','not_checked'].includes(atom.outcome || '')
   return <>
     <span className="pilot-atom-heading">
       <strong>ЗнП · {atom.clause_number}{atom.page != null ? ' · стр. '+atom.page : ''}</strong>
