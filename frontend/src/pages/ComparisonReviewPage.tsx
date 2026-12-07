@@ -518,7 +518,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {pending.length > 0 && <div className="pilot-review-queue">
               <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Полное покрытие, итоговое соответствие не подтверждено</span><small>Все условия ТУ прошли проверку доказательств, но итоговый статус ещё требует рассмотрения.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
+                <strong>{pendingWithCoverage.length}</strong><span>Полное покрытие — требуется решение инженера</span><small>Все условия ТУ прошли проверку доказательств. Окончательное решение инженера ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
               </button>
               <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
                 <strong>{pendingWithoutCoverage.length}</strong><span>Требования ТУ: покрытие условий не подтверждено</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть требования с неполным покрытием <span aria-hidden="true">→</span></span>
