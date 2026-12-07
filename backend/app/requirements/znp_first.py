@@ -20,6 +20,9 @@ from app.ai import diagnostics
 from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
+from app.requirements.grouped_matching import (
+    GROUP_PROMPT, AtomReply, encode_payload, fits, section_groups, split_reply,
+)
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
     _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison,
@@ -126,6 +129,7 @@ class ZnPFirstAgent:
         max_batches: int = 5,
         targeted_enabled: bool = True,
         parallelism: int = 1,
+        grouped_matching: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -137,6 +141,7 @@ class ZnPFirstAgent:
         if not 1 <= parallelism <= 100:
             raise ValueError("parallelism must be between 1 and 100")
         self.parallelism = parallelism
+        self.grouped_matching = grouped_matching
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -181,6 +186,12 @@ class ZnPFirstAgent:
             system_prompt=MATCH_PROMPT,
             user_prompt=json.dumps(payload, ensure_ascii=False),
         )
+
+    def _judge_group(self, rows):
+        reply = self.ai.complete_json(
+            system_prompt=GROUP_PROMPT, user_prompt=encode_payload(rows),
+        )
+        return split_reply(reply, [atom.id for atom, _, _ in rows])
 
     def _judge_targeted(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
@@ -524,7 +535,69 @@ class ZnPFirstAgent:
         if progress_callback:
             progress_callback("verifying", 0, len(znp_clauses), None)
 
+        group_stats = {"requests_planned": 0, "atoms_batched": 0,
+                       "candidate_entries": 0, "unique_candidates": 0,
+                       "atomic_retries": 0}
+
+        def grouped_inputs():
+            # Ranking and context expansion remain per atom, in source order.
+            # Only the model requests are grouped and run in parallel.
+            def prepared_groups():
+                for section in section_groups(znp_clauses):
+                    pending = []
+                    rows = []
+                    for atom in section:
+                        page, ranking = retriever.prepare(atom)
+                        candidates = page["candidates"]
+                        context, _ = retriever.matching_context(candidates)
+                        row = (atom, candidates, context)
+                        eligible = (bool(candidates) and len(atom.text) <= 10000
+                                    and all(len(item["text"]) <= 10000 for item in candidates)
+                                    and fits([row]))
+                        if not eligible or (rows and not fits([*rows, row])):
+                            if pending:
+                                yield pending, rows
+                                pending, rows = [], []
+                        if not eligible:
+                            yield [(atom, page, ranking)], []
+                        else:
+                            pending.append((atom, page, ranking))
+                            rows.append(row)
+                    if pending:
+                        yield pending, rows
+
+            def submit(pool, entries, rows):
+                future = None
+                if rows and model_available:
+                    group_stats["requests_planned"] += 1
+                    group_stats["atoms_batched"] += len(rows)
+                    ids = [item["requirement_id"] for _, candidates, context in rows
+                           for item in [*candidates, *context]]
+                    group_stats["candidate_entries"] += len(ids)
+                    group_stats["unique_candidates"] += len(set(ids))
+                    future = pool.submit(copy_context().run, self._judge_group, rows)
+                return entries, future
+
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                wave = []
+                for entries, rows in prepared_groups():
+                    wave.append(submit(pool, entries, rows))
+                    if len(wave) == self.parallelism:
+                        wait([future for _, future in wave if future is not None])
+                        for batch, future in wave:
+                            for atom, page, ranking in batch:
+                                yield atom, page, ranking, AtomReply(future, atom.id) if future else None
+                        wave = []
+                if wave:
+                    wait([future for _, future in wave if future is not None])
+                    for batch, future in wave:
+                        for atom, page, ranking in batch:
+                            yield atom, page, ranking, AtomReply(future, atom.id) if future else None
+
         def matching_inputs():
+            if self.grouped_matching:
+                yield from grouped_inputs()
+                return
             # Ranking, embedding and DB-facing progress stay in the coordinator.
             # Only independent first-batch model calls run concurrently.
             if self.parallelism == 1:
@@ -626,6 +699,10 @@ class ZnPFirstAgent:
                     if prefetched is not None:
                         future, prefetched = prefetched, None
                         reply = future.result()
+                        if reply is None:
+                            # A malformed or omitted group row is not a negative result.
+                            group_stats["atomic_retries"] += 1
+                            reply = self._judge(atom, candidates, context)
                     else:
                         reply = self._judge(atom, candidates, context)
                 except DeepSeekError as exc:
@@ -659,6 +736,9 @@ class ZnPFirstAgent:
                     })
                     break
                 atom_trace["model_checked"] = True
+                if self.grouped_matching and "role" in reply:
+                    atom_trace["model_role"] = reply["role"]
+                    atom_trace["model_role_reason"] = reply["role_reason"][:500]
                 # A valid model response is still AI analysis when it concludes
                 # that no match exists; it must not be counted as local fallback.
                 for rid in candidate_by_id:
@@ -736,6 +816,9 @@ class ZnPFirstAgent:
                 atom_trace["outcome"] = "invalid_response"
             elif atom_trace["proposed_links"]:
                 atom_trace["outcome"] = "rejected_links"
+            elif atom_trace.get("model_role") in {"metadata", "context"} and atom_trace["model_checked"]:
+                # Still searchable by targeted retrieval and independent audit.
+                atom_trace["outcome"] = "nontechnical_reviewed"
             elif atom_trace["model_checked"]:
                 atom_trace["outcome"] = "no_links"
             elif not page["candidates"]:
@@ -1389,6 +1472,8 @@ class ZnPFirstAgent:
                     "targeted_checked": atom.id in targeted_checked_atoms,
                     "audit_checked": atom.id in audited_atom_ids,
                     "outcome": "accepted_links" if atom.id in linked_atom_ids else trace["outcome"],
+                    "model_role": trace.get("model_role"),
+                    "model_role_reason": trace.get("model_role_reason"),
                     "candidates": trace["candidates"],
                     "search_channels": trace["steps"][0].get("channels", []) if trace["steps"] else [],
                     "proposed_links": trace["proposed_links"],
@@ -1407,6 +1492,8 @@ class ZnPFirstAgent:
                     "links": atom_links.get(atom.id, []),
                 } for atom, trace in zip(search_clauses, traces)],
                 "matching_limit_reached": matching_limited,
+                "primary_matching_mode": "grouped" if self.grouped_matching else "atomic",
+                "grouped_matching": group_stats if self.grouped_matching else None,
                 "primary_parallelism": self.parallelism,
                 "coverage_parallelism": self.parallelism,
                 "audit_parallelism": self.parallelism,
