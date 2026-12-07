@@ -10,7 +10,10 @@ const assert = require('node:assert/strict');
 const [modulePath, outputPath, projectName = 'New'] = process.argv.slice(2);
 const WEB = 'http://localhost:5173';
 const API = 'http://localhost:8000/api/v1';
-const origins = new Set([new URL(WEB).origin, new URL(API).origin]);
+const origins = new Set([new URL(WEB).origin, new URL(API).origin,
+  'http://127.0.0.1:5173','http://127.0.0.1:8000']);
+const isApi = value => value.startsWith(API+'/') ||
+  value.startsWith('http://127.0.0.1:8000/api/v1/');
 const report = {projectName, startedAt:new Date().toISOString(), steps:[], events:[], captures:[]};
 let output, browser, sequence = 0;
 const sleep = ms => new Promise(resolve=>setTimeout(resolve,ms));
@@ -22,7 +25,7 @@ function event(kind, details) {
   if (report.events.length < 500) report.events.push({kind,...details});
 }
 async function get(route) {
-  const response = await fetch(API+route,{method:'GET',signal:AbortSignal.timeout(15000)});
+  const response = await fetch('http://127.0.0.1:8000/api/v1'+route,{method:'GET',signal:AbortSignal.timeout(15000)});
   if (!response.ok) throw new Error('GET '+route+': HTTP '+response.status);
   return response.json();
 }
@@ -160,11 +163,11 @@ async function runViewport(size,project,pair,docs,items) {
   });
   const page=await context.newPage();
   page.setDefaultTimeout(12000);
-  page.on('request',req=>{if (req.url().startsWith(API+'/')) pending.add(req);});
+  page.on('request',req=>{if (isApi(req.url())) pending.add(req);});
   page.on('requestfinished',req=>pending.delete(req));
   page.on('requestfailed',req=>{
     pending.delete(req);
-    if (req.url().startsWith(API+'/')) event('request-failed',{step:activeStep,url:safeUrl(req.url()),error:req.failure()?.errorText});
+    if (isApi(req.url())) event('request-failed',{step:activeStep,url:safeUrl(req.url()),error:req.failure()?.errorText});
   });
   page.on('response',res=>{
     if (res.status()>=400) event('http-error',{step:activeStep,status:res.status(),url:safeUrl(res.url())});
@@ -194,7 +197,7 @@ async function runViewport(size,project,pair,docs,items) {
       await visible(page.locator('.workspace-tabs'));
     });
     await task('documents',async()=>{
-      await go(base+'/documents');
+      await tab(page,pending,'documents');
       await visible(page.locator('.documents-files'));
       await page.waitForFunction(count=>document.querySelectorAll('.documents-file').length>=count,docs.length);
       await snap('documents',{full:true});
@@ -269,7 +272,7 @@ async function runViewport(size,project,pair,docs,items) {
           if (size.name==='desktop') {
             const extra=card.getByText('Другие найденные связи',{exact:false}).first();
             if (await extra.count()) {await openDetails(extra);await snap(label+'-other-links',{focus:extra});}
-            const technical=card.getByText('Полный текст и технические данные связи',{exact:true}).first();
+            const technical=card.locator('.pilot-match[open]').getByText('Полный текст и технические данные связи',{exact:true}).first();
             if (await technical.count()) {await openDetails(technical);await snap(label+'-source-context',{focus:technical});}
           }
         }
@@ -304,7 +307,7 @@ async function runViewport(size,project,pair,docs,items) {
       }
     });
     await task('normatives',async()=>{
-      await go(base+'/prepare');await visible(page.locator('.normatives-workspace'));
+      await tab(page,pending,'prepare');await visible(page.locator('.normatives-workspace'));
       await snap('normatives',{full:true});
       if (size.name==='desktop') {
         await snap('normative-registry',{focus:page.getByRole('heading',{name:'Локальный реестр',exact:true})});
@@ -313,6 +316,12 @@ async function runViewport(size,project,pair,docs,items) {
     await task('report',async()=>{
       await tab(page,pending,'report');
       await visible(page.locator('.report-cover'),20000);
+      const selection=page.getByLabel('Пара документов',{exact:true});
+      if (await selection.count()) {
+        await selection.selectOption(pair.tu_document_id+'|'+pair.znp_document_id);
+        await settle(page,pending);
+        await visible(page.locator('.report-cover'),20000);
+      }
       await snap('report',{full:true});
       const entry=page.locator('.pilot-report-entry').first();
       if (await entry.count()) {
