@@ -274,12 +274,30 @@ async function runViewport(size,project,pair,docs,items) {
       await search.fill('__audit_no_matching_requirement__');
       await visible(page.getByText('По фильтру требований не найдено.',{exact:true}));
       await snap('requirements-empty-filter',{focus:filter});
-      await search.fill('');await filter.selectOption('all');
+      await search.fill('');
+      const pendingItems=items.filter(i=>!i.is_confirmed_by_human || i.status==='needs_review');
+      const ready=pendingItems.filter(i=>{
+        const conditions=i.validation_details?.obligation_coverage || [];
+        return conditions.length>0 && conditions.every(c=>c.status==='fulfilled' && c.checked!==false);
+      });
+      await filter.selectOption('local_covered_pending');
+      await settle(page,pending);
+      assert.equal(await page.locator('.pilot-requirement').count(),ready.length,'Locally covered review queue');
+      await filter.selectOption('local_incomplete_pending');
+      assert.equal(await page.locator('.pilot-requirement').count(),pendingItems.length-ready.length,'Remaining review queue');
+      await filter.selectOption('all');
+      if (ready.length) {
+        await page.getByRole('button',{name:'Перейти к проверке',exact:true}).click();
+        await visible(page.locator('.pilot-requirement.expanded'));
+        assert.equal(await page.locator('.pilot-requirement.expanded').getAttribute('id'),
+          'req-'+ready[0].requirement.id,'Start review with locally covered requirement');
+        await snap('priority-review',{focus:page.locator('.pilot-requirement.expanded')});
+      }
       const ranked=[...items].sort((a,b)=>
         (b.validation_details?.obligation_coverage?.length||0)-(a.validation_details?.obligation_coverage?.length||0) ||
         (b.validation_details?.matches?.length||0)-(a.validation_details?.matches?.length||0));
       const first=items.find(i=>i.validation_details?.matches?.length>0) || items[0];
-      const selected=[first,ranked[0]].filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i);
+      const selected=[first,ranked.find(item=>ready.some(i=>i.id===item.id)) || ranked[0]].filter(Boolean).filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i);
       for (const [index,item] of selected.entries()) {
         const card=page.locator('[id="req-'+item.requirement.id+'"]');
         const toggle=card.locator('.pilot-requirement-toggle');
