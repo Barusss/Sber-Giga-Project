@@ -1,0 +1,176 @@
+import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
+import {AnalysisConfidence} from './AnalysisQuality'
+
+export const reviewStatusLabels: Record<Status,string> = {
+  fulfilled: 'Соответствует', missing: 'Не соответствует', needs_review: 'Требует решения',
+}
+const warningLabels: Record<string,string> = {
+  context_scope_requires_review: 'Уточнить область действия условия',
+  parent_scope_unresolved: 'Не определено родительское условие',
+  section_context_unresolved: 'Не определён раздел документа',
+  source_role_requires_review: 'Уточнить назначение исходного фрагмента',
+  appendix_scope_requires_review: 'Уточнить применимость приложения',
+  mixed_table_prose_scope_requires_review: 'Уточнить связь примечания с таблицей',
+  table_structure_unverified: 'Проверить структуру таблицы',
+  table_column_scope_unknown: 'Проверить принадлежность чисел столбцам',
+  engineering_params_unknown: 'Числовые параметры не подтверждены правилами',
+  tu_source_mapping_unverified: 'Проверить привязку к источнику ТУ',
+  ocr_numeric_operator_unverified: 'Сверить числовой знак с оригиналом',
+}
+export const warningLabel = (value:string) => warningLabels[value] || value
+export const relationLabel = (relation:string) => relation === 'supports'
+  ? 'Подтверждающая связь' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичная связь'
+type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
+type Condition = NonNullable<NonNullable<Item['validation_details']>['obligation_coverage']>[number]
+const conditionLabel = (condition:Condition) => condition.checked === false ? 'Не проверено' :
+  condition.status === 'fulfilled' ? 'Подтверждено локально' :
+  condition.status === 'uncovered' ? 'Доказательств не найдено' : 'Требует проверки'
+
+function Sources({sources, label}: {sources?:SourceExcerpt[];label:string}) {
+  if (!sources?.length) return null
+  return <details className="workspace-evidence-details">
+    <summary>{label} ({sources.length})</summary>
+    {sources.map((source,index) => <div key={source.fragment_id+'-'+index} className="pilot-source">
+      <small>Фрагмент {source.fragment_id.slice(0,8)}</small>
+      <p>{source.text}</p>
+    </div>)}
+  </details>
+}
+
+function MatchCard({match,tuText,selected}: {match:Match;tuText:string;selected:boolean}) {
+  return <div className="pilot-match">
+    <div className="pilot-line">
+      <strong>ЗнП · {match.clause_number}</strong>
+      <span className={'workspace-status '+(match.relation === 'supports' ? 'fulfilled' : match.relation === 'conflicts' ? 'missing' : 'needs_review')}>{relationLabel(match.relation)}</span>
+      {selected && <small className="muted">Выбрано при проверке условий</small>}
+    </div>
+    <div className="pilot-quote-grid">
+      <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote || 'Цитата не сохранена'}</blockquote></div>
+      <div><h4>Ответ в ЗнП · цитата</h4><blockquote>{match.quote || 'Цитата не сохранена'}</blockquote></div>
+    </div>
+    {match.reasoning && <p><strong>Объяснение ИИ:</strong> {match.reasoning}</p>}
+    {!!match.warnings?.length && <p className="pilot-caution">{match.warnings.map(warningLabel).join(' · ')}</p>}
+    {!!match.param_check?.mismatches?.length && <p className="pilot-caution">{match.param_check.mismatches.join('; ')}</p>}
+    <details className="workspace-evidence-details">
+      <summary>Полный текст и технические данные связи</summary>
+      <div className="pilot-quote-grid">
+        <div><h4>ТУ</h4><p>{tuText}</p></div>
+        <div><h4>ЗнП</h4><p>{match.atom_text || match.quote}</p></div>
+      </div>
+      <AnalysisConfidence scope="link" method="llm" score={match.model_confidence_available === false ? null : match.confidence}/>
+      {match.proposed_relation && <p>Предложение модели: {relationLabel(match.proposed_relation)}.</p>}
+      {typeof match.search_score === 'number' && <p>Рейтинг поиска: {Math.round(match.search_score*100)}% (не процент соответствия).</p>}
+      {match.source_phase && <p>Этап: {match.source_phase === 'targeted' ? 'Дополнительный поиск' : match.source_phase === 'matching' ? 'Основной поиск' : 'Контроль противоречий'}.</p>}
+      {match.fragment_id && <small>Источник ЗнП: {match.fragment_id}</small>}
+      <Sources sources={match.context_sources} label="Контекст ЗнП"/>
+    </details>
+  </div>
+}
+
+export function RequirementReviewCard({item,expanded,onToggle,editable,busy,decision,comment,onDecision,onComment,onSave}:{
+  item:Item;expanded:boolean;onToggle:()=>void;editable:boolean;busy:boolean;decision:Status;comment:string;
+  onDecision:(value:Status)=>void;onComment:(value:string)=>void;onSave:()=>void
+}) {
+  const d = item.validation_details
+  const conditions = d?.obligation_coverage || []
+  const matches = d?.matches || []
+  const local = conditions.filter(c => c.status === 'fulfilled' && c.checked !== false).length
+  const selectedIds = new Set(conditions.flatMap(c => c.evidence_ids || []))
+  const prioritized = matches.filter(m => m.relation === 'conflicts' || selectedIds.has(m.link_id || ''))
+  const primary = prioritized.length ? prioritized : matches.slice(0,1)
+  const remaining = matches.filter(m => !primary.includes(m))
+  const hasSourceBlock = d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete
+  const title = item.requirement.text.replace(/\s+/g,' ')
+  const pending = !item.is_confirmed_by_human || item.status === 'needs_review'
+  return <article className={'panel pilot-requirement '+(expanded ? 'expanded' : '')} id={'req-'+item.requirement.id}>
+    <button className="pilot-requirement-toggle" type="button" onClick={onToggle} aria-expanded={expanded}>
+      <div className="pilot-requirement-title">
+        <strong>ТУ · {item.requirement.clause_number}</strong>
+        <span className="pilot-title-text">{title}</span>
+      </div>
+      <div className="pilot-requirement-meta">
+        <span className={'workspace-status '+item.status}>{reviewStatusLabels[item.status]}</span>
+        {conditions.length > 0 && <small>{local}/{conditions.length} условий локально</small>}
+        <small>{matches.length} связей · {pending ? 'Нужно решение' : 'Решение сохранено'}</small>
+      </div>
+      <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
+    </button>
+    {expanded && <div className="pilot-requirement-body">
+      <div className="pilot-verdict">
+        <strong>{item.status === 'needs_review' ? 'Что нужно проверить' : 'Результат проверки'}</strong>
+        <p>{item.reasoning || 'Откройте доказательства и сопоставьте условия документов.'}</p>
+        {hasSourceBlock && <p>Локальные совпадения не означают итогового соответствия: не подтверждена полнота исходных документов.</p>}
+        {item.is_confirmed_by_human && <p>Решение инженера: {reviewStatusLabels[item.status]}{item.human_comment ? ' · '+item.human_comment : ''}.</p>}
+        {item.automatic_status && item.automatic_status !== item.status && <small>Автоматический результат: {reviewStatusLabels[item.automatic_status]}.</small>}
+      </div>
+      <section>
+        <h4>1. Что требует ТУ</h4>
+        <p className="pilot-full-text">{item.requirement.text}</p>
+        {item.requirement.section_path && <small className="muted">{item.requirement.section_path}</small>}
+        <Sources sources={item.requirement.sources} label="Исходные фрагменты ТУ"/>
+        <Sources sources={item.requirement.context_sources} label="Дополнительный контекст ТУ"/>
+      </section>
+      {conditions.length > 0 && <section>
+        <h4>2. Покрытие отдельных условий — {local} из {conditions.length}</h4>
+        <p className="muted">Это проверка содержания ТУ по найденным доказательствам, не итоговое решение по документам.</p>
+        {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
+          <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
+            <small>{condition.evidence_ids?.length || 0} выбранных связей</small></div>
+          <p>{condition.text}</p>
+          {condition.reasoning && <p className="muted">{condition.reasoning}</p>}
+          {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла покрытие' : 'не подтвердила покрытие или объект'}.</small>}
+          {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(warningLabel).join(' · ')}</p>}
+          {!!condition.obligation_param_check?.mismatches?.length && <p className="pilot-caution">{condition.obligation_param_check.mismatches.join('; ')}</p>}
+          {condition.obligation_scope_uncertain && <p className="pilot-caution">Не доказана область действия условия ТУ.</p>}
+          {!!condition.evidence_ids?.length && <details className="workspace-evidence-details">
+            <summary>Цитаты к этому условию</summary>
+            {condition.evidence_ids.map(id => {
+              const m = matches.find(match => match.link_id === id)
+              return m ? <blockquote key={id}>ЗнП {m.clause_number}: {m.quote}</blockquote> : <p key={id} className="muted">Связь не найдена в сохранённом снимке.</p>
+            })}
+          </details>}
+        </div>)}
+      </section>}
+      <section>
+        <h4>{conditions.length ? '3' : '2'}. Чем это подтверждается в ЗнП</h4>
+        {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={selectedIds.has(match.link_id || '')}/>) :
+          item.znp_quote ? <blockquote>{item.znp_quote}</blockquote> :
+            <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
+        {remaining.length > 0 && <details className="workspace-evidence-details">
+          <summary>Другие найденные связи ({remaining.length})</summary>
+          {remaining.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={false}/>)}
+        </details>}
+        {!!d?.items?.length && <details className="workspace-evidence-details">
+          <summary>Подтверждения по пунктам ({d.items.length})</summary>
+          {d.items.map(part => <div key={part.item_id}><p>{part.text} — {part.status}</p>
+            {part.evidence?.map((e,index) => <blockquote key={index}>ЗнП {e.clause_number}: {e.quote}</blockquote>)}</div>)}
+        </details>}
+      </section>
+      <section className="workspace-engineer">
+        <h4>Решение инженера</h4>
+        {editable ? <>
+          <p className="muted">Сопоставьте цитаты и условия, затем зафиксируйте решение по этому требованию.</p>
+          <div className="workspace-engineer-fields">
+            <label>Результат<select value={decision} disabled={busy} onChange={e => onDecision(e.target.value as Status)}>
+              {Object.entries(reviewStatusLabels).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+            </select></label>
+            <label>Комментарий<textarea rows={2} placeholder="Что подтверждено или что нужно уточнить" value={comment} disabled={busy} onChange={e => onComment(e.target.value)}/></label>
+            <button type="button" disabled={busy} onClick={onSave}>Сохранить решение</button>
+          </div>
+          {item.is_confirmed_by_human && <small className="workspace-confirmed">Решение сохранено</small>}
+        </> : <p className="muted">{item.is_confirmed_by_human ? 'Решение сохранено.' : 'Решение не сохранено.'} Этот результат доступен только для чтения.</p>}
+      </section>
+      <details className="workspace-evidence-details">
+        <summary>Техническая диагностика требования</summary>
+        <AnalysisConfidence method={item.method} score={item.method === 'llm' && item.automatic_status !== 'fulfilled' ? null : item.confidence_score}/>
+        {!!item.requirement.warnings?.length && <p>{item.requirement.warnings.map(warningLabel).join(' · ')}</p>}
+        <p>Основной поиск: {d?.primary_candidate_evaluations ?? 'нет данных'} проверок кандидатов. Дополнительный поиск: {d?.targeted_diagnostics?.checked ? 'выполнен' : 'нет завершённой проверки'}.</p>
+        {d?.targeted_diagnostics?.skip_reason && <p>Причина: {d.targeted_diagnostics.skip_reason}</p>}
+        {d?.candidate_limit_reached && <p>Достигнут лимит поиска кандидатов.</p>}
+        {d?.model_error && <p>{d.model_error}</p>}
+        {d?.contradiction_audit && <p>Контроль противоречий: {d.contradiction_audit.skipped_uncovered ? 'не запускался: условия не покрыты' :
+          d.contradiction_audit.complete ? 'завершён' : 'не завершён'}. Кандидатов проверено: {d.contradiction_audit.candidates_checked}; противоречий: {d.contradiction_audit.confirmed.length}; неоднозначных: {d.contradiction_audit.uncertain_atom_ids.length}; не проверено: {d.contradiction_audit.unreviewed_count ?? 'нет данных'}.</p>}
+      </details>
+    </div>}
+  </article>
+}
