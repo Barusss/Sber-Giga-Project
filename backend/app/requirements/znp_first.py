@@ -188,9 +188,17 @@ class ZnPFirstAgent:
         )
 
     def _judge_group(self, rows):
-        reply = self.ai.complete_json(
-            system_prompt=GROUP_PROMPT, user_prompt=encode_payload(rows),
-        )
+        try:
+            reply = self.ai.complete_json(
+                system_prompt=GROUP_PROMPT, user_prompt=encode_payload(rows),
+            )
+        except DeepSeekResponseError as exc:
+            if "truncated" not in str(exc).casefold():
+                raise
+            if len(rows) == 1:
+                return {}  # The existing atom-level path will retry this atom.
+            middle = len(rows) // 2
+            return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
         return split_reply(reply, [atom.id for atom, _, _ in rows])
 
     def _judge_targeted(
@@ -736,7 +744,7 @@ class ZnPFirstAgent:
                     })
                     break
                 atom_trace["model_checked"] = True
-                if self.grouped_matching and "role" in reply:
+                if self.grouped_matching and reply.get("role") in {"technical", "context", "metadata", "uncertain"} and isinstance(reply.get("role_reason"), str):
                     atom_trace["model_role"] = reply["role"]
                     atom_trace["model_role_reason"] = reply["role_reason"][:500]
                 # A valid model response is still AI analysis when it concludes
