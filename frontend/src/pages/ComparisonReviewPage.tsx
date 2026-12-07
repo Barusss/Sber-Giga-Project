@@ -416,7 +416,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           </div>
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
-              <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Единица итога — требование ТУ целиком. Условий внутри одного требования может быть несколько.</p></div>
+              <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Единица итога — требование ТУ целиком. Неподтверждённое требование не считается нарушением. Условий внутри требования может быть несколько.</p></div>
               <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>доля требований со статусом «Соответствует»</small></div>
             </div>
             <div className="pilot-metrics">
@@ -701,7 +701,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             busy={busy} decision={decisions[item.id] || item.status} comment={comments[item.id] ?? ''}
             onDecision={value => setDecisions(prev => ({...prev,[item.id]:value}))}
             onComment={value => setComments(prev => ({...prev,[item.id]:value}))}
-            onSave={() => void save(item)}/>)}
+            onSave={() => void save(item)}
+            onNext={pending.some(next => next.id !== item.id) ? () => focusRequirement((pending.find(next => next.id !== item.id))!.requirement.id) : undefined}/>)}
           {!filtered.length && <p className="muted">По фильтру требований не найдено.</p>}
           </>}
         </div>}
