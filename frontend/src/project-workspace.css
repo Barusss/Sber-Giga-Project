@@ -505,6 +505,9 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .pilot-verdict { background:#f3f7f9; border-radius:6px; padding:13px 15px; }
 .pilot-verdict p { margin:5px 0; }
 .pilot-full-text,.pilot-source p,.pilot-quote-grid p { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.6; }
+.pilot-match > summary { cursor:pointer; display:list-item; color:#36566a; }
+.pilot-match > summary > * { margin-right:8px; }
+.pilot-match[open] > summary { margin-bottom:12px; }
 .pilot-condition,.pilot-match { border:1px solid #e0e8ed; border-radius:7px; margin:8px 0; padding:13px; }
 .pilot-line { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin-bottom:8px; }
 .pilot-line small { color:#657d8d; font-size:12px; }
