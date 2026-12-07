@@ -170,8 +170,22 @@ def parse_detail(html: str, code: str, source_url: str) -> RegistryResult:
             return None
         return values[0]
 
-    designations = fields.get("Обозначение", []) + fields.get("Полное обозначение", [])
-    if not designations or any(normalize_code(value) != code for value in designations):
+    short_designations = fields.get("Обозначение", [])
+    full_designations = fields.get("Полное обозначение", [])
+    # Harmonized GOST cards may append a foreign standard in parentheses to
+    # their full designation. The domestic edition must still match exactly.
+    def matches_full(value: str) -> bool:
+        normalized = normalize_code(value)
+        if normalized == code:
+            return True
+        return standard_kind(code) == "gost" and bool(re.fullmatch(
+            re.escape(code) + r" \((?:МЭК|ИСО|IEC|ISO|EN)(?: (?:IEC|ISO))? \d+(?:[.:\-/]\d+)*\)",
+            normalized,
+        ))
+
+    if (not short_designations and not full_designations
+            or any(normalize_code(value) != code for value in short_designations)
+            or any(not matches_full(value) for value in full_designations)):
         raise RegistryError("Official card registration differs from its heading")
     replacement = unique_field("Обозначение заменяющего")
     return RegistryResult(
