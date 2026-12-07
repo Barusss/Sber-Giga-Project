@@ -70,3 +70,23 @@ def test_different_network_calculation_rows_not_conflicts():
         "Шины 110 кВ, после ввода установки | 22,8 | 26,3",
         "Шины 110 кВ, после ввода установки | 25,8 | 29,3",
     )
+
+
+def test_legacy_tabbed_contents_only_if_exact_body_heading_exists():
+    from app.requirements.extraction import verified_toc_metadata_ids
+
+    def fragment(i, text, block):
+        return Fragment(id=str(i), document_id="doc", page=1, position=i,
+                        text=text, block_type=block, section_path=None)
+    fragments = [
+        fragment(1, "Содержание", "toc"),
+        fragment(2, "1. Общие положения\t2", "toc"),
+        fragment(3, "Приложение А. Ссылочные документы\t5", "paragraph"),
+        fragment(4, "1. Общие положения", "heading"),
+        fragment(5, "1.1. Предусмотреть защиту.", "paragraph"),
+        fragment(6, "Приложение А. Ссылочные документы", "heading"),
+        fragment(7, "Предусмотреть напряжение\t110", "paragraph"),
+    ]
+    assert verified_toc_metadata_ids(fragments) == {"2","3"}
+    assert "3" not in {fid for clause in extract_clauses(fragments) for fid in clause.fragment_ids}
+    assert not verified_toc_metadata_ids(fragments[3:])
