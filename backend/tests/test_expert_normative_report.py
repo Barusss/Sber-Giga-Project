@@ -91,8 +91,10 @@ def test_report_grouping_persistence_provenance_and_review(client, monkeypatch):
     url = f"/api/v1/projects/{project_id}/normative-report"
     assert client.get(url).status_code == 200
     before = client.get(url).json()
-    assert before["total"] == 4
-    assert before["unverified"] == 4
+    # The stored IEC fact is intentionally excluded from the expert report.
+    assert before["total"] == 3
+    assert before["unverified"] == 3
+    assert all(not item["code"].startswith(("IEC", "EN")) for item in before["items"])
     assert all(item["checked_at"] is None for item in before["items"])
     assert all(item["reason"] == "not_yet_verified" for item in before["items"])
 
@@ -101,8 +103,9 @@ def test_report_grouping_persistence_provenance_and_review(client, monkeypatch):
     assert checked.status_code == 200, checked.text
     report = client.get(url).json()
     assert (report["total"], report["requires_attention"], report["informative"],
-            report["unverified"], report["active"]) == (4, 1, 1, 1, 1)
+            report["unverified"], report["active"]) == (3, 1, 1, 0, 1)
     by_code = {item["code"]: item for item in report["items"]}
+    assert not any(code.startswith(("IEC", "EN")) for code in by_code)
     normative = by_code["ГОСТ 29322-92"]
     assert normative["section"] == "requires_attention"
     assert normative["source_url"].startswith("https://protect.gost.ru/gost/details/")
@@ -122,12 +125,6 @@ def test_report_grouping_persistence_provenance_and_review(client, monkeypatch):
     assert informative["section"] == "informative"
     assert informative["finding"]["severity"] == "info"
     assert by_code["ГОСТ 30804.4.30-2013"]["section"] == "active"
-    international = by_code["IEC 61000-4-30:2008"]
-    assert international["section"] == "unverified"
-    assert international["checked_at"] is None
-    assert international["attempted_at"] is not None
-    assert international["reason"] == "unsupported_or_incomplete_designation"
-    assert international["source_url"] is None
 
     review_id = normative["finding"]["id"]
     res = client.patch(f"/api/v1/findings/{review_id}/review",
@@ -141,7 +138,7 @@ def test_report_grouping_persistence_provenance_and_review(client, monkeypatch):
     assert again.status_code == 200
     assert again.json()["findings_created"] == 0
     persisted = client.get(url).json()
-    assert persisted["total"] == 4
+    assert persisted["total"] == 3
     assert next(i for i in persisted["items"] if i["code"] == "ГОСТ 29322-92")["finding"]["review_status"] == "accepted"
 
 
@@ -160,7 +157,7 @@ def test_offline_local_first_and_forced_refresh_preserve_source(client, monkeypa
     assert ordinary.json()["findings_created"] == 0
     report = client.get(f"/api/v1/projects/{project_id}/normative-report").json()
     assert (report["active"], report["requires_attention"],
-            report["informative"], report["unverified"]) == (1, 1, 1, 1)
+            report["informative"], report["unverified"]) == (1, 1, 1, 0)
     for item in report["items"]:
         if item["status"] == "unknown":
             assert item["checked_at"] is None
@@ -219,7 +216,7 @@ def test_report_filters_one_document_without_mixing_other_uploads(client, monkey
     endpoint = f"/api/v1/projects/{project_id}/normative-report"
     combined = client.get(endpoint)
     assert combined.status_code == 200
-    assert combined.json()["total"] == 5
+    assert combined.json()["total"] == 4
     assert combined.json()["selected_document_id"] is None
 
     first = client.get(endpoint, params={"document_id": first_id})
@@ -228,7 +225,7 @@ def test_report_filters_one_document_without_mixing_other_uploads(client, monkey
     assert first_report["selected_document_id"] == first_id
     assert (first_report["total"], first_report["requires_attention"],
             first_report["informative"], first_report["unverified"],
-            first_report["active"]) == (4, 1, 1, 1, 1)
+            first_report["active"]) == (3, 1, 1, 0, 1)
     assert {item["document_id"] for item in first_report["items"]} == {first_id}
     assert next(x for x in first_report["items"] if x["code"] == "ГОСТ 29322-92")["finding"]
 

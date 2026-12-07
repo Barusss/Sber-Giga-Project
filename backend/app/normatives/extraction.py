@@ -24,12 +24,16 @@ MAX_CANDIDATES = 500
 # normalization, otherwise a cited edition is silently truncated (e.g.
 # "ГОСТ 29322­92" instead of "ГОСТ 29322-92").
 HYPHEN_CHARS = "‐‑‒–—―−\u00ad\\-"
+# Standalone IEC/EN documents are not verified by Rosstandart and would only
+# inflate the normative list and its statistics. ГОСТ IEC / ГОСТ Р МЭК remain
+# supported because they are Russian standards with a different prefix.
+IGNORED_REFERENCE_PATTERN = re.compile(r"^(?:IEC|EN)(?:\s|/|$)")
 
 REFERENCE_PATTERN = re.compile(
     rf"(?<![\w])(?:"
     rf"ГОСТ(?:\s+Р)?(?:\s+(?:ИСО|МЭК|ISO|IEC))?\s+\d+(?:[.]\d+){{0,5}}"
     rf"(?:\s*[{HYPHEN_CHARS}]\s*\d{{2,4}})?"
-    rf"|СП\s+\d+(?:[.]\d+){{1,5}}"
+    rf"|СП\s+\d+(?:\s*[.]\s*\d+){{1,5}}(?:\s*[{HYPHEN_CHARS}]\s*\d{{4}})?"
     rf"|СНиП\s+\d+(?:[.{HYPHEN_CHARS}]\d+){{1,5}}"
     rf"|(?:ISO|IEC|EN)\s+\d+(?:[.{HYPHEN_CHARS}]\d+){{0,5}}(?::\d{{4}})?"
     rf"|ПУЭ"
@@ -38,6 +42,12 @@ REFERENCE_PATTERN = re.compile(
 )
 GOST_EDITION_PATTERN = re.compile(
     r"^(ГОСТ(?: Р)?(?: (?:ИСО|МЭК|ISO|IEC))? \d+(?:\.\d+){0,5})(?:-(\d{2,4}))?$"
+)
+# SP designations carry their year as the final dot-separated group
+# (СП 48.13330.2019). A bare base (СП 48.13330) can be merged with the only
+# edition cited in the same document, exactly like a GOST without a year.
+SP_EDITION_PATTERN = re.compile(
+    r"^(СП \d+(?:\.\d+){1,4}?)(?:[.-](\d{4}))?$"
 )
 SECTION_PATTERN = re.compile(
     r"(?mi)^[^\S\r\n]*(?P<heading>"
@@ -56,7 +66,7 @@ INLINE_BIBLIOGRAPHY_PATTERN = re.compile(
 )
 
 SYSTEM_PROMPT = (
-    "Проверь нормативные ссылки в техническом документе. "
+    "Проверь нормативные ссылки (ГОСТ, СП, СНиП и другие) в техническом документе. "
     "Верни один JSON-объект: {\"selected\":[0,2]}. "
     "Выбирай номера кандидатов, являющихся реальными ссылками на нормативы "
     "в нормативных разделах, тексте требований и справочном аппарате. "
@@ -84,27 +94,63 @@ class ExtractionResult(BaseModel):
 def normalize_code(value: str) -> str:
     value = re.sub(r"[‐‑‒–—―−\u00ad]", "-", value)
     value = " ".join(value.upper().split())
-    return re.sub(r"\s*-\s*", "-", value)
+    value = re.sub(r"\s*-\s*", "-", value)
+    if value.startswith("СП "):
+        value = re.sub(r"\s*\.\s*", ".", value)
+        if re.fullmatch(r"СП \d+(?:\.\d+){1,4}-\d{4}", value):
+            prefix, year = value.rsplit("-", 1)
+            value = f"{prefix}.{year}"
+    return value
+
+
+def is_ignored_reference(value: str) -> bool:
+    """Standalone IEC/EN references are intentionally excluded from the registry UI."""
+    if not isinstance(value, str):
+        return False
+    return bool(IGNORED_REFERENCE_PATTERN.match(normalize_code(value)))
+
+
+def first_supported_reference(text: str):
+    """Return the first designation that is not an ignored foreign standard."""
+    for match in REFERENCE_PATTERN.finditer(text):
+        if not is_ignored_reference(match.group(0)):
+            return match
+    return None
+
 
 def enrich_candidate_code(quote: str, context: str) -> str:
-    """Recover a year only when an explicit edition suffix follows the GOST quote."""
+    """Recover an edition suffix only when it directly follows the quote.
+
+    GOST editions use a hyphen (ГОСТ 29322-92); SP editions append the year as
+    another dot-separated group (СП 48.13330.2019), which PDF extraction may
+    split onto the next line.
+    """
     normalized = normalize_code(quote)
     base, year = edition_base(normalized)
-    if year is not None or not base.startswith("ГОСТ"):
+    if year is not None:
         return normalized
-    match = re.search(
-        re.escape(quote) + rf"\s*[{HYPHEN_CHARS}]\s*(\d{{2,4}})(?!\d)",
-        context, re.IGNORECASE,
-    )
-    if match:
-        return normalize_code(f"{quote}-{match.group(1)}")
+    if base.startswith("ГОСТ"):
+        match = re.search(
+            re.escape(quote) + rf"\s*[{HYPHEN_CHARS}]\s*(\d{{2,4}})(?!\d)",
+            context, re.IGNORECASE,
+        )
+        if match:
+            return normalize_code(f"{quote}-{match.group(1)}")
+    elif base.startswith("СП "):
+        match = re.search(
+            re.escape(quote) + rf"\s*(?:[.]|[{HYPHEN_CHARS}])\s*(\d{{4}})(?!\d)",
+            context, re.IGNORECASE,
+        )
+        if match:
+            return normalize_code(f"{quote}.{match.group(1)}")
     return normalized
 
 
 def edition_base(code: str) -> tuple[str, str | None]:
-    match = GOST_EDITION_PATTERN.fullmatch(code)
-    if match:
-        return match.group(1), match.group(2)
+    for pattern in (GOST_EDITION_PATTERN, SP_EDITION_PATTERN):
+        match = pattern.fullmatch(code)
+        if match:
+            return match.group(1), match.group(2)
     return code, None
 
 
@@ -125,10 +171,14 @@ def edition_index(candidates: list[dict], facts: list[Fact]) -> dict[str, set[st
 def canonical_code(code: str, editions: dict[str, set[str]]) -> str:
     code = normalize_code(code)
     base, year = edition_base(code)
+    # SP always separates the year with a dot. Older extraction could emit
+    # "СП 104.13330-2011", which is not an official designation and must be
+    # rewritten even when the year is already present.
+    separator = "." if base.startswith("СП ") else "-"
     if year is not None:
-        return code
+        return f"{base}{separator}{year}"
     if len(editions.get(base, set())) == 1:
-        return f"{base}-{next(iter(editions[base]))}"
+        return f"{base}{separator}{next(iter(editions[base]))}"
     return code
 
 
@@ -174,13 +224,15 @@ def find_candidates(chunks: list[Chunk]) -> tuple[list[dict], dict[str, str]]:
                 section = section_after(section, markers[cursor].group("heading"))
                 cursor += 1
             quote = match.group(0)
+            if is_ignored_reference(quote):
+                continue
             if fragment.text.strip() == quote.strip():
                 continue
             start = max(0, match.start() - 110)
             end = min(len(fragment.text), match.end() + 110)
             candidates.append({
                 "id": len(candidates), "fragment_id": fragment.id, "page": fragment.page,
-                "code": enrich_candidate_code(quote, fragment.text[start:end]),
+                "code": enrich_candidate_code(quote, fragment.text[match.start():end]),
                 "quote": quote, "section": section, "context": fragment.text[start:end],
             })
             if len(candidates) > MAX_CANDIDATES:
@@ -193,17 +245,19 @@ def find_candidates(chunks: list[Chunk]) -> tuple[list[dict], dict[str, str]]:
 
 def own_standard_code(document: Document, chunks: list[Chunk]) -> str | None:
     """Treat a heading as the document's own identifier only with cover evidence."""
-    match = REFERENCE_PATTERN.search(document.filename)
+    match = first_supported_reference(document.filename)
     if match:
         return normalize_code(match.group(0))
     if not chunks or chunks[0].page_start != 1:
         return None
     cover = chunks[0].text[:700]
     # Do not treat an adjective such as "стандартные напряжения" as a cover
-    # marker; only a standalone word "СТАНДАРТ" (or the official phrase) counts.
-    if not re.search(r"\bСТАНДАРТ\b", cover.upper()):
+    # marker; only a standalone word "СТАНДАРТ"/"СВОД ПРАВИЛ" (or the official
+    # phrase) counts. SP documents never contain the word "СТАНДАРТ" on the
+    # cover, so both designation families need their own marker.
+    if not re.search(r"\b(?:СТАНДАРТ|СВОД\s+ПРАВИЛ)\b", cover.upper()):
         return None
-    match = REFERENCE_PATTERN.search(cover)
+    match = first_supported_reference(cover)
     if match and match.start() < 450:
         return normalize_code(match.group(0))
     return None
@@ -228,6 +282,7 @@ def reconcile_old_facts(
         if fact.extraction_version in {OLD_EXTRACTION_VERSION, EXTRACTION_VERSION}
         and fact.review_status == ReviewStatus.pending
         and isinstance(fact.value, dict) and isinstance(fact.value.get("code"), str)
+        and not is_ignored_reference(fact.value["code"])
     ]
     grouped: dict[str, list[Fact]] = {}
     merged = removed_self = updated = 0

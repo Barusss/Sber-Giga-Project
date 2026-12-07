@@ -14,6 +14,7 @@ type CheckedStandard = {
   pages: number[]
   reason: string | null
   source: string | null
+  registry_kind?: 'gost' | 'sp' | null
 }
 
 type VerificationReport = {
@@ -344,9 +345,9 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   return (
     <div className="normatives-workspace">
       <header className="page-heading">
-        <h1>{projectId ? 'Нормативные ссылки' : 'ГОСТ и НТД'}</h1>
-        <p className="muted">Извлечение ссылок и проверка по локальному реестру с возможностью
-          обновления из Росстандарта. Источник и дата официального подтверждения показываются отдельно.</p>
+        <h1>{projectId ? 'Нормативные ссылки' : 'ГОСТ, СП и НТД'}</h1>
+        <p className="muted">Извлечение ссылок на ГОСТ, СП и НТД и проверка по локальному реестру с возможностью
+          обновления из Росстандарта. Источник и дата официального подтверждения показываются отдельно. Самостоятельные IEC/EN не входят в статистику этого реестра.</p>
       </header>
 
       {/* СЕКЦИЯ АНАЛИЗА ДОКУМЕНТА */}
@@ -504,7 +505,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <form onSubmit={handleSubmit} className="normative-edit-form">
           <label>Обозначение
             <input value={code} onChange={e => setCode(e.target.value)}
-              placeholder="Например, ГОСТ 32144-2013" required disabled={!!editId}/>
+              placeholder="Например, ГОСТ 32144-2013 или СП 48.13330.2019" required disabled={!!editId}/>
           </label>
           <label>Наименование
             <input value={title} onChange={e => setTitle(e.target.value)}

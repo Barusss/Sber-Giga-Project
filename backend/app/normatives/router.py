@@ -5,7 +5,9 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.models import Normative, Document, Project, ReviewState, NormativeVerification, Finding
-from app.normatives.extraction import ExtractionResult, extract_normative_facts, normalize_code
+from app.normatives.extraction import (
+    ExtractionResult, extract_normative_facts, is_ignored_reference, normalize_code,
+)
 from app.normatives.verification import (
     DEFAULT_STANDARDS_BATCH, MAX_STANDARDS_BATCH, VerificationReport, check_document_standards,
 )
@@ -40,12 +42,17 @@ def list_normatives(
     if status:
         query = query.where(Normative.status == status)
     
-    return db.scalars(query.order_by(Normative.code)).all()
+    return [
+        row for row in db.scalars(query.order_by(Normative.code)).all()
+        if not is_ignored_reference(row.code)
+    ]
 
 
 @router.post("", response_model=NormativeOut, status_code=201)
 def add_normative(payload: NormativeCreate, db: Session = Depends(get_db)):
     """Добавить новый норматив в реестр."""
+    if is_ignored_reference(payload.code):
+        raise HTTPException(422, "Ссылки IEC и EN не поддерживаются")
     code = normalize_code(payload.code)
     if any(normalize_code(item) == code for item in db.scalars(select(Normative.code))):
         raise HTTPException(409, "Норматив с таким обозначением уже существует")

@@ -182,3 +182,58 @@ def test_pair_migration_preserves_human_decisions_and_backfills_provenance(tmp_p
         assert conn.execute("SELECT human_override_status FROM requirement_verifications WHERE id='scoped'").fetchone()[0] == 'fulfilled'
         assert conn.execute("SELECT normative_extraction_completed FROM documents WHERE id='tu'").fetchone()[0] == 0
     run_alembic(database, 'downgrade', '0007')
+
+
+def test_upgrade_preserves_legacy_iec_en_and_gost_evidence(tmp_path):
+    import json
+    database = tmp_path / "iec_en.sqlite3"
+    run_alembic(database, "upgrade", "0011")
+    time = datetime.now(timezone.utc).isoformat()
+    with sqlite3.connect(database) as conn:
+        conn.execute("INSERT INTO projects (id, name, state, created_at) VALUES (?, ?, ?, ?)",
+                     ("p", "Normative history", "draft", time))
+        conn.execute("""INSERT INTO documents
+                     (id, project_id, kind, filename, stored_path, mime_type, created_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                     ("d", "p", "other", "doc.pdf", "/tmp/doc.pdf", "application/pdf", time))
+        conn.execute("INSERT INTO fragments (id, document_id, page, position, text) VALUES (?, ?, ?, ?, ?)",
+                     ("f", "d", 1, 0, "IEC 61000-4-30:2008 and ГОСТ 29322-92"))
+        for fact_id, code in [
+            ("f-iec", "IEC 61000-4-30:2008"),
+            ("f-en", "EN 12464-1:2011"),
+            ("f-gost", "ГОСТ 29322-92"),
+        ]:
+            conn.execute("""INSERT INTO facts
+                         (id, document_id, fact_type, value, extraction_version,
+                          review_status, created_at)
+                         VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                         (fact_id, "d", "normative_reference",
+                          json.dumps({"code": code, "reference_kind": "normative"}),
+                          "deepseek-normative-v2", "pending", time))
+            conn.execute("""INSERT INTO fact_evidence
+                         (id, fact_id, fragment_id, quote) VALUES (?, ?, ?, ?)""",
+                         ("e-" + fact_id, fact_id, "f", code))
+        for verification_id, code in [
+            ("v-iec", "IEC 61000-4-30:2008"),
+            ("v-gost", "ГОСТ 29322-92"),
+        ]:
+            conn.execute("""INSERT INTO normative_verifications
+                         (id, document_id, code, reference_kind, status, attempted_at)
+                         VALUES (?, ?, ?, ?, ?, ?)""",
+                         (verification_id, "d", code, "normative", "unknown", time))
+
+    run_alembic(database, "upgrade", "head")
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchone()[0] == "0015"
+        codes = [json.loads(row[0])["code"] for row in conn.execute("SELECT value FROM facts")]
+        assert set(codes) == {"IEC 61000-4-30:2008", "EN 12464-1:2011", "ГОСТ 29322-92"}
+        assert conn.execute(
+            "SELECT COUNT(*) FROM fact_evidence WHERE fact_id IN ('f-iec', 'f-en')"
+        ).fetchone()[0] == 2
+        assert conn.execute(
+            "SELECT COUNT(*) FROM fact_evidence WHERE fact_id='f-gost'"
+        ).fetchone()[0] == 1
+        verification_codes = [
+            row[0] for row in conn.execute("SELECT code FROM normative_verifications")
+        ]
+        assert set(verification_codes) == {"IEC 61000-4-30:2008", "ГОСТ 29322-92"}

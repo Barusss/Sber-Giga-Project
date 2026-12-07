@@ -37,7 +37,7 @@ const sourceLabel=(item:Standard)=>{
  return 'Не подтверждено'
 }
 const unknownLabel=(reason:string|null)=>{
- if(reason==='unsupported_or_incomplete_designation')return 'Данный вид обозначения пока не поддерживается реестром ГОСТ'
+ if(reason==='unsupported_or_incomplete_designation')return 'Обозначение неполное или не поддерживается реестром ГОСТ и СП'
  if(reason==='official_verification_unavailable')return 'Не удалось подтвердить сведения на официальном сайте'
  if(reason==='exact_official_card_not_found')return 'Точная карточка стандарта не найдена'
  if(reason==='not_yet_verified')return 'После обновления требуется повторная проверка актуальности'
@@ -307,7 +307,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     </a>)}
    </nav>
    {report.items.some(item=>item.reason==='not_yet_verified')&&<p className="report-warning">
-    Для части документов нет сохранённой проверки. Перейдите в «ГОСТ и НТД» и повторно проверьте их ID: результаты предыдущей версии реестра не содержат даты проверки.
+    Для части документов нет сохранённой проверки. Выберите нужный документ в разделе «Нормативные ссылки» и выполните проверку по реестру ГОСТ и СП.
    </p>}
    {groups.map(group=>{
     const items=report.items.filter(item=>item.section===group.key)
