@@ -575,3 +575,11 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .projects-workspace .workspace-table td:first-child { overflow-wrap:anywhere; }
   .pilot-history-notice { width:100%; }
 }
+
+.pilot-report-exports { position:relative; font-size:12px; }
+.pilot-report-exports > summary { cursor:pointer; padding:9px 12px; border:1px solid #ccd9e2; border-radius:6px; background:white; }
+.pilot-report-exports[open] { display:grid; gap:6px; }
+.pilot-report-metrics { grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0; }
+@media (max-width:760px) {
+  .pilot-report-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
