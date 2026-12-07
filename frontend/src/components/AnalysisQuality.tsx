@@ -29,6 +29,8 @@ export type AnalysisTrace = {
     degraded: boolean
   }
   degraded?: boolean
+  primary_matching_mode?: 'atomic'|'grouped'
+  grouped_matching?: {requests_planned:number; atoms_batched:number; candidate_entries:number; unique_candidates:number; atomic_retries:number}|null
   ai_evaluated_requirements?: number
   proposed_links?: number
   validated_links?: number
@@ -69,6 +71,8 @@ export type AnalysisTrace = {
     context_sources?: Array<{fragment_id:string; text:string; page?:number|null}>
     warnings?: string[]
     model_checked: boolean
+    model_role?: 'technical'|'context'|'metadata'|'uncertain'|null
+    model_role_reason?: string|null
     outcome?: string
     targeted_checked?: boolean
     audit_checked?: boolean
