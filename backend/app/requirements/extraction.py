@@ -220,6 +220,80 @@ def verified_toc_metadata_ids(fragments: Sequence[Fragment]) -> set[str]:
     return result
 
 
+def verified_cover_caption_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Recognize only bounded nominal cover captions, never a whole preamble.
+
+    A voltage label is administrative only if an explicit delivery-voltage
+    parameter in a body table independently repeats the same value.
+    Unknown layouts, differing values and additional conditions stay reviewable.
+    """
+    ordered = sorted(fragments, key=lambda f: (f.page, f.position))
+    titles = {"технические условия", "задание на проектирование"}
+    title_indices = [i for i, f in enumerate(ordered)
+                     if f.text.strip().casefold() in titles]
+    if len(title_indices) != 1:
+        return set()
+    start = title_indices[0]
+    toc = next((i for i in range(start + 1, len(ordered))
+                if ordered[i].block_type == "toc"
+                and ordered[i].text.strip().casefold() in {"содержание", "оглавление"}), None)
+    if toc is None or start + 4 >= toc:
+        return set()
+    body = next((i for i in range(toc + 1, len(ordered))
+                 if ordered[i].block_type == "heading"
+                 and _HEADING_NUMBER_RE.match(ordered[i].text.strip())), None)
+    if body is None:
+        return set()
+    subtitle, name, caption, code = ordered[start + 1:start + 5]
+    # No OCR or unverified table rows may be exempted by a title-like string.
+    if any(f.block_type != "paragraph" or f.bbox or f.extraction_method == "ocr"
+           or f.section_path for f in (subtitle, name, caption, code)):
+        return set()
+    if not re.fullmatch(r"«[^»\n]+»", name.text.strip()):
+        return set()
+    if not re.fullmatch(r"(?:шифр|код)\s+объекта\s*:\s*[\w./-]+", code.text.strip(), re.I):
+        return set()
+    if not re.fullmatch(
+        r"на\s+(?:технологическое\s+присоединение|строительство|реконструкцию|модернизацию)\s+"
+        r"(?:генерирующей\s+установки|объекта(?:\s+капитального\s+строительства)?|электростанции)",
+        subtitle.text.strip(), re.I,
+    ):
+        return set()
+    result = {subtitle.id}
+    voltage = re.fullmatch(
+        r"технологическое\s+присоединение\s+к\s+электрическим\s+сетям\s+"
+        r"(\d+(?:[.,]\d+)?)\s*кВ", caption.text.strip(), re.I,
+    )
+    if voltage is None:
+        return result
+
+    # Only explicit column values with a delivery-voltage label qualify.
+    # Do not equate any occurrence of 110 kV with the connection voltage.
+    from decimal import Decimal
+    values = set()
+    for row in ordered[body:]:
+        if (row.block_type != "table_row" or row.extraction_method == "ocr"
+                or not (row.container_id or "").startswith("docx-table-")):
+            continue
+        cells = [c.strip() for c in row.text.split("|")]
+        if len(cells) == 4 and cells[0].isdigit():
+            cells = cells[1:]
+        if len(cells) != 3:
+            continue
+        label, unit, value = cells
+        if not re.fullmatch(
+            r"(?:номинальное\s+напряжение|класс\s+напряжения(?:\s+схемы)?)\s+выдачи\s+мощности",
+            label, re.I,
+        ):
+            continue
+        if unit.casefold() != "кв" or not re.fullmatch(r"\d+(?:[.,]\d+)?", value):
+            return result
+        values.add(Decimal(value.replace(",", ".")))
+    if values == {Decimal(voltage[1].replace(",", "."))}:
+        result.add(caption.id)
+    return result
+
+
 def blank_signature_table_ids(fragments: Sequence[Fragment]) -> set[str]:
     """Only proven Word tables of job labels and empty signature/date slots."""
     tables: dict[str, list[Fragment]] = {}
