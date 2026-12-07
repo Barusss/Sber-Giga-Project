@@ -90,3 +90,49 @@ def test_legacy_tabbed_contents_only_if_exact_body_heading_exists():
     assert verified_toc_metadata_ids(fragments) == {"2","3"}
     assert "3" not in {fid for clause in extract_clauses(fragments) for fid in clause.fragment_ids}
     assert not verified_toc_metadata_ids(fragments[3:])
+
+
+def test_cover_captions_require_proven_boundaries_and_matching_delivery_voltage():
+    from app.requirements.extraction import verified_cover_caption_ids
+
+    def fragment(i, text, block="paragraph", section=None, table=None):
+        return Fragment(id=str(i), document_id="doc", page=1, position=i,
+                        text=text, block_type=block, section_path=section,
+                        container_id=table)
+
+    fragments = [
+        fragment(0, "ТЕХНИЧЕСКИЕ УСЛОВИЯ"),
+        fragment(1, "на технологическое присоединение генерирующей установки"),
+        fragment(2, "«Новая электростанция»"),
+        fragment(3, "Технологическое присоединение к электрическим сетям 220 кВ"),
+        fragment(4, "Шифр объекта: ТУ-42"),
+        fragment(5, "Содержание", "toc"),
+        fragment(6, "1. Основные параметры\t2", "toc"),
+        fragment(7, "1. Основные параметры", "heading", "1. Основные параметры"),
+        fragment(8, "№ | Параметр | Ед. изм. | Значение", "table_row",
+                 "1. Основные параметры", "docx-table-1"),
+        fragment(9, "1 | Номинальное напряжение выдачи мощности | кВ | 220",
+                 "table_row", "1. Основные параметры", "docx-table-1"),
+    ]
+    assert verified_cover_caption_ids(fragments) == {"1", "3"}
+    ledger = source_coverage_ledger(fragments, [])
+    assert {row["fragment_id"] for row in ledger["records"]
+            if row["reason"] == "verified_cover_caption"} == {"1", "3"}
+    # A different cover voltage is not disposable metadata.
+    fragments[9].text = "1 | Номинальное напряжение выдачи мощности | кВ | 110"
+    assert verified_cover_caption_ids(fragments) == {"1"}
+    assert "3" in source_coverage_ledger(fragments, [])["unclassified_fragment_ids"]
+    # The same numeric value of another engineering parameter is insufficient.
+    fragments[9].text = "1 | Номинальное напряжение генератора | кВ | 220"
+    assert verified_cover_caption_ids(fragments) == {"1"}
+    fragments[9].text = "1 | Класс напряжения схемы выдачи мощности | кВ | 220"
+    assert verified_cover_caption_ids(fragments) == {"1", "3"}
+    extra = fragment(10, "2 | Номинальное напряжение выдачи мощности | кВ | 110",
+                     "table_row", "1. Основные параметры", "docx-table-1")
+    assert verified_cover_caption_ids([*fragments, extra]) == {"1"}
+    assert not verified_cover_caption_ids([f for f in fragments if f.id != "5"])
+    fragments[1].text += " только при наличии резерва"
+    assert not verified_cover_caption_ids(fragments)
+    fragments[1].text = "на строительство генерирующей установки"
+    fragments[3].extraction_method = "ocr"
+    assert not verified_cover_caption_ids(fragments)
