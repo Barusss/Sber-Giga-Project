@@ -36,7 +36,7 @@ function WorkspaceStart({projectId}: {projectId: string}) {
   const hasTu = documents.some(doc => doc.kind === 'tu')
   const hasZnp = documents.some(doc => doc.kind === 'znp')
   if (!hasTu || !hasZnp) return <Navigate to="documents" replace/>
-  if (!pairs.length || pairs.some(pair => pair.status !== 'reviewed')) {
+  if (!pairs.length || pairs.some(pair => pair.status !== 'reviewed' || (pair.latest?.stats.needs_review ?? 0) > 0)) {
     return <Navigate to="comparisons" replace/>
   }
   return <Navigate to="report" replace/>
