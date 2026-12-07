@@ -1,10 +1,11 @@
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, func
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.models import Finding, Project, ReviewState, ReviewStatus, Document
 from app.core.models import Chunk, DocumentKind, Fact, NormativeVerification, RequirementVerification, TURequirement, RequirementAnalysis
-from app.normatives.extraction import normalize_code
+from app.normatives.extraction import is_ignored_reference, normalize_code
+from app.normatives.verification import is_ignored_legacy_finding
 from app.core.schemas import FindingCreate, FindingOut, FindingReview
 from app.reports.normative_report import NormativeReport, build_normative_report
 from app.reports.requirements_report import build_requirements_report
@@ -86,10 +87,15 @@ def approve_project(project_id: str, db: Session = Depends(get_db)):
             raise HTTPException(409, "Complete normative extraction before approval")
         checked = set(db.scalars(select(NormativeVerification.code).where(
             NormativeVerification.document_id == document.id)))
-        if any(normalize_code(f.value.get("code", "")) not in checked for f in facts):
+        if any(
+            normalize_code(f.value.get("code", "")) not in checked
+            for f in facts if not is_ignored_reference(f.value.get("code", ""))
+        ):
             raise HTTPException(409, "Complete normative verification before approval")
-    pending = db.scalar(select(func.count()).select_from(Finding).where(Finding.project_id == project_id, Finding.review_status == ReviewStatus.pending))
-    if pending:
+    pending = db.scalars(select(Finding).where(
+        Finding.project_id == project_id, Finding.review_status == ReviewStatus.pending
+    )).all()
+    if any(not is_ignored_legacy_finding(finding) for finding in pending):
         raise HTTPException(409, "All findings must be reviewed before approval")
     project.state = ReviewState.approved
     db.commit()

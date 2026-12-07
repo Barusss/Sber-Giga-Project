@@ -26,8 +26,9 @@ from app.requirements.tools import (
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
-    build_obligations, assess_coverage, all_obligations_covered,
+    build_obligations, assess_coverage, all_obligations_covered, blocking_coverage_warnings,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
+    parameter_scope_disjoint, operating_mode_conflict,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -54,6 +55,12 @@ def _identity_names_only(text: str) -> bool:
     remaining = " ".join(text.split()).strip(" .;,")
     if not remaining:
         return False
+    # Explicit standalone branch labels are identification only, including
+    # labels without a repeated legal-entity name.
+    from app.requirements.atomization import is_identity_preamble
+    from types import SimpleNamespace
+    if is_identity_preamble((SimpleNamespace(text=text),)):
+        return True
     while remaining:
         match = _ENTITY_NAME_ONLY_RE.match(remaining)
         if match is None:
@@ -127,8 +134,8 @@ class ZnPFirstAgent:
         self.batch_size = batch_size
         self.max_batches = max_batches
         self.targeted_enabled = targeted_enabled
-        if not 1 <= parallelism <= 50:
-            raise ValueError("parallelism must be between 1 and 50")
+        if not 1 <= parallelism <= 100:
+            raise ValueError("parallelism must be between 1 and 100")
         self.parallelism = parallelism
         self._fragments_by_id = None
         self._znp_document_id = None
@@ -433,7 +440,9 @@ class ZnPFirstAgent:
                     or (required_type and type_status != "match")
                     or not scope_consistent):
                 relation = "partial"
-        if relation == "conflicts" and (params["comparison_status"] != "mismatch"
+        if relation == "conflicts" and (parameter_scope_disjoint(requirement.text, atom.text)
+                or operating_mode_conflict(requirement.text, atom.text)
+                or params["comparison_status"] != "mismatch"
                 or (required_type and (type_status == "unknown" or warnings
                                        or requirement.warnings))):
             # Semantic opposition may be real, but Python cannot certify it.
@@ -1267,7 +1276,20 @@ class ZnPFirstAgent:
                 and not conflicts
                 and audit["complete"]
                 and all(row.get("checked", False) for row in obligation_checks)
-                and not any(entry.get("warnings") for entry in matches)
+                # Only selected evidence can establish coverage. Warnings on
+                # unrelated partial matches do not invalidate independently
+                # checked evidence; conflicts and source completeness still
+                # have their own mandatory gates.
+                and not any(blocking_coverage_warnings(entry)
+                            for entry in matches
+                            if entry["link_id"] in approved_evidence_ids
+                            or entry.get("proposed_relation") in {"supports", "conflicts"})
+                # A demoted contradiction is not proof of absence of a
+                # contradiction. Leave semantically plausible opposition
+                # for explicit review rather than silently accepting it.
+                and not any(entry.get("proposed_relation") == "conflicts"
+                            and entry.get("scope_consistent", True)
+                            for entry in matches)
             )
             status = RequirementStatus.fulfilled if complete else RequirementStatus.needs_review
             if conflicts:
@@ -1288,6 +1310,7 @@ class ZnPFirstAgent:
                 "matches": matches + audit["confirmed"],
                 "obligations": [row.as_dict() for row in obligations[requirement.id]],
                 "obligation_coverage": obligation_checks,
+                "local_obligations_covered": all_obligations_covered(obligation_checks),
                 "coverage_check": coverage,
                 "param_check": params,
                 "targeted_search": targeted_results[requirement.id],

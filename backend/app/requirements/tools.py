@@ -136,9 +136,11 @@ _UNIT_SRC = (
     r"|(?:[кКмМ][вВ][тТ]|[Мм][вВ][аА])\s*[·*x×]\s*ч"
     r"|(?:тыс\.?\s*)?(?:м3|м³|л)\s*/\s*(?:ч|с|мин)"
     r"|(?:[кКмМ]?[вВ][тТ])"
+    r"|(?:[кКмМ]?[вВ][аА][рР])"
     r"|(?:[кКмМ]?[вВ][аА])"
     r"|(?:[кК][вВ])"
     r"|В"
+    r"|(?:[кКмМ]?А\s*[·*×]\s*√\s*[сС])"
     r"|(?:[кКмМ]?А)"
     r"|(?:[кКмМ]?[оО]м)"
     r"|(?:мкс|мс|мин|сут(?:ок|ки)?|дней|день|дн|ч|с)"
@@ -453,6 +455,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
         value: str,
         unit_raw: str,
         start: int,
+        *, strict: bool = False,
     ) -> None:
         unit = _canonical_unit(unit_raw)
         if not unit or unit in _EXCLUDED_CONSTRAINT_UNITS:
@@ -466,6 +469,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
         seen.add(key)
         found.append({
             "comparison": comparison,
+            "strict": strict,
             "value": value,
             "unit": unit,
             "unit_display": _normalize_space(unit_raw),
@@ -494,6 +498,7 @@ def _extract_constraints(text: str) -> list[dict[str, Any]]:
             _normalize_number(match.group("value")),
             match.group("unit"),
             match.start(),
+            strict=bool(re.match(r"^(?:более|менее|выше|ниже)\b", match.group("op"), re.I)),
         )
 
     for item in _extract_table_constraints(text):
@@ -594,6 +599,7 @@ def _constraint_values_match(left: dict[str, Any], right: dict[str, Any]) -> boo
     return (
         left["comparison"] == right["comparison"]
         and left["value"] == right["value"]
+        and (not left.get("strict") or right.get("strict", False))
     )
 
 
@@ -961,8 +967,15 @@ def tool_search_znp_clauses(
     query_embedding: list[float] | None = None,
     clause_embeddings: list[list[float]] | None = None,
     semantic_weight: float = 0.6,
+    *,
+    allow_empty_query: bool = False,
 ) -> list[dict[str, Any]]:
-    """Ищет релевантные пункты ЗнП; без embeddings работает как раньше."""
+    """Ищет релевантные пункты ЗнП; без embeddings работает как раньше.
+
+    Only explicit fallback callers may retain zero-score candidates when
+    lexical normalization leaves no search terms. An empty query is never
+    positive evidence.
+    """
     norm_query = _strip_clause_number(query).lower().replace("ё", "е")
     query_tokens = _search_tokens(norm_query)
     semantic_available = bool(
@@ -970,7 +983,7 @@ def tool_search_znp_clauses(
         and clause_embeddings is not None
         and len(clause_embeddings) == len(znp_clauses)
     )
-    if not query_tokens and not semantic_available:
+    if not query_tokens and not semantic_available and not allow_empty_query:
         return []
 
     query_constraints = _extract_search_parameters(_strip_clause_number(query))
@@ -1101,7 +1114,8 @@ def _verification_text(text: str) -> str:
         for i, cell in enumerate(cells):
             if i <= labels[0]:
                 continue
-            interval = _VERIFICATION_RANGE_RE.fullmatch(_normalize_typography(cell))
+            cell = _normalize_typography(cell)
+            interval = _VERIFICATION_RANGE_RE.fullmatch(cell)
             scalar = re.fullmatch(
                 r"(?:(?i:" + _COMPARISON_SRC + r")\s*)?[+-]?" + _NUMBER_VALUE_RE
                 + r"(?:\s*±\s*" + _NUMBER_VALUE_RE + r")?", cell,
@@ -1357,12 +1371,106 @@ def _verification_voltage(text: str) -> set[tuple[str, str]]:
             for value, kv, _ in _VOLTAGE_RE.findall(text)}
 
 
+def _unbound_table_numbers(text):
+    """A voltage in a row label does not prove its other numeric columns.
+
+    Only a single standalone value with a single explicitly separated
+    recognized unit is bound by the existing scalar-row normalizer.
+    Multi-column or unitless values need verified column semantics.
+    """
+    for line in _normalize_typography(text).splitlines():
+        if "|" not in line:
+            continue
+        cells = [cell.strip() for cell in line.split("|")]
+        if (len(cells) >= 3 and re.fullmatch(r"\d+", cells[0])
+                and re.search(r"[а-яa-z]", cells[1], re.I)
+                and not _verification_table_unit(cells[1])):
+            cells = cells[1:]
+        values = [cell for cell in cells if re.fullmatch(_SIGNED_NUMBER, cell)
+                  or (match := _VERIFICATION_RANGE_RE.fullmatch(cell)) and not match.group("unit")
+                  or (match := _TABLE_OP_VALUE_RE.fullmatch(cell)) and not match.group("unit")]
+        if values and (len(values) != 1
+                       or sum(_verification_table_unit(cell) for cell in cells) != 1):
+            return True
+    return False
+
+
+def _explicit_bound_values(requirement, text):
+    """Compare a threshold to stated scalar values, not other limits.
+
+    The semantic model still decides whether the whole obligation is met.
+    Require meaningful shared parameter words and identical explicit object
+    identifiers; never accept a bare number, interval endpoint or approximate
+    value as the measured/projected scalar.
+    """
+    if requirement["comparison"] not in {"min", "max"}:
+        return []
+    expected = requirement["context_tokens"]
+    if not expected:
+        return []
+    result = []
+    for line in _mask_intervals(text).splitlines():
+        # A table with explicit units also has normalized scalar lines.
+        # The original row must not create spurious scalar candidates.
+        if "|" in line:
+            continue
+        line = _strip_clause_number(line)
+        limits = [m.span() for m in _SINGLE_CONSTRAINT_RE.finditer(line)]
+        for match in _VERIFICATION_QUANTITY_RE.finditer(line):
+            if any(lo <= match.start() < hi for lo, hi in limits):
+                continue
+            if _canonical_unit(match.group("unit")) != requirement["unit"]:
+                continue
+            prefix = line[:match.start()].rstrip()
+            if re.search(r"(?:" + _COMPARISON_SRC
+                         + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
+                         prefix, re.I):
+
+                continue
+            context, tokens = _constraint_context(line, match.start())
+            shared = expected & tokens
+            if len(shared) < 2:
+                continue
+            # IDs of equipment, not numeric values or dimension symbols.
+            ids = lambda value: set(re.findall(r"(?<!\w)[а-яёa-z]{1,8}-\d+(?:[-/]\d+)*(?!\w)", value.casefold()))
+            if ids(requirement["context"]) != ids(context):
+                continue
+            # Numerical compatibility cannot overcome opposite operating
+            # modes or explicit prohibitions.
+            from app.requirements.coverage import semantic_scope_conflict
+            if semantic_scope_conflict(requirement["context"], context):
+                continue
+            result.append(Decimal(_normalize_number(match.group("value"))))
+    return list(dict.fromkeys(result))
+
+
+def _bound_satisfied(requirement, value):
+    limit = Decimal(requirement["value"])
+    if requirement["comparison"] == "min":
+        return value > limit if requirement.get("strict") else value >= limit
+    return value < limit if requirement.get("strict") else value <= limit
+
+
+_IP_CODE_RE = re.compile(r"(?<!\w)IP\s*([0-6X][0-9X](?:[A-D])?(?:[HMSW])?)(?!\w|[.,]\d)", re.I)
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     mismatches: list[str] = []
     mismatch_types: list[str] = []
+    unbound_table_values = _unbound_table_numbers(tu_text)
+    if unbound_table_values:
+        mismatches.append("Числовые ячейки таблицы не привязаны к проверенным единицам и столбцам")
+        mismatch_types.append("table_column_scope_unknown")
     tu_text = _verification_text(tu_text)
     znp_text = _verification_text(znp_text)
+    tu_ip = {value.upper() for value in _IP_CODE_RE.findall(tu_text)}
+    znp_ip = {value.upper() for value in _IP_CODE_RE.findall(znp_text)}
+    if tu_ip and tu_ip != znp_ip:
+        # IP digits describe different tests; do not infer an ordering or
+        # equivalence from numerical magnitude alone.
+        mismatches.append("Степень защиты IP не подтверждена тем же обозначением")
+        mismatch_types.append("object_scope_unknown" if znp_ip else "missing")
     tu_ranges = _verification_ranges(tu_text)
     znp_ranges = _verification_ranges(znp_text)
     tu_tolerances = _verification_tolerances(tu_text)
@@ -1446,8 +1554,19 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if not contextual and not requirement["context_tokens"]:
             contextual = same_unit
         if not contextual:
-            mismatches.append(_constraint_missing_message(requirement))
-            mismatch_types.append("missing")
+            values = _explicit_bound_values(requirement, znp_text)
+            if values:
+                # A mixture of satisfying and violating candidates is not a
+                # positive result: their assignment to objects is unresolved.
+                outcomes = [_bound_satisfied(requirement, value) for value in values]
+                if all(outcomes):
+                    continue
+                mismatches.append("Явное значение не подтверждает числовое ограничение: "
+                                  + _constraint_text(requirement))
+                mismatch_types.append("mismatch" if not any(outcomes) else "object_scope_unknown")
+            else:
+                mismatches.append(_constraint_missing_message(requirement))
+                mismatch_types.append("missing")
         elif not any(
             _constraint_values_match(requirement, candidate)
             for candidate in contextual
@@ -1490,7 +1609,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         ):
             object_uncertain = True
         own_candidates = [q for q in candidates if q["object"] == required["object"]]
-        if required["object"] and own_candidates and not tu_ranges and not any(
+        is_bound = any(c["unit"] == required["unit"] and c["value"] == required["value"]
+                       for c in tu_constraints)
+        if required["object"] and own_candidates and not tu_ranges and not is_bound and not any(
             q["value"] == required["value"] for q in own_candidates
         ):
             mismatches.append("Различается параметр конкретного объекта: " + str(required["object"]))
@@ -1529,16 +1650,16 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         mismatches.append('Срок службы/действия не подтверждён в своей области применения')
         mismatch_types.append('mismatch' if results and all(r == 'mismatch' for r in results)
                               else 'lifetime_scope_unknown')
-    checked = bool(tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
+    checked = bool(tu_ip or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
                    or tu_codes or tu_ranges or tu_quantities or tu_tolerances or tu_lifetimes)
     comparison_status = "match"
     if not checked or mismatches:
         comparison_status = "unknown"
     if "mismatch" in mismatch_types and not object_uncertain:
         comparison_status = "mismatch"
-    numeric_required = bool(tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
+    numeric_required = bool(unbound_table_values or tu_ip or tu_power or tu_volt or tu_cat or tu_acc or tu_constraints
                             or tu_ranges or tu_quantities or tu_tolerances or tu_lifetimes)
-    numeric_extracted = numeric_required
+    numeric_extracted = numeric_required and not unbound_table_values
     if not checked:
         remaining = _ORDER_DATE_RE.sub(" ", _strip_clause_number(tu_text))
         remaining = _EQUIPMENT_DESIGNATION_RE.sub(' ', remaining)
@@ -1547,7 +1668,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         remaining = re.sub(r'(?m)^\s*\d+(?:\.\d+)*\s*\|(?=\s*[А-ЯЁA-Za-zа-яё][^|]{3,}\|)', '', remaining)
         for pattern in _IDENTIFIER_PATTERNS:
             remaining = pattern.sub(" ", remaining)
-        numeric_required = bool(re.search(r"\d", remaining))
+        numeric_required = unbound_table_values or bool(re.search(r"\d", remaining))
     return {
         "params_match": comparison_status == "match",
         "comparison_status": comparison_status,
@@ -1564,6 +1685,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         "mismatch_types": mismatch_types,
         "extracted": {
             "tu": {
+                "protection_codes": sorted(tu_ip),
                 "power": list(tu_power),
                 "voltage": list(tu_volt),
                 "category": list(tu_cat),
@@ -1578,6 +1700,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
                 "lifetimes": tu_lifetimes,
             },
             "znp": {
+                "protection_codes": sorted(znp_ip),
                 "power": list(znp_power),
                 "voltage": list(znp_volt),
                 "category": list(znp_cat),

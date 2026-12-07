@@ -37,7 +37,9 @@ class Settings(BaseSettings):
     requirements_semantic_atomization_enabled: bool = False
     requirements_source_recovery_enabled: bool = False
     requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
-    requirements_llm_parallelism: int = Field(default=1, ge=1, le=50)
+    requirements_llm_parallelism: int = Field(default=1, ge=1, le=100)
+    # Resumable per-operation token budget (not a provider billing guarantee).
+    requirements_llm_token_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     requirements_llm_targeted_calls: int = Field(default=35, ge=0)
 
     # Optional local semantic channel; without the model the analysis uses lexical search.

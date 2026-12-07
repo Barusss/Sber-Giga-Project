@@ -59,6 +59,40 @@ class RequirementRetriever:
             if vectors is None:
                 degradation_reason = status.get("reason") or "semantic vectors unavailable"
             channels = ["lexical", "semantic"] if vectors is not None else ["lexical"]
+            # Tokenless literal sources (e.g. isolated values or short labels)
+            # must not silently bypass the mandatory first matching pass.
+            # Only on an empty ranking, try original source context; if that
+            # also yields no terms, keep a bounded, explicitly degraded
+            # source-order/parameter ranking. The actual atom text and all
+            # provenance stay unchanged in the model prompt.
+            if not ranked and self.requirements:
+                context = [
+                    getattr(atom, "section_path", None),
+                    *(source.get("text", "") for source in
+                      _serialize_sources(getattr(atom, "context_sources", ()) or ())),
+                ]
+                context_query = "\n".join(
+                    value for value in [actual_query, *context]
+                    if isinstance(value, str) and value.strip()
+                )
+                if context_query != actual_query:
+                    ranked = tool_search_znp_clauses(
+                        context_query, self.requirements,
+                        top_k=len(self.requirements),
+                        semantic_weight=self.semantic_weight,
+                    )
+                if ranked:
+                    channels = ["lexical_context_fallback"]
+                    degradation_reason = "empty primary ranking; searched source context"
+                else:
+                    ranked = tool_search_znp_clauses(
+                        actual_query, self.requirements,
+                        top_k=len(self.requirements),
+                        semantic_weight=self.semantic_weight,
+                        allow_empty_query=True,
+                    )
+                    channels = ["unranked_source_fallback"]
+                    degradation_reason = "no searchable terms; bounded fallback candidates"
             self._last_ranking = (ranking_key, ranked, status, degradation_reason, channels)
         candidates = []
         for item in ranked[offset:offset + self.batch_size]:

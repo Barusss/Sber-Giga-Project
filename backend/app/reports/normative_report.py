@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.models import (
     Document, Fact, FactEvidence, Finding, NormativeVerification, Project, ReviewStatus,
 )
-from app.normatives.extraction import normalize_code
+from app.normatives.extraction import is_ignored_reference, normalize_code
 from app.normatives.verification import FINDING_TYPE, finding_key
 from app.core.schemas import DocumentOut
 
@@ -146,7 +146,7 @@ def build_normative_report(db: Session, project: Project, document_id: str | Non
         if not isinstance(fact.value, dict):
             continue
         raw_code = fact.value.get("code")
-        if isinstance(raw_code, str) and raw_code.strip():
+        if isinstance(raw_code, str) and raw_code.strip() and not is_ignored_reference(raw_code):
             key = (fact.document_id, normalize_code(raw_code))
             grouped.setdefault(key, []).append(fact)
 

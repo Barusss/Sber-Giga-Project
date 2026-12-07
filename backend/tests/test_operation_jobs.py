@@ -58,6 +58,70 @@ def create_project(client):
     return response.json()["id"]
 
 
+def test_budget_pause_requires_higher_limit_and_keeps_job_resumable(ops_client, monkeypatch):
+    from app.core.models import OperationJob, ComparisonLLMCheckpoint
+    from app import operations
+
+    project_id = create_project(ops_client)
+    with operations.SessionLocal() as db:
+        job = OperationJob(
+            project_id=project_id, kind="comparison", status="paused",
+            stage="budget_paused", params={"pair_ids": [], "llm_token_budget": 1000},
+            message="budget paused",
+        )
+        db.add(job)
+        db.flush()
+        db.add(ComparisonLLMCheckpoint(
+            job_id=job.id, fingerprint="d" * 64, phase="matching", status="sent",
+            attempts=1, tokens_reserved=100, tokens_in_flight=100,
+            reserved_attempts=1,
+        ))
+        db.commit()
+        job_id = job.id
+    submitted = []
+    monkeypatch.setattr(operations._workers, "submit", lambda callback, ident: submitted.append(ident))
+    url = f"/api/v1/projects/{project_id}/operations/{job_id}/resume"
+    assert ops_client.post(url, json={}).status_code == 422
+    assert ops_client.post(url, json={"llm_token_budget": 1000}).status_code == 422
+    assert ops_client.post(url, json={"llm_token_budget": 2000}).status_code == 409
+    response = ops_client.post(url, json={
+        "llm_token_budget": 2000, "accept_replay_risk": True,
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "queued"
+    assert response.json()["checkpoint"]["token_budget"] == 2000
+    assert response.json()["checkpoint"]["tokens_reserved"] == 0
+    assert response.json()["checkpoint"]["tokens_uncertain"] == 100
+    assert submitted == [job_id]
+
+
+def test_budget_pause_is_not_failed_or_completed(ops_client, monkeypatch):
+    from app.core.models import OperationJob
+    from app.requirements.checkpoints import ComparisonTokenBudget
+    from app import operations
+
+    project_id = create_project(ops_client)
+    with operations.SessionLocal() as db:
+        job = OperationJob(
+            project_id=project_id, kind="comparison", status="queued",
+            stage="queued", params={"pair_ids": [], "llm_token_budget": 1000},
+            message="queued",
+        )
+        db.add(job)
+        db.commit()
+        job_id = job.id
+    def stop_for_budget(*args):
+        raise ComparisonTokenBudget("Budget reached")
+    monkeypatch.setattr(operations, "_run_comparisons", stop_for_budget)
+    operations._worker(job_id)
+    with operations.SessionLocal() as db:
+        job = db.get(OperationJob, job_id)
+        assert job.status == "paused"
+        assert job.stage == "budget_paused"
+        assert job.result is None
+        assert job.completed_at is None
+
+
 def create_document(client, project_id, kind, monkeypatch):
     monkeypatch.setattr(
         "app.documents.router.extract_blocks",

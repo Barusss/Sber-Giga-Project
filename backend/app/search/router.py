@@ -83,7 +83,13 @@ def list_facts(document_id: str, fact_type: str | None = None, db: Session = Dep
     facts = db.scalars(stmt.order_by(Fact.created_at, Fact.id).options(
         selectinload(Fact.evidence).selectinload(FactEvidence.fragment)
     )).all()
-    return [fact_out(fact) for fact in facts]
+    from app.normatives.extraction import is_ignored_reference
+    return [
+        fact_out(fact) for fact in facts
+        if not (fact.fact_type == "normative_reference"
+                and isinstance(fact.value, dict)
+                and is_ignored_reference(fact.value.get("code")))
+    ]
 
 
 @router.post("/documents/{document_id}/facts", response_model=FactOut, status_code=201)

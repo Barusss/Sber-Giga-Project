@@ -16,7 +16,9 @@ export type Operation = {
   atom_id?: string|null
   run_id?: string|null
   pause_requested?: boolean
-  checkpoint?: {saved:number;uncertain:number;requests_attempted:number;by_phase:Record<string,number>}|null
+  checkpoint?: {saved:number;uncertain:number;requests_attempted:number;by_phase:Record<string,number>;
+    tokens_used:number;tokens_reserved:number;tokens_uncertain:number;token_budget:number;
+    token_budget_warning:boolean;unaccounted_attempts:number}|null
   progress_current: number|null
   progress_total: number|null
   error: string|null
@@ -45,7 +47,7 @@ type ContextValue = {
   upload: (data: FormData) => Promise<Operation>
   cancel: (id: string) => Promise<void>
   pause: (id: string) => Promise<void>
-  resume: (id: string, acceptReplayRisk?: boolean) => Promise<void>
+  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number) => Promise<void>
 }
 
 async function listJobs(base: string): Promise<Operation[]> {
@@ -138,9 +140,9 @@ export function OperationsProvider({projectId, children}: {
     await reload()
   }
 
-  async function resume(id: string, acceptReplayRisk = false) {
+  async function resume(id: string, acceptReplayRisk = false, tokenBudget?: number) {
     await request(`${base}/${id}/resume`,
-      json('POST', {accept_replay_risk:acceptReplayRisk}))
+      json('POST', {accept_replay_risk:acceptReplayRisk, llm_token_budget:tokenBudget}))
     await reload()
   }
 
@@ -290,8 +292,10 @@ function OperationRow({job, cancel, pause, resume}: {
   job: Operation
   cancel: (id: string) => Promise<void>
   pause: (id: string) => Promise<void>
-  resume: (id: string, acceptReplayRisk?: boolean) => Promise<void>
+  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number) => Promise<void>
 }) {
+  const [budgetInput, setBudgetInput] = useState('')
+  const [resumeError, setResumeError] = useState('')
   const working = active(job)
   const knownProgress = job.progress_current !== null && job.progress_total !== null
     && job.progress_total > 0
@@ -311,13 +315,36 @@ function OperationRow({job, cancel, pause, resume}: {
         {description && <span>{description}</span>}
       </div>
       <p>{job.error || job.message}</p>
-      {(working || job.status === 'paused') && isComparison && <ComparisonProgress job={job}/>}
-      {canControl && job.checkpoint && <p className="muted">
+      {(working || job.status === 'paused') && isComparison && job.stage !== 'budget_paused'
+        && <ComparisonProgress job={job}/>}
+      {canControl && job.checkpoint && <details className="workspace-evidence-details"><summary>Расход и сохранённые ответы</summary><p className="muted">
         Сохранено ответов DeepSeek: {job.checkpoint.saved}.
         Выполнено платных попыток: {job.checkpoint.requests_attempted}.
         {job.checkpoint.uncertain > 0 &&
           ` Запросов с неопределённым результатом: ${job.checkpoint.uncertain}.`}
-      </p>}
+      </p>
+      <div className="operation-token-budget">
+        <p>Токены: использовано фактически {job.checkpoint.tokens_used.toLocaleString('ru-RU')};
+          зарезервировано для запросов {job.checkpoint.tokens_reserved.toLocaleString('ru-RU')};
+          расход не определён {job.checkpoint.tokens_uncertain.toLocaleString('ru-RU')};
+          бюджет {job.checkpoint.token_budget.toLocaleString('ru-RU')}.</p>
+        {job.checkpoint.token_budget_warning && <p role="alert">
+          Достигнуто не менее 80% бюджета с учётом резервов и неопределённого расхода.
+        </p>}
+        {job.checkpoint.unaccounted_attempts > 0 && <p role="alert">
+          Старых запросов без данных о токенах: {job.checkpoint.unaccounted_attempts}.
+          Безопасное продолжение этого запуска невозможно.
+        </p>}
+      </div></details>}
+      {canControl && job.checkpoint?.token_budget_warning && <p role="alert">Достигнуто не менее 80% бюджета с учётом резервов. Подробнее в расходе.</p>}
+      {canControl && (job.checkpoint?.unaccounted_attempts || 0) > 0 && <p role="alert">Есть запросы без учёта токенов. Продолжение заблокировано.</p>}
+      {job.status === 'paused' && job.stage === 'budget_paused' && job.checkpoint &&
+        <label className="operation-budget-control">Новый бюджет токенов
+          <input type="number" min={job.checkpoint.token_budget + 1} max={1000000000}
+            value={budgetInput} onChange={event => setBudgetInput(event.target.value)}
+            placeholder={String(job.checkpoint.token_budget + 1)}/>
+        </label>}
+      {resumeError && <p role="alert">{resumeError}</p>}
       {working && !isComparison && <div className="operation-progress" role="progressbar"
         aria-label={titles[job.kind]}
         aria-valuemin={percentage !== null ? 0 : undefined}
@@ -338,13 +365,24 @@ function OperationRow({job, cancel, pause, resume}: {
       onClick={() => void pause(job.id)}>Пауза</button>}
     {(job.status === 'paused' || job.status === 'failed') && canControl && <>
       <button type="button" className="secondary operation-cancel"
+        disabled={(job.checkpoint?.unaccounted_attempts || 0) > 0}
         onClick={() => {
           const risk = (job.checkpoint?.uncertain || 0) > 0
           if (risk && !window.confirm(
             'Последний ответ не сохранён: DeepSeek мог обработать и списать оплату. ' +
             'Повторить такой запрос и продолжить сверку?'
           )) return
-          void resume(job.id, risk)
+          let nextBudget: number|undefined
+          if (job.stage === 'budget_paused') {
+            nextBudget = Number(budgetInput)
+            if (!Number.isSafeInteger(nextBudget) || nextBudget <= (job.checkpoint?.token_budget || 0)
+                || nextBudget > 1000000000) {
+              setResumeError('Укажите новый бюджет больше текущего, не более 1 000 000 000.')
+              return
+            }
+          }
+          setResumeError('')
+          void resume(job.id, risk, nextBudget).catch(error => setResumeError(String(error)))
         }}>Продолжить</button>
       {job.status === 'paused' && <button type="button" className="secondary operation-cancel"
         onClick={() => void cancel(job.id)}>Завершить без продолжения</button>}
@@ -359,10 +397,12 @@ export function OperationsPanel() {
   const completed = operations.filter(job => !active(job) && job.status !== 'paused')
   const [expanded, setExpanded] = useState(false)
   const [dismissed, setDismissed] = useState<string[]>([])
-  const visibleDone = completed.filter(job => !dismissed.includes(job.id)).slice(0, 1)
+  // Successful completed work belongs in history; failed jobs still need
+  // an obvious recovery action. Do not cover the main task with old banners.
+  const failed = completed.filter(job => job.status === 'failed' && !dismissed.includes(job.id)).slice(0,1)
   if (loading) return null
-  if (!current.length && !paused.length && !visibleDone.length && !connectionError) return null
-  return <section className="operations-panel" aria-label="Процессы проекта">
+  if (!current.length && !paused.length && !completed.length && !connectionError) return null
+  return <section className="operations-panel pilot-operations" aria-label="Процессы проекта">
     {connectionError && <div className="operation-connection">
       Не удалось обновить статусы операций. Повторное подключение выполняется автоматически.
     </div>}
@@ -370,16 +410,16 @@ export function OperationsPanel() {
       pause={pause} resume={resume}/>)}
     {paused.map(job => <OperationRow key={job.id} job={job} cancel={cancel}
       pause={pause} resume={resume}/>)}
-    {!current.length && !paused.length && visibleDone.map(job => <div className="operation-finished" key={job.id}>
+    {!current.length && !paused.length && failed.map(job => <div className="operation-finished" key={job.id}>
       <OperationRow job={job} cancel={cancel} pause={pause} resume={resume}/>
       <button type="button" className="operation-dismiss" onClick={() => setDismissed(
         previous => [...previous, job.id]
-      )} aria-label="Скрыть завершённую операцию">Закрыть</button>
+      )} aria-label="Скрыть ошибку операции">Закрыть</button>
     </div>)}
-    {completed.length > 1 && <div className="operation-history">
+    {completed.length > 0 && <div className="operation-history">
       <button type="button" className="operation-history-toggle"
         onClick={() => setExpanded(!expanded)} aria-expanded={expanded}>
-        {expanded ? 'Скрыть историю операций' : 'История операций'}
+        {expanded ? 'Скрыть историю операций' : 'История операций ('+completed.length+')'}
       </button>
       {expanded && <div className="operation-history-items">
         {completed.slice(0, 10).map(job =>

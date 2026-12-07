@@ -1,5 +1,5 @@
 export type AnalysisTrace = {
-  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number}
+  tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number; remaining_unreviewed_count?: number; remaining_unreviewed_fragment_ids?: string[]; unclassified_fragment_ids?: string[]}
   source_coverage?: {
     schema: string
     total_fragments: number
@@ -14,8 +14,10 @@ export type AnalysisTrace = {
     downgraded_fulfilled?: number
     verdict_policy?: string
     model_reviewed_count?: number
+    remaining_unreviewed_count?: number
+    remaining_unreviewed_fragment_ids?: string[]
   }
-  source_recovery?: {planned: number; reviewed: number; recovered_tu: number; recovered_znp: number; secondary_znp: number}
+  source_recovery?: {roles?: Record<string,string>; planned: number; reviewed: number; recovered_tu: number; recovered_znp: number; secondary_znp: number}
   atomization?: {
     mode: string
     clauses_total: number
@@ -188,7 +190,7 @@ export function AnalysisFallbackNotice({trace, items}: {
     : noValidatedLinks
       ? 'DeepSeek предложил связи, но ни одна не прошла проверку цитат'
       : trace?.degraded
-        ? 'ИИ-анализ выполнен не полностью'
+        ? 'Результат содержит ограничения проверки'
         : 'Часть требований не проходила анализ ИИ'
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>

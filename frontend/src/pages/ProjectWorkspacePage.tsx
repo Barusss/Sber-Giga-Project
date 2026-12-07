@@ -9,10 +9,10 @@ import {ComparisonReviewPage} from './ComparisonReviewPage'
 import {OperationsPanel, OperationsProvider} from '../operations/OperationsPanel'
 
 const tabs = [
-  {key: 'documents', title: 'Документы'},
-  {key: 'prepare', title: 'Подготовка'},
-  {key: 'comparisons', title: 'Сверки'},
-  {key: 'report', title: 'Отчёт'},
+  {key: 'documents', title: '1. Документы'},
+  {key: 'comparisons', title: '2. Сверка ТУ и ЗнП'},
+  {key: 'prepare', title: '3. Нормативные ссылки'},
+  {key: 'report', title: '4. Итоговый отчёт'},
 ]
 
 type Overview = {documents: Document[]; pairs: ComparisonPair[]}
@@ -36,7 +36,7 @@ function WorkspaceStart({projectId}: {projectId: string}) {
   const hasTu = documents.some(doc => doc.kind === 'tu')
   const hasZnp = documents.some(doc => doc.kind === 'znp')
   if (!hasTu || !hasZnp) return <Navigate to="documents" replace/>
-  if (!pairs.length || pairs.some(pair => pair.status !== 'reviewed')) {
+  if (!pairs.length || pairs.some(pair => pair.status !== 'reviewed' || (pair.latest?.stats.needs_review ?? 0) > 0)) {
     return <Navigate to="comparisons" replace/>
   }
   return <Navigate to="report" replace/>

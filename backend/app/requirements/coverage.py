@@ -96,6 +96,31 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 """
 
 
+def blocking_coverage_warnings(entry):
+    # This warning belongs to the whole-clause parameter check. Coverage
+    # independently checks parameters against the individual obligation.
+    # All source, layout, scope and unknown warning types still fail closed.
+    return [warning for warning in entry.get("warnings", [])
+            if warning != "engineering_params_unknown"]
+
+
+def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
+    return {
+        "tu_requirement": {"id": requirement.id, "text": requirement.text,
+                           "context_sources": requirement.context_sources},
+        "obligation": obligation.as_dict(),
+        "evidence": [{
+            "link_id": entry["link_id"],
+            "clause_number": entry["clause_number"],
+            "tu_quote": entry["tu_quote"],
+            "znp_quote": entry["quote"],
+            "znp_text": entry["atom_text"],
+            "context_sources": entry.get("context_sources", []),
+            "warnings": entry.get("warnings", []),
+        } for entry in supports[:max_evidence]],
+    }
+
+
 def assess_coverage(
     requirement: TURequirement,
     obligation: TUObligation,
@@ -116,20 +141,7 @@ def assess_coverage(
             "reasoning": "Нет подтверждающих доказательств",
             "checked": True,
         }
-    payload = {
-        "tu_requirement": {"id": requirement.id, "text": requirement.text,
-                           "context_sources": requirement.context_sources},
-        "obligation": obligation.as_dict(),
-        "evidence": [{
-            "link_id": entry["link_id"],
-            "clause_number": entry["clause_number"],
-            "tu_quote": entry["tu_quote"],
-            "znp_quote": entry["quote"],
-            "znp_text": entry["atom_text"],
-            "context_sources": entry.get("context_sources", []),
-            "warnings": entry.get("warnings", []),
-        } for entry in supports[:max_evidence]],
-    }
+    payload = coverage_payload(requirement, obligation, supports, max_evidence=max_evidence)
     try:
         response = ai.complete_json(
             system_prompt=COVERAGE_PROMPT,
@@ -142,6 +154,13 @@ def assess_coverage(
             "reasoning": "Проверка покрытия не завершилась: " + str(exc)[:150],
             "checked": False,
         }
+    return validate_coverage_response(
+        requirement, obligation, supports, response, max_evidence=max_evidence,
+    )
+
+
+def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
+    """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in supports[:max_evidence]}
     selected = response.get("evidence_ids") if isinstance(response, dict) else None
     if not isinstance(selected, list) or not all(
@@ -155,7 +174,7 @@ def assess_coverage(
         }
     chosen = list(dict.fromkeys(selected))
     safe = bool(chosen) and all(
-        not allowed[key].get("warnings")
+        not blocking_coverage_warnings(allowed[key])
         and allowed[key].get("scope_consistent", True)
         for key in chosen
     )
@@ -192,6 +211,12 @@ def assess_coverage(
         "evidence_ids": chosen, "checked": True,
         "reasoning": str(response.get("reasoning") or "")[:500],
         "candidates_truncated": len(supports) > max_evidence,
+        "model_covered": response.get("covered") is True,
+        "model_object_consistent": response.get("object_consistent") is True,
+        "selected_blocking_warnings": sorted({warning for key in chosen
+            for warning in blocking_coverage_warnings(allowed[key])}),
+        "obligation_param_check": obligation_params,
+        "obligation_scope_uncertain": obligation.uncertain_scope,
     }
 
 
@@ -262,8 +287,46 @@ def prescription_conflict(tu_text: str, znp_text: str) -> bool:
                and polarity != stated[action] for action, polarity in required.items())
 
 
+def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
+    """Explicitly different rows/axes are not conflicting scalar values.
+
+    Restrict inference to labelled table rows. In unstructured prose, or if
+    both axes appear, leave interpretation to the existing semantic audit.
+    """
+    def axis(text):
+        line = text.split("\n", 1)[0]
+        if "|" not in line:
+            return set()
+        cells = [cell.strip() for cell in line.split("|")]
+        if cells and cells[0].isdigit():
+            cells = cells[1:]
+        label = " ".join(cells[:-1]).casefold()
+        if re.search(r"реактивн\w*\s+(?:электрическ\w*\s+)?мощност\w*", label):
+            axes = set()
+            if re.search(r"нижн\w*\s+границ\w*|\(\s*потреблен\w*\s*\)", label):
+                axes.add("reactive_lower")
+            if re.search(r"верхн\w*\s+границ\w*|\(\s*выдач\w*\s*\)", label):
+                axes.add("reactive_upper")
+            return axes
+        # Row labels that explicitly distinguish the initial and commissioned
+        # network configuration must not be compared as the same calculation.
+        if re.search(r"\b(?:шин\w*|точк\w*|узел|узл\w*)\b", label):
+            axes = set()
+            if re.search(r"\b(?:нормальн\w*\s+режим\w*|до\s+ввода)\b", label):
+                axes.add("network_baseline")
+            if re.search(r"\bпосле\s+ввода\b", label):
+                axes.add("network_commissioned")
+            return axes
+        return set()
+    left, right = axis(tu_text), axis(znp_text)
+    pairs = ({"reactive_lower", "reactive_upper"}, {"network_baseline", "network_commissioned"})
+    return len(left) == len(right) == 1 and any(left | right == pair for pair in pairs)
+
+
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
-    return operating_mode_conflict(tu_text, znp_text) or prescription_conflict(tu_text, znp_text)
+    return (operating_mode_conflict(tu_text, znp_text)
+            or prescription_conflict(tu_text, znp_text)
+            or parameter_scope_disjoint(tu_text, znp_text))
 
 
 def scope_overlap(tu_text: str, znp_text: str) -> bool:
@@ -308,6 +371,10 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     )
     candidates = []
     for atom in atoms:
+        if parameter_scope_disjoint(requirement.text, atom.text) or operating_mode_conflict(
+            requirement.text, atom.text
+        ):
+            continue
         other_ids = _object_ids(atom.text)
         shared_ids = tu_ids & other_ids
         # A model/type value is not the identity of the object whose type is

@@ -164,7 +164,153 @@ def is_table_header(text: str) -> bool:
         r"наименование(?:\s+параметра)?|единиц[аы]\s+измерения|ед\.\s*изм\.?|"
         r"функци[яи](?:\s+РЗА\s*/\s*ПА)?|нормативн(?:ый|ые)\s+документ(?:ы)?", re.I,
     )
-    return all(label.fullmatch(cell) for cell in cells)
+    if all(label.fullmatch(cell) for cell in cells):
+        return True
+    # Nominal columns only: do not infer a table header from a unit, an
+    # arbitrary noun or a row containing an engineering value.
+    nominal = re.compile(
+        r"объект|место установки|услови[ея]|режим|точка КЗ\s*/\s*режим|"
+        r"место расч[её]та\s*/\s*режим|(?:минимальная\s+)?степень защиты",
+        re.I,
+    )
+    if all(nominal.fullmatch(cell) for cell in cells):
+        return True
+    if not nominal.fullmatch(cells[0]):
+        return False
+    from app.requirements.tools import _verification_table_unit
+    for cell in cells[1:]:
+        parts = cell.rsplit(",", 1)
+        if (len(parts) != 2 or not _verification_table_unit(parts[1].strip())
+                or not re.fullmatch(r"[а-яёa-z0-9() /_-]{2,100}", parts[0].strip(), re.I)
+                or re.search(r"\b(?:долж\w*|необходим\w*|если|при|кроме|только|предусмотр\w*)\b", cell, re.I)):
+            return False
+        # Digits are allowed in conventional parameter symbols I(3),
+        # not in numeric engineering statements.
+        if re.search(r"\d", re.sub(r"\([0-9]+\)", "", parts[0])):
+            return False
+    return True
+
+
+def verified_toc_metadata_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Recover tabbed index rows from older DOCX extraction without rewriting it.
+
+    Require an explicit contents heading, a tab-separated page number and
+    the exact heading later in the body. Never treat a free-standing
+    numeric statement or a normal numbered clause as a contents entry.
+    """
+    ordered = sorted(fragments, key=lambda f: (f.page, f.position))
+    start = next((i for i, f in enumerate(ordered)
+                  if f.text.strip().casefold() in ("содержание", "оглавление")), None)
+    if start is None:
+        return set()
+    body = next((i for i in range(start + 1, len(ordered))
+                 if ordered[i].block_type == "heading"
+                 and "\t" not in ordered[i].text
+                 and any(f.block_type == "toc" and f.text.strip().startswith(ordered[i].text.strip())
+                         for f in ordered[start+1:i])), None)
+    if body is None:
+        return set()
+    titles = {" ".join(f.text.split()).casefold() for f in ordered[body:]
+              if f.block_type == "heading"}
+    result = set()
+    for fragment in ordered[start+1:body]:
+        match = re.fullmatch(r"([^\n\t]+)\t+\s*\d{1,4}\s*", fragment.text.strip())
+        if match and " ".join(match.group(1).split()).casefold() in titles:
+            result.add(fragment.id)
+    return result
+
+
+def verified_cover_caption_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Recognize only bounded nominal cover captions, never a whole preamble.
+
+    A voltage label is administrative only if an explicit delivery-voltage
+    parameter in a body table independently repeats the same value.
+    Unknown layouts, differing values and additional conditions stay reviewable.
+    """
+    ordered = sorted(fragments, key=lambda f: (f.page, f.position))
+    titles = {"технические условия", "задание на проектирование"}
+    title_indices = [i for i, f in enumerate(ordered)
+                     if f.text.strip().casefold() in titles]
+    if len(title_indices) != 1:
+        return set()
+    start = title_indices[0]
+    toc = next((i for i in range(start + 1, len(ordered))
+                if ordered[i].block_type == "toc"
+                and ordered[i].text.strip().casefold() in {"содержание", "оглавление"}), None)
+    if toc is None or start + 4 >= toc:
+        return set()
+    body = next((i for i in range(toc + 1, len(ordered))
+                 if ordered[i].block_type == "heading"
+                 and _HEADING_NUMBER_RE.match(ordered[i].text.strip())), None)
+    if body is None:
+        return set()
+    subtitle, name, caption, code = ordered[start + 1:start + 5]
+    # No OCR or unverified table rows may be exempted by a title-like string.
+    if any(f.block_type != "paragraph" or f.bbox or f.extraction_method == "ocr"
+           or f.section_path for f in (subtitle, name, caption, code)):
+        return set()
+    if not re.fullmatch(r"«[^»\n]+»", name.text.strip()):
+        return set()
+    if not re.fullmatch(r"(?:шифр|код)\s+объекта\s*:\s*[\w./-]+", code.text.strip(), re.I):
+        return set()
+    if not re.fullmatch(
+        r"на\s+(?:технологическое\s+присоединение|строительство|реконструкцию|модернизацию)\s+"
+        r"(?:генерирующей\s+установки|объекта(?:\s+капитального\s+строительства)?|электростанции)",
+        subtitle.text.strip(), re.I,
+    ):
+        return set()
+    result = {subtitle.id}
+    voltage = re.fullmatch(
+        r"технологическое\s+присоединение\s+к\s+электрическим\s+сетям\s+"
+        r"(\d+(?:[.,]\d+)?)\s*кВ", caption.text.strip(), re.I,
+    )
+    if voltage is None:
+        return result
+
+    # Only explicit column values with a delivery-voltage label qualify.
+    # Do not equate any occurrence of 110 kV with the connection voltage.
+    from decimal import Decimal
+    values = set()
+    for row in ordered[body:]:
+        if (row.block_type != "table_row" or row.extraction_method == "ocr"
+                or not (row.container_id or "").startswith("docx-table-")):
+            continue
+        cells = [c.strip() for c in row.text.split("|")]
+        if len(cells) == 4 and cells[0].isdigit():
+            cells = cells[1:]
+        if len(cells) != 3:
+            continue
+        label, unit, value = cells
+        if not re.fullmatch(
+            r"(?:номинальное\s+напряжение|класс\s+напряжения(?:\s+схемы)?)\s+выдачи\s+мощности",
+            label, re.I,
+        ):
+            continue
+        if unit.casefold() != "кв" or not re.fullmatch(r"\d+(?:[.,]\d+)?", value):
+            return result
+        values.add(Decimal(value.replace(",", ".")))
+    if values == {Decimal(voltage[1].replace(",", "."))}:
+        result.add(caption.id)
+    return result
+
+
+def blank_signature_table_ids(fragments: Sequence[Fragment]) -> set[str]:
+    """Only proven Word tables of job labels and empty signature/date slots."""
+    tables: dict[str, list[Fragment]] = {}
+    for fragment in sorted(fragments, key=lambda f: (f.page, f.position)):
+        if fragment.block_type == "table_row" and (fragment.container_id or "").startswith("docx-table-"):
+            tables.setdefault(fragment.container_id, []).append(fragment)
+    result = set()
+    for rows in tables.values():
+        cells = [[c.strip() for c in row.text.split("|")] for row in rows]
+        if len(cells) < 2 or [c.casefold() for c in cells[0]] != ["должность", "подпись", "дата"]:
+            continue
+        if all(len(row) == 3 and re.fullmatch(r"[А-ЯЁа-яёA-Za-z-]+(?:\s+[А-ЯЁа-яёA-Za-z-]+){0,5}", row[0])
+               and not re.search(r"\b(?:долж\w*|если|при|кроме|только|не|необходим\w*)\b", row[0], re.I)
+               and all(re.fullmatch(r"[_\s—–-]*", value) for value in row[1:])
+               for row in cells[1:]):
+            result.update(row.id for row in rows)
+    return result
 
 
 def is_table_description(text: str) -> bool:
@@ -252,6 +398,8 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
         key=lambda fragment: (fragment.page, fragment.position),
     )
 
+    signature_ids = blank_signature_table_ids(ordered)
+    verified_toc_ids = verified_toc_metadata_ids(ordered)
     drafts: list[_Draft] = []
     preamble: _Draft | None = None
     current: _Draft | None = None
@@ -263,6 +411,10 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
 
     for index, fragment in enumerate(ordered):
         text = fragment.text.strip()
+        if fragment.id in signature_ids or fragment.id in verified_toc_ids:
+            current = None
+            pending_heading = None
+            continue
         if is_noise(text):
             continue
         block_type = fragment.block_type or "paragraph"

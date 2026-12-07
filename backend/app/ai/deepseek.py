@@ -9,6 +9,7 @@ import json
 import logging
 import time
 from typing import Any
+from threading import local
 from uuid import uuid4
 
 from app.ai import diagnostics
@@ -51,6 +52,7 @@ class DeepSeekClient:
     ) -> None:
         self._config = config if config is not None else settings
         self._owned_client = http_client is None
+        self._request_usage = local()
         # Reuse pooled TLS connections across all model stages of one run.
         self._http_client = (
             http_client if http_client is not None
@@ -71,6 +73,10 @@ class DeepSeekClient:
                 except Exception:
                     pass
 
+    def last_usage_total(self) -> int | None:
+        """Usage of the last response on this calling thread; None is unknown."""
+        return getattr(self._request_usage, "total", None)
+
     def complete(
         self,
         *,
@@ -79,6 +85,7 @@ class DeepSeekClient:
         json_mode: bool = False,
     ) -> str:
         """Return model text; json_mode asks DeepSeek for one JSON object."""
+        self._request_usage.total = None
         key = self._config.deepseek_api_key.get_secret_value().strip()
         if not key:
             diagnostics.record("provider.preflight_failed", reason="missing_api_key")
@@ -230,6 +237,18 @@ class DeepSeekClient:
 
         try:
             result = response.json()
+            if isinstance(result, dict):
+                reported = result.get("usage")
+                if isinstance(reported, dict):
+                    total = reported.get("total_tokens")
+                    if type(total) is int and total >= 0:
+                        self._request_usage.total = total
+                    else:
+                        prompt = reported.get("prompt_tokens")
+                        completion = reported.get("completion_tokens")
+                        if (type(prompt) is int and prompt >= 0
+                                and type(completion) is int and completion >= 0):
+                            self._request_usage.total = prompt + completion
             choice = result["choices"][0]
             content = choice["message"]["content"]
             finish_reason = choice.get("finish_reason")

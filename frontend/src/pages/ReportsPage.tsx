@@ -37,7 +37,7 @@ const sourceLabel=(item:Standard)=>{
  return 'Не подтверждено'
 }
 const unknownLabel=(reason:string|null)=>{
- if(reason==='unsupported_or_incomplete_designation')return 'Данный вид обозначения пока не поддерживается реестром ГОСТ'
+ if(reason==='unsupported_or_incomplete_designation')return 'Обозначение неполное или не поддерживается реестром ГОСТ и СП'
  if(reason==='official_verification_unavailable')return 'Не удалось подтвердить сведения на официальном сайте'
  if(reason==='exact_official_card_not_found')return 'Точная карточка стандарта не найдена'
  if(reason==='not_yet_verified')return 'После обновления требуется повторная проверка актуальности'
@@ -70,7 +70,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [searchParams,setSearchParams]=useSearchParams()
  const [projects,setProjects]=useState<Project[]>([])
  const [project,setProject]=useState(projectId||searchParams.get('project_id')||'')
- const [documentSelection,setDocumentSelection]=useState(searchParams.get('document_id')||'latest')
+ const [documentSelection,setDocumentSelection]=useState(searchParams.get('document_id')||(projectId?'all':'latest'))
  const [documents,setDocuments]=useState<Document[]>([])
  const [activeDocumentId,setActiveDocumentId]=useState<string|null>(null)
  const [loading,setLoading]=useState(false)
@@ -89,7 +89,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  },[projectId])
 
  useEffect(()=>{
-  if(projectId && projectId!==project){setProject(projectId);setPairSelection('');setDocumentSelection('latest')}
+  if(projectId && projectId!==project){setProject(projectId);setPairSelection('');setDocumentSelection('all')}
  },[projectId])
 
  function changeProject(id:string){
@@ -103,6 +103,18 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
   if(project)setSearchParams({project_id:project,document_id:value})
  }
  function reload(){setRefreshKey(value=>value+1)}
+ // The report remains complete on paper even when entries are folded on screen.
+ useEffect(()=>{
+  let folded: HTMLDetailsElement[] = []
+  const before=()=>{
+   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open])'))
+   folded.forEach(entry=>{entry.open=true})
+  }
+  const after=()=>{folded.forEach(entry=>{entry.open=false});folded=[]}
+  window.addEventListener('beforeprint',before)
+  window.addEventListener('afterprint',after)
+  return ()=>{window.removeEventListener('beforeprint',before);window.removeEventListener('afterprint',after)}
+ },[])
 
  useEffect(()=>{
   if(!project){
@@ -196,7 +208,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  return <div className="expert-report">
   <header className="report-header">
    <h1>Экспертный отчёт</h1>
-   <p className="muted">Результаты сопоставления ТУ и ЗнП, нормативные ссылки, исходные цитаты и решения эксперта.</p>
+   <p className="muted">Итог по документам, решения инженера и нормативные замечания. Для изменения решения вернитесь к сверке соответствующей пары.</p>
   </header>
   <section className="panel stack no-print">
    {!projectId&&<label>Проект
@@ -206,12 +218,12 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     </select>
    </label>}
    {project&&<>
-    <label>Отображаемые документы
+    <label>Документы для проверки нормативов
      <select value={documentSelection} onChange={e=>changeDocument(e.target.value)} disabled={loading}>
       <option value="latest">Последняя загрузка</option>
       <option value="all">Весь проект ({documents.length} документов)</option>
       {documents.map(d=><option key={d.id} value={d.id}>
-       {d.filename} · {date(d.created_at)} · {d.id.slice(0,8)}…
+       {d.filename} · {date(d.created_at)}
       </option>)}
      </select>
     </label>
@@ -219,8 +231,10 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     <div className="horizontal">
      <span>Статус проекта: <b>{state==='approved'?'Утверждён':'В работе'}</b></span>
      <button className="secondary" onClick={reload} disabled={loading}>Обновить отчёт</button>
-     <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
-     <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
+     <details className="pilot-report-exports"><summary>Выгрузка JSON</summary>
+       <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
+       <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
+     </details>
      <button className="secondary" onClick={()=>window.print()} disabled={!report||loading}>Печать / Сохранить PDF</button>
      <button onClick={approve} disabled={busy||loading||state==='approved'||pending||!report}>Утвердить проект</button>
     </div>
@@ -243,11 +257,16 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     {!requirements.pair&&<p>{requirements.available_pairs.length?'Выберите пару документов.':'Сохранённых проверок ТУ и ЗнП нет.'}</p>}
     {requirements.pair&&requirements.stats&&<>
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
-     <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат полный.':'Сохранённый результат неполный — требуется проверка.'}</p>
-     <p>Всего: {requirements.stats.total} · Отражено: {requirements.stats.fulfilled} · Требуют проверки: {requirements.stats.needs_review} · Пропущено: {requirements.stats.missing} · Решений инженера: {requirements.confirmed}</p>
+     <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
+     <div className="pilot-layer-metrics pilot-report-metrics">
+      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Требований соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
+      <div><strong>{requirements.stats.needs_review}</strong><span>Требуют решения</span><small>Не подтверждены автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.missing}</strong><span>Не соответствуют</span></div>
+      <div><strong>{requirements.items.filter(item=>item.is_confirmed_by_human&&item.status!=='needs_review').length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span></div>
+     </div>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
-     {requirements.items.map(item=><article className="report-entry" key={item.id}>
-      <h3>Требование ТУ {item.requirement.clause_number}</h3>
+     {requirements.items.map(item=><details className="report-entry pilot-report-entry" key={item.id}>
+      <summary><strong>ТУ {item.requirement.clause_number}</strong> · {item.status==='fulfilled'?'Соответствует':item.status==='missing'?'Не соответствует':'Требует решения'} · {item.requirement.text.replace(/\s+/g,' ').slice(0,120)}</summary>
       <p>Автоматический результат: {item.automatic_status==='fulfilled'?'отражено':item.automatic_status==='missing'?'не найдено':'требует проверки'}</p>
       <p>{item.requirement.text}</p>
       {item.tu_quote&&<blockquote>ТУ: «{item.tu_quote}» {item.tu_page!=null?`(стр. ${item.tu_page})`:'(физическая страница не определена)'}</blockquote>}
@@ -261,7 +280,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
       {item.validation_details?.model_reasoning&&<><details className="no-print"><summary>Предварительный вывод модели</summary><p>{item.validation_details.model_reasoning}</p></details>
        <p className="print-only"><b>Предварительный вывод модели:</b> {item.validation_details.model_reasoning}</p></>}
       <p>Решение инженера: {item.is_confirmed_by_human?(item.status==='fulfilled'?'подтверждено':item.status==='missing'?'зафиксирован пропуск':'на уточнение'):'ожидается'}{item.human_comment&&` · ${item.human_comment}`}</p>
-     </article>)}
+     </details>)}
     </>}
    </section>}
    <section className="report-cover panel">
@@ -288,7 +307,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     </a>)}
    </nav>
    {report.items.some(item=>item.reason==='not_yet_verified')&&<p className="report-warning">
-    Для части документов нет сохранённой проверки. Перейдите в «ГОСТ и НТД» и повторно проверьте их ID: результаты предыдущей версии реестра не содержат даты проверки.
+    Для части документов нет сохранённой проверки. Выберите нужный документ в разделе «Нормативные ссылки» и выполните проверку по реестру ГОСТ и СП.
    </p>}
    {groups.map(group=>{
     const items=report.items.filter(item=>item.section===group.key)
