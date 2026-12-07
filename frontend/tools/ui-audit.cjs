@@ -143,7 +143,7 @@ async function tab(page,pending,key) {
   await page.waitForURL(u=>u.pathname.endsWith('/'+key));
   await settle(page,pending);
 }
-async function runViewport(size,project,pair,docs,items) {
+async function runViewport(size,project,pair,docs,items,atoms) {
   const prefix=size.name;
   const context=await browser.newContext({
     viewport:{width:size.width,height:size.height},deviceScaleFactor:1,
@@ -196,6 +196,7 @@ async function runViewport(size,project,pair,docs,items) {
   try {
     await task('projects',async()=>{
       await go('/');
+      assert.ok(await page.locator('.content-frame').evaluate(el=>el.getBoundingClientRect().width <= 1281),'Centered content width');
       const link=page.getByRole('link',{name:project.name,exact:true});
       await visible(link);await snap('projects',{full:true});
       await link.click();
@@ -280,10 +281,15 @@ async function runViewport(size,project,pair,docs,items) {
         const conditions=i.validation_details?.obligation_coverage || [];
         return conditions.length>0 && conditions.every(c=>c.status==='fulfilled' && c.checked!==false);
       });
-      await filter.selectOption('local_covered_pending');
+      if (ready.length) await page.locator('.pilot-review-queue button').first().click();
+      else await filter.selectOption('local_covered_pending');
       await settle(page,pending);
+      assert.equal(await filter.inputValue(),'local_covered_pending','Queue button selects covered requirements');
       assert.equal(await page.locator('.pilot-requirement').count(),ready.length,'Locally covered review queue');
-      await filter.selectOption('local_incomplete_pending');
+      if (pendingItems.length-ready.length) await page.locator('.pilot-review-queue button').nth(1).click();
+      else await filter.selectOption('local_incomplete_pending');
+      await settle(page,pending);
+      assert.equal(await filter.inputValue(),'local_incomplete_pending','Queue button selects incomplete requirements');
       assert.equal(await page.locator('.pilot-requirement').count(),pendingItems.length-ready.length,'Remaining review queue');
       await filter.selectOption('all');
       if (ready.length) {
@@ -336,6 +342,18 @@ async function runViewport(size,project,pair,docs,items) {
       await reverse.click();
       const atom=page.locator('.pilot-atom').filter({has:page.locator('.workspace-znp-link')}).first();
       await visible(page.locator('.pilot-atom').first());
+      assert.equal(await page.locator('.pilot-atom').count(),atoms.length,'All saved ZnP provisions shown');
+      for (const [index,entry] of atoms.entries()) {
+        const summary=page.locator('.pilot-atom').nth(index).locator(':scope > summary');
+        assert.equal(await summary.locator('.pilot-atom-open-label').innerText(),'Открыть подробности');
+        for (const [relation,style,label] of [['supports','support','Подтверждают'],['partial','partial','Частично подтверждают'],['conflicts','conflict','Противоречат']]) {
+          const count=entry.links.filter(link=>link.relation===relation).length;
+          const group=summary.locator('.pilot-atom-relation.'+style);
+          assert.equal(await group.count(),count ? 1 : 0,'Relation group '+relation);
+          if (count) assert.equal(await group.locator('strong').innerText(),label+': '+count);
+        }
+        if (!entry.links.length) assert.equal(await summary.locator('.pilot-atom-empty').count(),1);
+      }
       await snap('reverse-list',{focus:page.locator('.pilot-atom').first()});
       if (await atom.count()) {
         await openDetails(atom.locator(':scope > summary'));
@@ -402,7 +420,7 @@ async function main() {
   // Same actual saved result, at both desktop and narrow viewport widths.
   for (const size of [{name:'desktop',width:1440,height:900},{name:'narrow',width:390,height:844}]) {
     console.log('Auditing '+size.name+' '+size.width+'x'+size.height);
-    await runViewport(size,project,pair,docs,items);
+    await runViewport(size,project,pair,docs,items,detail.result.trace_info?.znp_atom_results || []);
   }
 }
 main().catch(error=>{

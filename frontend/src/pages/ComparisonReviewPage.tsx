@@ -80,6 +80,49 @@ const atomOutcomes: Record<string,string> = {
   no_candidates: 'Поиск не вернул кандидатов',
   not_checked: 'ИИ-проверка не завершена',
 }
+type AtomResult = NonNullable<AnalysisTrace['znp_atom_results']>[number]
+
+// These are evidence relations, not a verdict on the whole ZnP provision or TU requirement.
+function AtomResultSummary({atom}: {atom:AtomResult}) {
+  const groups = [
+    {key:'supports',label:'Подтверждают',className:'support'},
+    {key:'partial',label:'Частично подтверждают',className:'partial'},
+    {key:'conflicts',label:'Противоречат',className:'conflict'},
+  ]
+  const other = atom.links.filter(link => !groups.some(group => group.key === link.relation))
+  const explanation = ['conflicts','partial','supports'].map(relation =>
+    atom.links.find(link => link.relation === relation && link.reasoning?.trim())
+  ).find(Boolean)
+  const failed = Boolean(atom.error) || ['model_error','targeted_error','audit_error','audit_uncertain',
+    'model_skipped','request_limit','invalid_response','not_checked'].includes(atom.outcome || '')
+  return <>
+    <span className="pilot-atom-heading">
+      <strong>ЗнП · {atom.clause_number}{atom.page != null ? ' · стр. '+atom.page : ''}</strong>
+      <span className="pilot-atom-open"><span className="pilot-atom-open-label">Открыть подробности</span><span className="pilot-atom-close-label">Свернуть подробности</span><span aria-hidden="true" className="pilot-atom-chevron">›</span></span>
+    </span>
+    <span className="pilot-atom-preview">{atom.text.replace(/\s+/g,' ')}</span>
+    {atom.links.length > 0 ? <span className="pilot-atom-results" aria-label="Результаты сопоставления с ТУ">
+      {groups.map(group => {
+        const links = atom.links.filter(link => link.relation === group.key)
+        if (!links.length) return null
+        const numbers = [...new Set(links.map(link => link.tu_clause_number).filter(Boolean))]
+        return <span key={group.key} className={'pilot-atom-relation '+group.className}>
+          <strong>{group.label}: {links.length}</strong>
+          {numbers.length > 0 && <span>ТУ {numbers.slice(0,3).join(', ')}{numbers.length > 3 ? ' и ещё '+(numbers.length-3) : ''}</span>}
+        </span>
+      })}
+      {other.length > 0 && <span className="pilot-atom-relation"><strong>Другие связи: {other.length}</strong></span>}
+    </span> : <span className="pilot-atom-empty">
+      {failed || !atom.model_checked ? 'Проверка не завершена — подтверждённых связей нет' :
+        atom.outcome === 'rejected_links' ? 'Предложенные связи не прошли проверку' :
+        'Подтверждённых связей не найдено'}
+      <small>Это не означает, что положение не соответствует ТУ.</small>
+    </span>}
+    {explanation && <span className="pilot-atom-reason"><strong>ТУ {explanation.tu_clause_number} · {relationLabel(explanation.relation)}:</strong> {explanation.reasoning}</span>}
+    {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
+  </>
+}
+
 const date = (stamp: string) => new Date(stamp).toLocaleString('ru-RU', {
   year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit',
 })
@@ -447,9 +490,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small><small>Автоматически: {autoFulfilled} · инженером: {humanFulfilled}</small></div>
             </div>
             <div className="pilot-metrics">
-              <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span></button>
-              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span></button>
-              <button type="button" onClick={() => showStatus('missing')}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span></button>
+              <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
+              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span><small className="pilot-metric-action">Открыть требования →</small></button>
+              <button type="button" onClick={() => showStatus('missing')}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
               <div className="pilot-metric-static"><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></div>
             </div>
             <div className="pilot-progress" aria-label="Распределение итоговых статусов">
@@ -475,10 +518,10 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {pending.length > 0 && <div className="pilot-review-queue">
               <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены локально</span><small>Проверить итог и оставшиеся ограничения</small>
+                <strong>{pendingWithCoverage.length}</strong><span>Требования ТУ: все условия подтверждены локально</span><small>Доказательства найдены, но итоговое решение ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
               </button>
               <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
-                <strong>{pendingWithoutCoverage.length}</strong><span>Покрытие условий не подтверждено</span><small>Проверить недостающие доказательства</small>
+                <strong>{pendingWithoutCoverage.length}</strong><span>Требования ТУ: покрытие условий не подтверждено</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть требования с неполным покрытием <span aria-hidden="true">→</span></span>
               </button>
             </div>}
           </section>
@@ -557,7 +600,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 Обратный просмотр ЗнП ({atomResults.length})
               </button>
             </div>
-            {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют связи с ТУ. Это обратный просмотр источников, а не процент соответствия.</p>}
+            {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют связи с ТУ. В каждой карточке показаны подтверждающие, частичные и противоречащие связи, номера пунктов ТУ и краткое пояснение. Связь не означает выполнения всего требования.</p>}
             {detail.result.trace_info?.matching_limit_reached && <p className="workspace-analysis-note">
               Достигнут лимит запросов основного поиска ЗнП → ТУ.
               Необработанные положения сохранены, отсутствие связи не означает отсутствие соответствия.
@@ -576,11 +619,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 placeholder="Поиск по ЗнП и связанным ТУ" aria-label="Поиск по положениям ЗнП"/>
             </div>
             {filteredAtoms.map(atom => <details className="panel workspace-requirement pilot-fold pilot-atom" key={atom.atom_id}>
-              <summary><strong>ЗнП · {atom.clause_number}</strong> <span className="pilot-atom-preview">{atom.text.replace(/\s+/g,' ')}</span> <small>{atom.links.length} связей</small></summary>
+              <summary><AtomResultSummary atom={atom}/></summary>
               <div className="workspace-requirement-head">
                 <h3>Положение ЗнП {atom.clause_number}</h3>
-                <span className={'workspace-status '+(atom.links.length ? 'completed' : 'queued')}>
-                  {atom.links.length ? `Проверяемых связей: ${atom.links.length}` :
+                <span className="workspace-status queued">
+                  {atom.links.length ? `Найдено связей с ТУ: ${atom.links.length} (не итоговый статус)` :
                     atom.model_checked ? 'Основной поиск: связей не найдено' : 'Основной поиск не завершён'}
                 </span>
               </div>
@@ -656,7 +699,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               </details>
               {atom.links.length ? atom.links.map((link, index) =>
                 <details className="workspace-znp-link pilot-fold" key={link.tu_requirement_id + '-' + index}>
-                  <summary>ТУ {link.tu_clause_number} · {relationLabel(link.relation)}</summary>
+                  <summary>ТУ {link.tu_clause_number} · {relationLabel(link.relation)} <span className="pilot-link-action">Открыть цитаты и объяснение →</span></summary>
                   <div className="workspace-requirement-head">
                     <strong>Связь с ТУ {link.tu_clause_number}
                       {link.source_phase === 'targeted' ? ' · дополнительный поиск ТУ → ЗнП' :

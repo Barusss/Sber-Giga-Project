@@ -596,3 +596,60 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 }
 
 .pilot-requirement-meta small.pilot-coverage-complete { color:#176580; font-weight:650; }
+
+/* Comfortable reading width, while comparison tables retain their own scroll areas. */
+@media screen {
+  .content-frame,.app-topbar-inner { max-width:1280px; margin-inline:auto; }
+  .workspace-comparison-review { max-width:1160px; margin-inline:auto; }
+}
+.workspace-comparison-review .workspace-analysis-note p,
+.workspace-comparison-review .pilot-verdict p,
+.workspace-comparison-review .pilot-full-text { max-width:90ch; }
+
+/* Clickable queues are actions, not passive statistics. */
+.pilot-review-queue button { grid-template-columns:48px minmax(0,1fr); align-content:start; gap:7px 12px; padding:16px; border-color:#a9c8d8; background:#fff; }
+.pilot-review-queue button strong { grid-row:1 / 4; align-self:start; font-size:30px; color:#294558; }
+.pilot-review-queue button > span:not(.pilot-queue-action) { line-height:1.45; font-size:14px; }
+.pilot-review-queue button small { line-height:1.5; }
+.pilot-review-queue button .pilot-queue-action { display:flex; align-items:center; justify-content:space-between; gap:8px; grid-column:2; color:#087fae; font-weight:700; font-size:13px; padding-top:7px; border-top:1px solid #e4ecf1; }
+.pilot-review-queue button:not(:disabled):hover { background:#edf7fc; border-color:#168bb5; }
+.pilot-review-queue button:not(:disabled):hover .pilot-queue-action { text-decoration:underline; }
+.pilot-review-queue button:focus-visible,.pilot-atom > summary:focus-visible { outline:2px solid #087fae; outline-offset:3px; }
+.pilot-review-queue button:disabled .pilot-queue-action { color:#718493; }
+.pilot-metrics button .pilot-metric-action,.pilot-link-action { font-size:11px; font-weight:650; color:#087fae; }
+.pilot-metrics button:not(:disabled):hover .pilot-metric-action { text-decoration:underline; }
+.pilot-metrics button { align-content:start; justify-content:flex-start; }
+
+/* The collapsed ZnP card explains the stored evidence before the user opens it. */
+.pilot-atom { padding:0; }
+.pilot-atom > summary { display:grid; gap:10px; list-style:none; padding:16px 18px; border-radius:7px; }
+.pilot-atom > summary::-webkit-details-marker { display:none; }
+.pilot-atom > summary:hover { background:#f4f9fc; }
+.pilot-atom[open] > summary { background:#f4f9fc; border-bottom:1px solid #dfe9ef; border-radius:7px 7px 0 0; margin-bottom:0; }
+.pilot-atom[open] { padding-bottom:16px; }
+.pilot-atom[open] > :not(summary) { margin-inline:18px; }
+.pilot-atom[open] > .workspace-requirement-head { margin-top:16px; }
+.pilot-atom-heading { display:flex; align-items:center; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; color:#176580; font-size:13px; }
+.pilot-atom-open { display:inline-flex; align-items:center; gap:8px; color:#087fae; font-size:12px; font-weight:700; }
+.pilot-atom-close-label,.pilot-atom[open] .pilot-atom-open-label { display:none; }
+.pilot-atom[open] .pilot-atom-close-label { display:inline; }
+.pilot-atom-chevron { font-size:22px; line-height:1; }
+.pilot-atom[open] .pilot-atom-chevron { transform:rotate(90deg); }
+.pilot-atom-preview { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; white-space:normal; max-width:90ch; margin:0; font-size:14px; line-height:1.6; overflow-wrap:anywhere; color:#294558; }
+.pilot-atom-results { display:flex; flex-wrap:wrap; align-items:stretch; gap:8px; }
+.pilot-atom-relation { display:grid; gap:3px; padding:8px 10px; border:1px solid #dce5eb; background:#f6f8fa; border-radius:6px; font-size:12px; font-weight:400; min-width:0; overflow-wrap:anywhere; }
+.pilot-atom-relation strong { font-weight:700; }
+.pilot-atom-relation.support { color:#266746; background:#edf7f0; border-color:#cfe5d6; }
+.pilot-atom-relation.partial { color:#795b23; background:#fff7e7; border-color:#ecdcb5; }
+.pilot-atom-relation.conflict { color:#9b4143; background:#fff0ee; border-color:#ecd0ce; }
+.pilot-atom-reason { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; font-size:13px; font-weight:400; line-height:1.5; color:#526e80; max-width:90ch; }
+.pilot-atom-warning,.pilot-atom-empty { font-size:13px; font-weight:600; color:#795b23; line-height:1.5; }
+.pilot-atom-empty small { display:block; font-size:12px; font-weight:400; color:#62798a; }
+.pilot-link-action { display:inline-block; margin-left:6px; }
+@media(max-width:760px) {
+  .pilot-review-queue button { grid-template-columns:36px minmax(0,1fr); padding:12px; }
+  .pilot-review-queue button strong { font-size:24px; }
+  .pilot-atom > summary { padding:13px; }
+  .pilot-atom[open] > :not(summary) { margin-inline:13px; }
+  .pilot-atom-heading { align-items:flex-start; }
+}
