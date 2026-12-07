@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import {Link} from 'react-router-dom'
 import { Normative, Project, Document, json, request } from '../api/client'
 import {useOptionalOperations} from '../operations/OperationsPanel'
 
@@ -343,7 +344,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   return (
     <div className="normatives-workspace">
       <header className="page-heading">
-        <h1>{projectId ? 'Подготовка документов' : 'ГОСТ и НТД'}</h1>
+        <h1>{projectId ? 'Нормативные ссылки' : 'ГОСТ и НТД'}</h1>
         <p className="muted">Извлечение ссылок и проверка по локальному реестру с возможностью
           обновления из Росстандарта. Источник и дата официального подтверждения показываются отдельно.</p>
       </header>
@@ -379,6 +380,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
           </select></label>
         </div>
 
+        {projectId && <p className="workspace-help">1. Извлеките ссылки из выбранного документа. 2. Проверьте их по реестру. 3. Рассмотрите замечания в итоговом отчёте.</p>}
         <div className="normative-actions">
           <button 
             onClick={handleExtract} 
@@ -432,6 +434,8 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
           </div>
         )}
 
+        {projectId && error && <p className="error" role="alert">{error}</p>}
+        {projectId && !report && !checking && <p className="muted">Результат проверки для текущего выбора здесь ещё не открыт. Сохранённые замечания доступны в итоговом отчёте.</p>}
         {report && (
           <div>
             <div className="normative-metrics" aria-label="Сводка проверки">
@@ -488,6 +492,11 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         )}
       </section>
 
+      {projectId && <div className="workspace-next-action">
+        <div><strong>Следующий шаг — итоговый отчёт</strong><p>Просмотрите решения по ТУ и ЗнП и замечания по нормативам.</p></div>
+        <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт →</Link>
+        <Link className="workspace-link" to="/normatives">Общий реестр НТД</Link>
+      </div>}
       {!projectId && <>
       <section className="panel stack" id="normative-editor">
         <h2>{editId ? 'Редактирование норматива' : 'Добавить норматив вручную'}</h2>
