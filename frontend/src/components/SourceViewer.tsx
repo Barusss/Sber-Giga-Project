@@ -98,6 +98,7 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
         <div>
           {location?<><strong>{physical?'Страница '+location.fragment.page:'Место в порядке документа'}</strong>
             {location.fragment.section_path&&<small> · {location.fragment.section_path}</small>}
+            {!location.exact&&<small className="source-anchor-warning"> · Цитата не найдена дословно</small>}
           </>:<strong>Точное место не найдено</strong>}
           {locations.length>1&&<small> · {index+1} из {locations.length} возможных мест</small>}
         </div>
@@ -127,7 +128,7 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
               return <div key={fragment.id}>
                 {pageStart&&<div className="source-page-marker">Страница {fragment.page}</div>}
                 <article ref={selected?selectedRef:undefined} className={'source-fragment'+(selected?' selected':'')+(fragment.block_type?.includes('table')?' table-row':'')}>
-                  {selected&&<small className="source-fragment-label">{location.exact?'Найденная цитата':'Сохранённый фрагмент'}{fragment.extraction_method==='ocr'?' · OCR':''}</small>}
+                  {selected&&<small className="source-fragment-label">{location?.exact?'Найденная цитата':'Сохранённый фрагмент'}{fragment.extraction_method==='ocr'?' · OCR':''}</small>}
                   <div className="source-fragment-text"><Highlight text={fragment.text} location={selected?location:undefined}/></div>
                 </article>
               </div>
