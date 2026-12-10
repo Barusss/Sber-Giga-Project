@@ -56,6 +56,9 @@ export function requirementProblem(item:Item) {
     title='Не соответствует'
     reason=item.reasoning || 'В сохранённой проверке зафиксировано несоответствие.'
     tone='danger'
+  }else if(d?.review_only_matches?.length){
+    title='Нужна проверка цитат инженером'
+    reason='Модель нашла исходные цитаты, но автоматические правила не подтвердили их смысловую связь.'
   }else if(gaps.length){
     const checkedGap=gaps.find(c=>c.checked!==false && c.status==='uncovered')
     title=checkedGap ? 'Не подтверждены условия ТУ' : 'Не все условия проверены'
