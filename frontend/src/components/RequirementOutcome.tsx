@@ -1,5 +1,6 @@
 import type {RequirementCheckItem as Item} from '../api/client'
 import {compact,conditionConfirmed,conditionLabel,requirementProblem} from './requirementProblem'
+import {warningLabel} from './RequirementReviewCard'
 import './requirement-outcomes.css'
 
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
@@ -12,12 +13,12 @@ function Citation({title,text,location}:{title:string;text?:string|null;location
     <blockquote>{text || 'Цитата не сохранена'}</blockquote>
   </div>
 }
-function Evidence({match,item,tuPhysical,znpPhysical}:{match:Match;item:Item;tuPhysical:boolean;znpPhysical:boolean}) {
+function Evidence({match,item,znpPhysical}:{match:Match;item:Item;znpPhysical:boolean}) {
   return <div className="outcome-evidence">
     <div className="outcome-evidence-heading"><strong>{relationMeaning(match.relation)}</strong>
       {match.proposed_relation==='conflicts'&&match.relation!=='conflicts'&&<small>Модель предположила противоречие; проверка не подтвердила его однозначно.</small>}</div>
     <div className="outcome-pair">
-      <Citation title={'ТУ '+item.requirement.clause_number} text={match.tu_quote} location={tuPhysical&&item.tu_page!=null?'Стр. '+item.tu_page:undefined}/>
+      <Citation title={'ТУ '+item.requirement.clause_number} text={match.tu_quote} location={undefined}/>
       <Citation title={'ЗнП '+match.clause_number} text={match.quote} location={znpPhysical&&match.page!=null?'Стр. '+match.page:undefined}/>
     </div>
     {match.param_check?.mismatches?.length ? <p className="outcome-note">{match.param_check.mismatches.join('; ')}</p>:null}
@@ -25,12 +26,12 @@ function Evidence({match,item,tuPhysical,znpPhysical}:{match:Match;item:Item;tuP
     <details className="outcome-more"><summary>Полный фрагмент ЗнП и данные проверки</summary>
       <p>{match.atom_text||match.quote}</p>
       {match.scope_consistent===false&&<p>Объект или область действия не совпадают однозначно.</p>}
-      {match.warnings?.length? <p className="muted">{match.warnings.join(' · ')}</p>:null}
+      {match.warnings?.length? <p className="muted">{match.warnings.map(warningLabel).join(' · ')}</p>:null}
       {match.fragment_id&&<small>Фрагмент: {match.fragment_id}</small>}
     </details>
   </div>
 }
-export function RequirementOutcome({item,tuPhysical,znpPhysical}:{item:Item;tuPhysical:boolean;znpPhysical:boolean}) {
+export function RequirementOutcome({item,tuPhysical,znpPhysical}:{item:Item & {historical_reasoning?:string|null};tuPhysical:boolean;znpPhysical:boolean}) {
   const d=item.validation_details
   const p=requirementProblem(item)
   const matches=d?.matches||[]
@@ -65,9 +66,9 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical}:{item:Item;tuPh
             return m?<blockquote key={id}>ЗнП {m.clause_number}: {m.quote}</blockquote>:null
           })}
         </div>)}</>}
-      {primary&&<Evidence match={primary} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/>}
+      {primary&&<Evidence match={primary} item={item} znpPhysical={znpPhysical}/>}
       {remaining.length>0&&<details className="outcome-more"><summary>Другие найденные доказательства ({remaining.length})</summary>
-        {remaining.map((m,i)=><Evidence key={m.link_id||m.atom_id+'-'+i} match={m} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/>)}
+        {remaining.map((m,i)=><Evidence key={m.link_id||m.atom_id+'-'+i} match={m} item={item} znpPhysical={znpPhysical}/>)}
       </details>}
       {!matches.length&&item.znp_quote&&<Citation title={'ЗнП '+(item.matched_clause?.clause_number||'')} text={item.znp_quote}
         location={znpPhysical&&item.znp_page!=null?'Стр. '+item.znp_page:undefined}/>}
@@ -80,6 +81,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical}:{item:Item;tuPh
       {!matches.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
       <h4>Автоматический вывод</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
       {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
+      {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
       <h4>Решение инженера</h4>
       <p>{item.is_confirmed_by_human?item.status==='fulfilled'?'Подтверждено':item.status==='missing'?'Зафиксировано несоответствие':'Оставлено на уточнение':'Ожидается'}{item.human_comment&&' · '+item.human_comment}</p>
       {d?.model_reasoning&&<details className="outcome-more"><summary>Предварительное пояснение модели</summary><p>{d.model_reasoning}</p></details>}
