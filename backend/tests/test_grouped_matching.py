@@ -295,3 +295,20 @@ def test_missing_reply_in_final_partial_wave_retries_only_missing_atom(paralleli
     assert not ai.atomic
     assert result.trace_info["grouped_matching"]["atomic_retries"] == 1
     assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
+
+
+def test_foreign_candidate_or_quote_retries_one_atom():
+    class InvalidFirstRowAI(GroupAI):
+        def complete_json(self, *, system_prompt, user_prompt):
+            response = super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+            payload = json.loads(user_prompt)
+            if len(payload.get("znp_atoms", [])) > 1:
+                response["links"][1]["links"][0]["znp_quote"] = "Чужая несуществующая цитата"
+            return response
+
+    ai = InvalidFirstRowAI()
+    result = run(ai)
+    assert [[a["id"] for a in g["znp_atoms"]] for g in ai.groups] == [
+        ["znp-1", "znp-2"], ["znp-2"]]
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
+    assert result.trace_info["grouped_matching"]["atomic_retries"] == 1
