@@ -24,7 +24,7 @@ type NormativeReport={
 }
 type Pair={tu_document_id:string;znp_document_id:string;tu_filename:string;znp_filename:string;completed_at:string}
 type RequirementResult=RequirementCheckItem & {historical_reasoning?:string|null}
-type RequirementsReport={available_pairs:Pair[];pair:Pair|null;complete:boolean;stats:RequirementStats|null;confirmed:number;items:RequirementResult[]}
+type RequirementsReport={partial_result?:{matching_unreviewed:number;coverage_unreviewed:number}|null;available_pairs:Pair[];pair:Pair|null;complete:boolean;stats:RequirementStats|null;confirmed:number;items:RequirementResult[]}
 type ExpertReport={requirements:RequirementsReport;normatives:NormativeReport}
 
 const date=(value:string|null)=>value?new Date(value).toLocaleString('ru-RU',{dateStyle:'short',timeStyle:'short'}):'—'
@@ -273,7 +273,8 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     {!requirements.pair&&<p>{requirements.available_pairs.length?'Выберите пару документов.':'Сохранённых проверок ТУ и ЗнП нет.'}</p>}
     {requirements.pair&&requirements.stats&&<>
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
-     <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
+     <p>Результат сохранён: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
+     {requirements.partial_result&&<p className="pilot-caution"><b>Автоматическая проверка завершена не полностью.</b> Не проверено положений ЗнП: {requirements.partial_result.matching_unreviewed}; условий ТУ: {requirements.partial_result.coverage_unreviewed}. Найденные доказательства сохранены. Нужна проверка инженера.</p>}
      <div className="pilot-layer-metrics pilot-report-metrics">
       <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Соответствуют</span><small>Подтверждено автоматически или инженером.</small></div>
       <div><strong>{requirements.stats.needs_review}</strong><span>Нужна проверка инженера</span><small>Не подтверждены автоматически или инженером.</small></div>
