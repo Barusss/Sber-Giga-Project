@@ -2,7 +2,7 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.models import Document, RequirementAnalysis
+from app.core.models import ComparisonPair, ComparisonRun, Document, RequirementAnalysis
 from app.core.schemas import DocumentOut
 from app.requirements.storage import load_project_requirements
 
@@ -28,6 +28,20 @@ def build_requirements_report(db: Session, project_id: str, tu_document_id: str 
     pair = next(p for p in pairs if p["tu_document_id"] == tu_document_id and p["znp_document_id"] == znp_document_id)
     response = load_project_requirements(db, project_id, tu_document_id, znp_document_id)
     entries = [item.model_dump(mode="json") for item in response.checked_requirements]
+    partial = next((
+        item["validation_details"]["partial_result"] for item in entries
+        if (item.get("validation_details") or {}).get("partial_result")
+    ), None)
+    if partial is None:
+        snapshot = db.scalar(select(ComparisonRun).join(ComparisonPair).where(
+            ComparisonPair.project_id == project_id,
+            ComparisonPair.tu_document_id == tu_document_id,
+            ComparisonPair.znp_document_id == znp_document_id,
+            ComparisonRun.is_current.is_(True),
+        ))
+        # Only use the matching current snapshot, not an earlier comparison.
+        if snapshot is not None and snapshot.created_at >= run.completed_at:
+            partial = (snapshot.result.get("trace_info") or {}).get("partial_result")
     tu_pagination = DocumentOut.model_validate(by_id[tu_document_id]).pagination_kind
     znp_pagination = DocumentOut.model_validate(by_id[znp_document_id]).pagination_kind
     for item in entries:
@@ -46,6 +60,6 @@ def build_requirements_report(db: Session, project_id: str, tu_document_id: str 
                     evidence["logical_page"] = evidence.get("page")
                     evidence["page"] = None
                     evidence["pagination_kind"] = znp_pagination
-    result.update({"pair": pair, "complete": bool(run.requirement_ids) and set(run.requirement_ids) == {item["requirement"]["id"] for item in entries},
+    result.update({"partial_result": partial, "pair": pair, "complete": bool(run.requirement_ids) and set(run.requirement_ids) == {item["requirement"]["id"] for item in entries},
         "stats": response.stats, "confirmed": sum(item["is_confirmed_by_human"] for item in entries), "items": entries})
     return result
