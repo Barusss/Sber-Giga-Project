@@ -27,3 +27,5 @@
 body:has(.source-dialog[open]) {overflow:hidden;}
 @media(max-width:600px){.source-dialog {width:calc(100vw - 12px);height:calc(100dvh - 12px);}.source-dialog-header,.source-dialog-toolbar,.source-dialog-footer {padding:10px 12px;}}
 @media print{.source-text {text-decoration:none!important;color:inherit!important;background:none!important;border:0!important;}.source-dialog,.source-open{display:none!important;}}
+
+.source-card-action {padding:0 12px 8px;display:flex;justify-content:flex-start;}
