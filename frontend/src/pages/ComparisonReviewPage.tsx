@@ -112,6 +112,7 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
         'Доказательств соответствия не найдено'}
       <small>{atom.outcome === 'nontechnical_reviewed' ? 'Исходный текст сохранён.' : 'Это не доказывает несоответствие.'}</small>
     </span>}
+    {!!atom.review_only_matches?.length&&<span className="outcome-inline warn"><strong>Нужна ручная проверка:</strong> модель нашла цитаты, смысловая связь не подтверждена.</span>}
     {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
   </>
 }
@@ -685,13 +686,30 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 ).join('; ')}.</p>}
               {atom.candidates && atom.candidates.length > 0 && <details className="workspace-evidence-details">
                 <summary>Найденные кандидаты ТУ ({atom.candidates.length})</summary>
-                {atom.candidates.map(candidate => <p key={candidate.requirement_id}>
-                  ТУ {candidate.clause_number} · показатель поиска {Math.round(candidate.similarity_score * 100)}%
-                </p>)}
+                {atom.candidates.map(candidate => {
+                  const tu=items.find(i=>i.requirement.id===candidate.requirement_id)?.requirement
+                  return <div key={candidate.requirement_id} className="outcome-condition">
+                    <b>ТУ {candidate.clause_number}</b><small> · рейтинг поиска {Math.round(candidate.similarity_score * 100)}%</small>
+                    {tu&&<p><SourceText target={{documentId:pair?.tu_document_id,fragmentId:tu.fragment_id,sources:tu.sources,quote:tu.text}}/></p>}
+                    <button className="secondary" type="button" onClick={()=>focusRequirement(candidate.requirement_id)}>Открыть требование ТУ</button>
+                  </div>
+                })}
               </details>}
               {stageSummary?.targeted.limit_reached && !atom.targeted_checked &&
                 <p className="workspace-analysis-note">Дополнительный поиск ограничен лимитом запросов. Отсутствие связи не является выводом о несоответствии.</p>}
               </details>
+              {!!atom.review_only_matches?.length&&<section>
+                <h4>Кандидаты для ручной проверки</h4>
+                {atom.review_only_matches.map(m=><div key={m.link_id} className="outcome-condition">
+                  <strong>ТУ {m.tu_clause_number} · смысл не подтверждён</strong>
+                  <div className="pilot-quote-grid">
+                    <div><h4>ТУ</h4><blockquote><SourceText target={{documentId:pair?.tu_document_id,fragmentId:m.tu_fragment_id,quote:m.tu_quote}}/></blockquote></div>
+                    <div><h4>ЗнП</h4><blockquote><SourceText target={{documentId:pair?.znp_document_id,fragmentId:m.fragment_id,quote:m.quote}}/></blockquote></div>
+                  </div>
+                  {m.reasoning&&<p>Предложение модели: {m.reasoning}</p>}
+                  <button type="button" className="secondary" onClick={()=>focusRequirement(m.tu_requirement_id)}>Открыть требование ТУ и решение</button>
+                </div>)}
+              </section>}
               {atom.links.length ? atom.links.map((link, index) =>
                 <details className="workspace-znp-link pilot-fold" key={link.tu_requirement_id + '-' + index}>
                   <summary>ТУ {link.tu_clause_number} · {relationLabel(link.relation)} <span className="pilot-link-action">Открыть цитаты и объяснение →</span></summary>
@@ -715,12 +733,12 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     <section>
                       <h4>Задание на проектирование</h4>
                       <p><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></p>
-                      <blockquote><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
+                      <blockquote><SourceText target={{documentId:pair?.znp_document_id,fragmentId:link.fragment_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
                     </section>
                     <section>
                       <h4>Технические условия</h4>
                       <p>{link.tu_text}</p>
-                      <blockquote><SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
+                      <blockquote><SourceText target={{documentId:pair?.tu_document_id,fragmentId:link.tu_fragment_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
                     </section>
                   </div>
                   {(() => {
