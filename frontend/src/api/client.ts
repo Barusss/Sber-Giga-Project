@@ -82,6 +82,10 @@ export type RequirementCheckItem = {
       atom_text?: string; tu_quote?: string; source_phase?: string
       search_score?: number|null
     }>
+    review_only_matches?: Array<{
+      link_id:string; atom_id:string; clause_number:string; atom_text:string; quote:string; tu_quote:string
+      fragment_id?:string|null; tu_fragment_id?:string|null; proposed_relation:string; reasoning:string; review_reason:string
+    }>
     obligations?: Array<{id: string; text: string; context: string}>
     obligation_coverage?: Array<{
       obligation_id: string; text: string; status: string; reasoning: string
