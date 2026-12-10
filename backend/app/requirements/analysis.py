@@ -991,19 +991,14 @@ def analyze_project_requirements(
     stages = response.trace_info.get("comparison_stages") or {}
     coverage_unreviewed = stages.get("coverage", {}).get("unreviewed", 0)
     matching_unreviewed = stages.get("matching", {}).get("unreviewed", 0)
-    if coverage_unreviewed or matching_unreviewed or response.trace_info.get("model_failure_kind") in {
+    if response.trace_info.get("model_failure_kind") in {
         "DeepSeekConnectionError", "DeepSeekAPIError", "DeepSeekResponseError"
     }:
-        # Fail before any new result is committed, but preserve diagnostic
-        # counters even when the surrounding DB transaction rolls back.
+        # A real provider interruption is still a recoverable failure, not a
+        # completed comparison. Checkpointed jobs also preserve pause signals.
         detail = _report_failed_ai_comparison(
             response.trace_info, llm_ledger, mode="full",
         )
-        if not response.trace_info.get("model_failure_kind"):
-            if matching_unreviewed:
-                detail = f"matching_incomplete:{matching_unreviewed}"
-            elif coverage_unreviewed:
-                detail = f"coverage_incomplete:{coverage_unreviewed}"
         diagnostics.record(
             "comparison.persistence_blocked",
             failure_kind=response.trace_info.get("model_failure_kind"),
@@ -1015,6 +1010,41 @@ def analyze_project_requirements(
             503,
             f"DeepSeek comparison interrupted ({detail}). "
             "No new result was saved; the previous result remains current.",
+        )
+    if matching_unreviewed or coverage_unreviewed:
+        # Missing semantic decisions are not evidence of non-compliance.
+        # Publish the collected evidence and the unchecked source rows instead
+        # of rolling back the whole run. Keep explicit human verdicts intact
+        # through the existing preservation logic below.
+        partial = {
+            "matching_unreviewed": matching_unreviewed,
+            "coverage_unreviewed": coverage_unreviewed,
+        }
+        response.trace_info["partial_result"] = partial
+        response.trace_info["degraded"] = True
+        for item in response.checked_requirements:
+            details = item.validation_details or {}
+            details["partial_result"] = partial
+            item.validation_details = details
+            unchecked_conditions = any(
+                row.get("checked") is False
+                for row in details.get("obligation_coverage", [])
+            )
+            if (not item.is_confirmed_by_human and
+                    (matching_unreviewed or unchecked_conditions or
+                     item.status == RequirementStatus.missing)):
+                if item.status != RequirementStatus.needs_review:
+                    item.reasoning = (
+                        "Автоматическая проверка не завершена. "
+                        "Сохранённые доказательства требуют решения инженера."
+                    )
+                item.status = RequirementStatus.needs_review
+                item.automatic_status = RequirementStatus.needs_review
+                item.confidence_score = 0.0
+        diagnostics.record(
+            "comparison.partial_result_prepared",
+            **partial,
+            llm_usage=llm_ledger.trace(),
         )
     if progress_callback:
         progress_callback("persisting", len(tu_schemas), len(tu_schemas), None)
