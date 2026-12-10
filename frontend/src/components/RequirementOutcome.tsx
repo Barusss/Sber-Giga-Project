@@ -26,7 +26,7 @@ function Evidence({match,item,znpPhysical,tuId,znpId}:{match:Match;item:Item;znp
     {match.param_check?.mismatches?.length ? <p className="outcome-note">{match.param_check.mismatches.join('; ')}</p>:null}
     {match.reasoning&&<p className="outcome-note">{match.reasoning}</p>}
     <details className="outcome-more"><summary>Полный фрагмент ЗнП и данные проверки</summary>
-      <p>{match.atom_text||match.quote}</p>
+      <p><SourceText target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.atom_text||match.quote}}/></p>
       {match.scope_consistent===false&&<p>Объект или область действия не совпадают однозначно.</p>}
       {match.warnings?.length? <p className="muted">{match.warnings.map(warningLabel).join(' · ')}</p>:null}
       {match.fragment_id&&<small>Фрагмент: {match.fragment_id}</small>}
