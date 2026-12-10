@@ -559,6 +559,8 @@ def analyze_project_requirements(
     on_published: Callable[[CheckRequirementsResponse, Session], None] | None = None,
 ) -> CheckRequirementsResponse:
     project_id = payload.project_id
+    diagnostics.record("comparison.documents", tu_document_id=payload.tu_document_id,
+                       znp_document_id=payload.znp_document_id)
     preparation_started = perf_counter()
     atomization_ms = 0.0
     if progress_callback:
