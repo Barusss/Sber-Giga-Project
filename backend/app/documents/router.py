@@ -3,7 +3,7 @@ import logging
 from pathlib import Path
 from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -179,3 +179,31 @@ def get_fragments(document_id: str, db: Session = Depends(get_db)):
     if not db.get(Document, document_id):
         raise HTTPException(404, "Document not found")
     return db.scalars(select(Fragment).where(Fragment.document_id == document_id).order_by(Fragment.page, Fragment.position)).all()
+
+
+@router.get("/documents/{document_id}", response_model=DocumentOut)
+def get_document(document_id: str, db: Session = Depends(get_db)):
+    document = db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(404, "Document not found")
+    return document
+
+
+@router.get("/documents/{document_id}/original")
+def get_original_document(document_id: str, db: Session = Depends(get_db)):
+    """Serve the exact uploaded PDF/DOCX, never a caller-provided path."""
+    document = db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(404, "Document not found")
+    path = Path(document.stored_path).resolve()
+    root = settings.upload_dir.resolve()
+    suffix = path.suffix.lower()
+    if not path.is_relative_to(root) or suffix not in {".pdf", ".docx"} or not path.is_file():
+        raise HTTPException(404, "Original document unavailable")
+    return FileResponse(
+        path, filename=document.filename,
+        media_type="application/pdf" if suffix == ".pdf" else
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        content_disposition_type="inline" if suffix == ".pdf" else "attachment",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
