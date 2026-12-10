@@ -1,6 +1,7 @@
 import type {RequirementCheckItem as Item} from '../api/client'
 import {compact,conditionConfirmed,conditionLabel,requirementProblem} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
+import {ManualCandidates} from './ManualCandidates'
 import {SourceText} from './SourceViewer'
 import type {SourceTarget} from './sourceLocation'
 import './requirement-outcomes.css'
@@ -94,6 +95,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {audit?.confirmed?.length&&!p.conflicts.length?<><h4>Возможные противоречия по результатам аудита</h4>
         {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: <SourceText target={{documentId:znpId,fragmentId:a.fragment_id,quote:a.quote}}/></blockquote><p>{a.reasoning}</p></div>)}</>:null}
       {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
+      <ManualCandidates item={item} znpId={znpId}/>
       <h4>Автоматический вывод</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
       {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
