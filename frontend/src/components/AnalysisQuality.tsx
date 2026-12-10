@@ -30,6 +30,7 @@ export type AnalysisTrace = {
     degraded: boolean
   }
   degraded?: boolean
+  partial_result?: {matching_unreviewed:number;coverage_unreviewed:number}
   primary_matching_mode?: 'atomic'|'grouped'
   grouped_matching?: {requests_planned:number; atoms_batched:number; candidate_entries:number; unique_candidates:number; atomic_retries:number; sections?:number; context_splits?:number; output_splits?:number; oversized_atoms?:number}|null
   ai_evaluated_requirements?: number
@@ -197,7 +198,7 @@ export function AnalysisFallbackNotice({trace, items}: {
   const tuIncomplete = trace?.tu_source_coverage?.complete === false
   if (!trace?.degraded && fallbackCount === 0 && !noValidatedLinks && missingSources === 0) return null
   const reasons = discoveredCauses(trace)
-  const title = missingSources > 0
+  const title = trace?.partial_result ? 'Отчёт сохранён — часть автоматических проверок не завершена' : missingSources > 0
     ? 'Не все фрагменты ЗнП удалось проверить'
     : noValidatedLinks
       ? 'Модель предложила соответствия, но ни одно не принято как доказательство'
@@ -206,6 +207,7 @@ export function AnalysisFallbackNotice({trace, items}: {
         : 'Часть требований не проходила анализ ИИ'
   return <aside className="workspace-ai-notice" aria-label="Состояние ИИ-анализа">
     <strong>{title}</strong>
+    {trace?.partial_result&&<p>Положений ЗнП без завершённой проверки: <b>{trace.partial_result.matching_unreviewed}</b>. Условий ТУ без завершённой проверки: <b>{trace.partial_result.coverage_unreviewed}</b>. Найденные цитаты сохранены. Непроверенные положения доступны в списке ЗнП, спорные требования — для решения инженера.</p>}
     {((trace?.source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (trace?.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) && <p>OCR: требуется визуальная проверка знака между числами (+ может быть ошибочно распознанным ±). Автоматическая замена не выполнялась.</p>}
     {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы по отдельным требованиям не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
     {missingSources > 0 && <p>
