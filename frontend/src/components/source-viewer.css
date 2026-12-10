@@ -29,3 +29,8 @@ body:has(.source-dialog[open]) {overflow:hidden;}
 @media print{.source-text {text-decoration:none!important;color:inherit!important;background:none!important;border:0!important;}.source-dialog,.source-open{display:none!important;}}
 
 .source-card-action {padding:0 12px 8px;display:flex;justify-content:flex-start;}
+
+.source-anchor-warning {color:#94601f;font-weight:650;}
+.source-atom-card>.pilot-atom {margin-bottom:0;}
+.source-atom-card {margin-bottom:12px;}
+.source-atom-card>.source-card-action {padding:5px 12px;}
