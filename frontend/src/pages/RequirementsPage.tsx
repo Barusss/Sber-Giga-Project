@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Document, Project, json, request } from '../api/client'
 import {channelLabel} from '../components/uiLabels'
+import {conditionLabel} from '../components/requirementProblem'
 import {SourceText} from '../components/SourceViewer'
 import type { RequirementStatus, RequirementCategory, RequirementCheckItem, RequirementStats } from '../api/client'
 
@@ -914,7 +915,7 @@ export function RequirementsPage() {
               {item.validation_details?.obligation_coverage?.length ? <details open>
                 <summary>Подтверждение условий ТУ ({item.validation_details.obligation_coverage.filter(row => row.status === 'fulfilled').length} из {item.validation_details.obligation_coverage.length})</summary>
                 {item.validation_details.obligation_coverage.map(row => <div key={row.obligation_id} style={{marginTop: 10}}>
-                  <b>{row.status === 'fulfilled' ? 'Подтверждено' : 'Требует проверки'}</b> — {row.text}
+                  <b>{conditionLabel(row)}</b> — {row.text}
                   {row.reasoning && <p>{row.reasoning}</p>}
                 </div>)}
               </details> : null}
@@ -942,7 +943,7 @@ export function RequirementsPage() {
               )}
               {item.validation_details?.items?.map(element => (
                 <div key={element.item_id} style={{marginTop: 12}}>
-                  <b>{element.text}</b> — {element.status === 'fulfilled' ? 'подтверждено' : 'требует проверки'}
+                  <b>{element.text}</b> — {element.status === 'fulfilled' ? 'подтверждено автоматически' : 'нужна проверка инженера'}
                   {element.evidence.map((evidence, index) => (
                     <blockquote key={`${evidence.fragment_id ?? index}-${index}`}>
                       Пункт ЗнП {evidence.clause_number}: «<SourceText target={{documentId:evidence.document_id||znpDocId,fragmentId:evidence.fragment_id,quote:evidence.quote}}/>»
