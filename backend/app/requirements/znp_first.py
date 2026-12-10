@@ -563,6 +563,12 @@ class ZnPFirstAgent:
         start = time.perf_counter()
         validation_ms = 0.0
         manual_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        manual_rankings: dict[str, dict[str, float]] = defaultdict(dict)
+
+        def remember_candidate(requirement_id, atom_id, score):
+            if self.grouped_matching:
+                ranked = manual_rankings[requirement_id]
+                ranked[atom_id] = max(ranked.get(atom_id, 0.0), float(score))
         def validate_link(*args, **kwargs):
             nonlocal validation_ms
             started = time.perf_counter()
@@ -744,6 +750,8 @@ class ZnPFirstAgent:
                 "clause_number": candidate["clause_number"],
                 "similarity_score": candidate["similarity_score"],
             } for candidate in page["candidates"]]
+            for candidate in page["candidates"]:
+                remember_candidate(candidate["requirement_id"], atom.id, candidate["similarity_score"])
             batches = 0
             while page["candidates"] and batches < self.max_batches:
                 if (prefetched is None and hasattr(self.ai, "phase_exhausted")
@@ -766,6 +774,8 @@ class ZnPFirstAgent:
                 # Expand around the highest-ranked TU clauses while preserving
                 # distinct IDs; neighboring requirements are evidence candidates too.
                 context, candidate_by_id = retriever.matching_context(candidates)
+                for rid, candidate in candidate_by_id.items():
+                    remember_candidate(rid, atom.id, candidate.get("similarity_score", 0.0))
                 if self.grouped_matching and prefetched is None and fit_reason(
                     [(atom, candidates, context)], self._fragments_by_id,
                 ):
@@ -1082,6 +1092,9 @@ class ZnPFirstAgent:
                     else:
                         selected, targeted_candidates_total = select_targeted(requirement, gap_queries)
                     targeted_candidates_count = len(selected)
+                    for candidate in selected:
+                        remember_candidate(requirement.id, candidate["clause_id"],
+                                           candidate["similarity_score"])
                     diagnostics.record(
                         "targeted.candidates_selected",
                         tu_sha=diagnostics.sha(requirement.id),
@@ -1502,11 +1515,28 @@ class ZnPFirstAgent:
             else:
                 remaining = sum(row["status"] != "fulfilled" for row in obligation_checks)
                 reason = f"Не подтверждено условий ТУ: {remaining} из {len(obligation_checks)}."
+            # Ranking is only a navigation aid for the engineer. Never treat
+            # these candidates as evidence, a compliance decision, or absence.
+            unresolved_leads = []
+            if not complete and self.grouped_matching:
+                disputed = {entry["atom_id"] for entry in manual_evidence[requirement.id]}
+                for aid, score in sorted(manual_rankings[requirement.id].items(),
+                                         key=lambda pair: pair[1], reverse=True):
+                    if (aid, requirement.id) in seen or aid in disputed:
+                        continue
+                    candidate = znp_by_id[aid]
+                    unresolved_leads.append({
+                        "atom_id": aid, "clause_number": candidate.clause_number,
+                        "text": candidate.text, "fragment_id": candidate.fragment_id,
+                        "sources": candidate.sources, "search_score": score,
+                    })
             details = {
                 "version": 3,
                 "pipeline": "znp_first_conservative",
                 "matches": matches + audit["confirmed"],
                 "review_only_matches": manual_evidence[requirement.id],
+                "manual_candidates": unresolved_leads[:6],
+                "manual_candidates_total": len(unresolved_leads),
                 "obligations": [row.as_dict() for row in obligations[requirement.id]],
                 "obligation_coverage": obligation_checks,
                 "local_obligations_covered": all_obligations_covered(obligation_checks),
