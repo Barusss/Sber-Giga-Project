@@ -471,7 +471,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
           </button>
         </div>
-        <p className="workspace-help"><strong>Шаг 2.</strong> Проверьте нормативы, найденные именно в выбранном файле. Общий реестр и другие документы не проверяются. Выберите один способ: использовать сохранённые сведения или запросить актуальные данные Росстандарта.</p>
+        <p className="workspace-help"><strong>Шаг 2.</strong> Проверьте нормативы, найденные именно в выбранном файле. Общий реестр и другие документы не проверяются. Для актуальной проверки нажмите кнопку внутри списка найденных нормативов.</p>
         {selectedDocId && <div className="workspace-analysis-note">
           <strong>Нормативы выбранного файла</strong>
           <p>{documents.find(d => d.id === selectedDocId)?.filename || 'Выбранный документ'}</p>
@@ -482,6 +482,20 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             <>
               <p>Найдено уникальных обозначений: <strong>{currentReferences.codes.length}</strong>. Поддерживаются Росстандартом: <strong>{currentReferences.official_codes.length}</strong>.</p>
               {currentReferences.official_codes.length < currentReferences.codes.length && <p>Для остальных обозначений официальный запрос не отправляется: они требуют отдельного уточнения.</p>}
+              <div className="normative-actions">
+                <button type="button" onClick={()=>handleCheck(true)}
+                  disabled={checking || extracting || !!singleBusy || !currentReferences.official_codes.length}>
+                  {checking ? 'Проверяем…' : checkResume.current?.docId === selectedDocId && checkResume.current.refresh
+                    ? 'Продолжить проверку через Росстандарт'
+                    : 'Проверить найденные нормативы через Росстандарт ('+currentReferences.official_codes.length+')'}
+                </button>
+                <button type="button" className="secondary" onClick={()=>handleCheck(false)}
+                  disabled={checking || extracting || !!singleBusy || !canCheckDocument}>
+                  {checkResume.current?.docId === selectedDocId && !checkResume.current.refresh
+                    ? 'Продолжить проверку' : 'Проверить по сохранённому реестру'}
+                </button>
+              </div>
+              <p className="muted">Запросы отправляются только по обозначениям из этого файла. Остальные записи реестра не обновляются. При проверке по сохранённому реестру новые или неизвестные обозначения также запрашиваются в Росстандарте.</p>
               <details className="workspace-evidence-details">
                 <summary>Посмотреть, какие нормативы будут проверены ({currentReferences.codes.length})</summary>
                 <div className="normative-table-wrap"><table>
@@ -493,24 +507,6 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
               </details>
             </>}
         </div>}
-        <div className="normative-actions">
-          <button 
-            onClick={() => handleCheck(false)} 
-            disabled={checking || extracting || !!singleBusy || !canCheckDocument} 
-
-          >
-            {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId && !checkResume.current.refresh
-              ? 'Продолжить проверку' : '2а. Проверить нормативы файла по сохранённому реестру'}
-          </button>
-          <button type="button" className="secondary"
-            onClick={() => handleCheck(true)}
-            disabled={checking || extracting || !!singleBusy || !canCheckDocument}
-            title="Запросить Росстандарт только по сохранённым ссылкам выбранного документа">
-            {checkResume.current?.docId === selectedDocId && checkResume.current.refresh
-              ? 'Продолжить проверку через Росстандарт' : '2б. Проверить нормативы этого файла через Росстандарт'}
-          </button>
-        </div>
-
         {checking && (
           <button type="button" className="secondary"
             onClick={() => liveCheck && operationContext
@@ -594,7 +590,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Статусы из сохранённого реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить нормативы этого файла через Росстандарт».
+              в экспертном отчёте. Статусы из сохранённого реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «Проверить найденные нормативы через Росстандарт» в списке выбранного файла.
             </p>
           </div>
         )}
@@ -654,7 +650,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <div className="normative-registry-head">
           <div>
             <h2>Сохранённый реестр</h2>
-            <p className="muted">Справочные статусы не считаются проверенными без даты Росстандарта.</p>
+            <p className="muted">Общий список сохранённых нормативов. Проверка отдельной записи здесь не запускает проверку других записей.</p>
           </div>
           <div className="normative-registry-search">
             <label>Поиск
