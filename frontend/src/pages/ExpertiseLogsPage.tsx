@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from 'react'
 import {Project, request} from '../api/client'
+import {phaseLabel,reasonLabel} from '../components/uiLabels'
 import './expertise-logs.css'
 
 type Run = {run_id:string; timestamp:string; operation_kind?:string; job_id?:string; document_id?:string; capture_payloads:boolean}
@@ -18,17 +19,17 @@ const kinds:Record<string,string> = {
   comparison_atom_recheck:'Повторная проверка положения ЗнП',
 }
 const phases:Record<string,string> = {
-  unknown:'Общий', ...kinds, matching:'Первичное сопоставление', targeted:'Обратный поиск',
-  coverage:'Проверка покрытия', contradictions:'Аудит противоречий',
-  atomization:'Атомизация', source_recovery:'Восстановление источников',
+  unknown:'Общий', ...kinds, matching:'Первичное сопоставление', targeted:phaseLabel('targeted'),
+  coverage:phaseLabel('coverage'), contradictions:phaseLabel('contradictions'),
+  atomization:phaseLabel('atomization'), source_recovery:phaseLabel('source_recovery'),
   parsing:'Распознавание', indexing:'Индексация', reading:'Подготовка',
-  extracting:'Извлечение нормативов', verifying:'Сверка', audit:'Аудит',
+  extracting:'Извлечение нормативов', verifying:'Сверка', audit:phaseLabel('audit'),
   snapshot:'Сохранение результата', checking:'Проверка нормативов',
   complete:'Завершение', budget_paused:'Пауза по бюджету', paused:'Пауза',
 }
 const statuses:Record<string,string> = {
   pending:'Отправлен', received:'Ответ получен', success:'Успешно',
-  error:'Ошибка', replayed:'Из чекпоинта (без нового запроса)',
+  error:'Ошибка', replayed:'Сохранённый ответ (без нового запроса)',
   running:'Выполняется', completed:'Завершено', failed:'Ошибка',
   paused:'Приостановлено', cancelled:'Отменено',
 }
@@ -38,16 +39,16 @@ const events:Record<string,string> = {
   'operation.error':'Ошибка фоновой операции', 'comparison.entry':'Запуск сверки',
   'comparison.documents':'Документы сверки', 'comparison.progress':'Ход сверки',
   'document.parsed':'Документ распознан', 'comparison.clauses_extracted':'Извлечены положения',
-  'comparison.source_coverage':'Покрытие исходных фрагментов',
-  'comparison.source_recovery':'Восстановление источников',
-  'comparison.atomization_complete':'Атомизация завершена',
+  'comparison.source_coverage':'Проверка полноты исходного текста',
+  'comparison.source_recovery':'Уточнение пропущенных фрагментов',
+  'comparison.atomization_complete':'Выделение отдельных требований завершено',
   'comparison.verification_start':'Начало сопоставления',
   'comparison.verification_complete':'Сопоставление завершено',
   'matching.batch.begin':'Подготовлены кандидаты ТУ',
   'matching.batch.reply':'Получен ответ по положению',
   'matching.batch.validated':'Проверены цитаты и связи',
   'matching.role_rejected':'Отклонена служебная классификация технического текста',
-  'matching.row_rejected':'Отклонены все предложенные связи атома; нужна отдельная проверка',
+  'matching.row_rejected':'Предложения модели по положению не приняты; нужна отдельная проверка',
   'matching.llm_failure':'Ошибка модели при сопоставлении',
   'provider.request.start':'Запрос DeepSeek подготовлен',
   'provider.http.attempt':'HTTP-запрос DeepSeek',
@@ -62,11 +63,11 @@ const events:Record<string,string> = {
   'provider.json.invalid_type':'Неверная структура JSON',
   'provider.json.valid':'JSON принят',
   'provider.json.repaired':'JSON восстановлен',
-  'checkpoint.sent':'Запрос зарегистрирован в чекпоинте',
-  'checkpoint.saved':'Ответ сохранён в чекпоинте',
+  'checkpoint.sent':'Запрос зарегистрирован для возобновления',
+  'checkpoint.saved':'Ответ сохранён для повторного использования',
   'checkpoint.replay':'Использован сохранённый ответ',
-  'checkpoint.truncated_replay':'Восстановлен факт усечения',
-  'checkpoint.failed':'Ошибка запроса, чекпоинт сохранён',
+  'checkpoint.truncated_replay':'Использована сохранённая отметка о неполном ответе',
+  'checkpoint.failed':'Ошибка запроса сохранена',
   'ledger.request':'Вызов модели учтён в бюджете',
   'ledger.limit':'Достигнут лимит вызовов',
   'ledger.success':'Вызов модели завершён',
@@ -82,9 +83,9 @@ const fieldNames:Record<string,string> = {
   reason:'Причина', finish_reason:'Причина завершения', prompt_tokens:'Входные токены',
   completion_tokens:'Выходные токены', total_tokens:'Всего токенов',
   prompt_cache_hit_tokens:'Токенов из кеша', prompt_cache_miss_tokens:'Токенов без кеша',
-  model:'Модель', candidate_count:'Кандидатов', atom_index:'Номер атома',
-  clause_number:'Положение', batch:'Пакет', accepted:'Принято связей',
-  total_rejected:'Отклонено связей', rejection_reasons:'Причины отклонения',
+  model:'Модель', candidate_count:'Кандидатов', atom_index:'Номер положения',
+  clause_number:'Положение', batch:'Пакет', accepted:'Принято доказательств',
+  total_rejected:'Не принято предложений', rejection_reasons:'Причины отклонения',
   attempt:'Попытка', attempts:'Попыток', proposed_role:'Роль модели',
 }
 
@@ -162,16 +163,17 @@ function CallDetails({data}:{data:CallData}) {
   const choice = Array.isArray(res.choices) ? object(res.choices[0]) : {}
   const answer = object(choice.message).content ?? res.answer ?? res.body ?? data.response.data
   const unavailable = (capture:Capture) => capture.reason === 'disabled'
-    ? 'Просмотр полных данных отключён в настройках сервера.'
-    : capture.reason === 'too_large' ? 'Запись слишком велика для просмотра в браузере; она сохранена локально.'
+    ? 'Запись и просмотр полных данных отключены. Укажите EXPERTISE_LOG_CAPTURE_PAYLOADS=true в файле настроек API и пересоздайте контейнер. Новые запросы будут сохраняться полностью.'
+    : capture.reason === 'too_large' ? 'Запись слишком велика для просмотра в браузере; файл сохранён на сервере.'
     : 'Данные не сохранены, ответ ещё не получен или запись недоступна.'
+  if(data.request.reason==='disabled'&&data.response.reason==='disabled')return <p className="muted">{unavailable(data.request)} Ранее не записанные данные восстановить нельзя.</p>
   return <div className="log-body-stack">
     {!data.request.available ? <p className="muted">{unavailable(data.request)}</p> : <>
       {system !== undefined && <TextBlock title="Системный промпт" value={system}/>}
-      {user !== undefined && <><GroupPreview value={user}/><TextBlock title="Запрос пользователя / payload" value={user}/></>}
+      {user !== undefined && <><GroupPreview value={user}/><TextBlock title="Данные, переданные модели" value={user}/></>}
       {messages.length === 0 ? <TextBlock title="Запрос" value={data.request.data}/> :
-        <details className="log-details"><summary>Полный исходный HTTP payload</summary>
-          <TextBlock title="HTTP payload" value={data.request.data}/>
+        <details className="log-details"><summary>Полный исходный запрос (JSON)</summary>
+          <TextBlock title="Запрос API (JSON)" value={data.request.data}/>
         </details>}
     </>}
     {data.response.available ? <>
@@ -352,7 +354,7 @@ export function ExpertiseLogsPage() {
         </div>
         {tab==='calls' ? <>
           {!calls && !error && <p className="muted">Загрузка вызовов…</p>}
-          {calls && visibleCalls.length===0 && <p className="muted">Нет подходящих вызовов. Локальные этапы доступны в хронологии.</p>}
+          {calls && visibleCalls.length===0 && <p className="muted">Нет подходящих вызовов. Этапы без внешних запросов доступны в хронологии.</p>}
           {visibleCalls.length>0 && <div className="table-scroll"><table className="log-call-table">
             <thead><tr><th>Время / сервис</th><th>Этап</th><th>Результат</th><th>Вход / выход</th><th>Время</th><th></th></tr></thead>
             <tbody>{visibleCalls.map(c=><tr key={c.call_id} className={callId===c.call_id?'selected':''}>
