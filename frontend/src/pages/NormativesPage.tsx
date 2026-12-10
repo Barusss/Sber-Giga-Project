@@ -183,6 +183,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         seenFinished.current.add(job.id)
         loadNormatives()
         if (job.kind === 'normative_extract') {
+          if (job.document_id === selectedDocId) setReferenceRevision(n=>n+1)
           request<Document[]>(`/projects/${selectedProjectId}/documents`)
             .then(setDocuments).catch(() => undefined)
         }
