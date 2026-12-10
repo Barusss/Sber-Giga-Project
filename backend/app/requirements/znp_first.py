@@ -29,7 +29,7 @@ from app.requirements.tools import (
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
-    build_obligations, assess_coverage, all_obligations_covered, blocking_coverage_warnings,
+    build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict,
 )
@@ -936,6 +936,9 @@ class ZnPFirstAgent:
                     and entry.get("scope_consistent", True)]
 
         def coverage_for(requirement, evidence):
+            if self.grouped_matching:
+                return assess_grouped_coverage(requirement, obligations[requirement.id],
+                                               evidence, self.ai)
             return [assess_coverage(requirement, obligation, evidence, self.ai)
                     for obligation in obligations[requirement.id]]
 
