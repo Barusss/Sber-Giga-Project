@@ -32,16 +32,15 @@ def build_requirements_report(db: Session, project_id: str, tu_document_id: str 
         item["validation_details"]["partial_result"] for item in entries
         if (item.get("validation_details") or {}).get("partial_result")
     ), None)
-    if partial is None:
-        snapshot = db.scalar(select(ComparisonRun).join(ComparisonPair).where(
-            ComparisonPair.project_id == project_id,
-            ComparisonPair.tu_document_id == tu_document_id,
-            ComparisonPair.znp_document_id == znp_document_id,
-            ComparisonRun.is_current.is_(True),
-        ))
-        # Only use the matching current snapshot, not an earlier comparison.
-        if snapshot is not None and snapshot.created_at >= run.completed_at:
-            partial = (snapshot.result.get("trace_info") or {}).get("partial_result")
+    snapshot = db.scalar(select(ComparisonRun).join(ComparisonPair).where(
+        ComparisonPair.project_id == project_id,
+        ComparisonPair.tu_document_id == tu_document_id,
+        ComparisonPair.znp_document_id == znp_document_id,
+        ComparisonRun.is_current.is_(True),
+    ))
+    # Only use the matching current snapshot, not an earlier comparison.
+    if snapshot is not None and snapshot.created_at >= run.completed_at:
+        partial = (snapshot.result.get("trace_info") or {}).get("partial_result")
     tu_pagination = DocumentOut.model_validate(by_id[tu_document_id]).pagination_kind
     znp_pagination = DocumentOut.model_validate(by_id[znp_document_id]).pagination_kind
     for item in entries:
