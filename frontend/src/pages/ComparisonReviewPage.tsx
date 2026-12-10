@@ -647,7 +647,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   {review.result.validated_links.map((link, index) =>
                     <div className="workspace-znp-link"
                       key={link.tu_requirement_id + '-' + index}>
-                      <strong>ТУ {link.tu_clause_number} · {link.relation}</strong>
+                      <strong>ТУ {link.tu_clause_number} · {relationLabel(link.relation)}</strong>
                       <p><SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_text}}/></p>
                       <blockquote>ТУ: <SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
                       <blockquote>ЗнП: <SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
@@ -664,7 +664,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 {atom.outcome === 'nontechnical_reviewed' ? 'Основной поиск: ИИ классифицировал положение' : atom.model_checked ? 'Основной поиск: DeepSeek проверил кандидатов ТУ' :
                   'Основной поиск: DeepSeek не завершил проверку положения'}.
                 {atom.outcome && atom.outcome !== 'accepted_links' && atom.outcome !== 'no_links'
-                  ? ` ${atomOutcomes[atom.outcome] || atom.outcome}.` : ''}
+                  ? ` ${atomOutcomes[atom.outcome] || 'Результат требует уточнения'}.` : ''}
                 Подобрано положений ТУ: {atom.candidates_count}.
                 {atom.targeted_checked ? ' Дополнительный поиск ТУ → ЗнП также рассматривал это положение.' : ''}
                 {atom.links.filter(link => link.source_phase === 'targeted').length > 0
