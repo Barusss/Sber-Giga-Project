@@ -34,9 +34,9 @@ const reviewLabel=(value:string)=>{
  return 'Ожидает решения эксперта'
 }
 const sourceLabel=(item:Standard)=>{
- if(item.reason==='refresh_failed_local_fallback')return 'Локальный реестр (Росстандарт недоступен)'
+ if(item.reason==='refresh_failed_local_fallback')return 'Сохранённые данные (Росстандарт недоступен)'
  if(item.source==='rosstandart')return 'Росстандарт'
- if(item.source==='local')return 'Локальный реестр (не онлайн-проверка)'
+ if(item.source==='local')return 'Сохранённые данные (без нового запроса в Росстандарт)'
  return 'Не подтверждено'
 }
 const unknownLabel=(reason:string|null)=>{
@@ -275,8 +275,8 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
      <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
      <div className="pilot-layer-metrics pilot-report-metrics">
-      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
-      <div><strong>{requirements.stats.needs_review}</strong><span>Требуют решения</span><small>Не подтверждены автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Соответствуют</span><small>Подтверждено автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.needs_review}</strong><span>Нужна проверка инженера</span><small>Не подтверждены автоматически или инженером.</small></div>
       <div><strong>{requirements.stats.missing}</strong><span>Зафиксированы несоответствия</span></div>
       <div><strong>{requirements.items.filter(item=>item.is_confirmed_by_human&&item.status!=='needs_review').length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span></div>
      </div>
