@@ -86,7 +86,7 @@ class TrackedRequirementsLLM:
             return "source_recovery"
         if "clause_text" in payload:
             return "atomization"
-        if "obligation" in payload:
+        if "obligation" in payload or (payload.get("phase") == "coverage" and "obligations" in payload):
             return "coverage"
         if payload.get("phase") == "targeted" and "tu_requirement" in payload and "znp_candidates" in payload:
             return "targeted"
