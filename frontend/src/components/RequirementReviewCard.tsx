@@ -169,6 +169,18 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
             {part.evidence?.map((e,index) => <blockquote key={index}>ЗнП {e.clause_number}: <SourceText target={{documentId:e.document_id||znpId,fragmentId:e.fragment_id,quote:e.quote}}/></blockquote>)}</div>)}
         </details>}
       </section>
+      {!!d?.review_only_matches?.length&&<section>
+        <h4>Кандидаты для ручной проверки ({d.review_only_matches.length})</h4>
+        <p className="muted">Цитаты существуют, но не приняты как автоматическое доказательство.</p>
+        {d.review_only_matches.map(m=><div key={m.link_id} className="pilot-condition">
+          <div className="pilot-quote-grid">
+            <div><h4>ТУ</h4><blockquote><SourceText target={{documentId:tuId,fragmentId:m.tu_fragment_id,quote:m.tu_quote}}/></blockquote></div>
+            <div><h4>ЗнП {m.clause_number}</h4><blockquote><SourceText target={{documentId:znpId,fragmentId:m.fragment_id,quote:m.quote}}/></blockquote></div>
+          </div>
+          {m.reasoning&&<p>Предложение модели: {m.reasoning}</p>}
+          <small>{m.review_reason==='structural_metadata_not_obligation'?'Автоматическая проверка предполагает служебный контекст.':'Автоматическая проверка сочла доказательства недостаточными.'}</small>
+        </div>)}
+      </section>}
       <section className="workspace-engineer pilot-decision" id={'decision-'+item.requirement.id}>
         <h4>Решение инженера</h4>
         {editable ? <>
