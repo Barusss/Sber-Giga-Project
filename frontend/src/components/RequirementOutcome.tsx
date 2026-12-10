@@ -1,0 +1,88 @@
+import type {RequirementCheckItem as Item} from '../api/client'
+import {compact,conditionConfirmed,conditionLabel,requirementProblem} from './requirementProblem'
+import './requirement-outcomes.css'
+
+type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
+export const relationMeaning = (relation:string) => relation==='supports'?'Подтверждает часть или всё требование':
+  relation==='conflicts'?'Возможное противоречие':'Частичное подтверждение'
+
+function Citation({title,text,location}:{title:string;text?:string|null;location?:string}) {
+  return <div className="outcome-citation">
+    <strong>{title}</strong>{location&&<small>{location}</small>}
+    <blockquote>{text || 'Цитата не сохранена'}</blockquote>
+  </div>
+}
+function Evidence({match,item,tuPhysical,znpPhysical}:{match:Match;item:Item;tuPhysical:boolean;znpPhysical:boolean}) {
+  return <div className="outcome-evidence">
+    <div className="outcome-evidence-heading"><strong>{relationMeaning(match.relation)}</strong>
+      {match.proposed_relation==='conflicts'&&match.relation!=='conflicts'&&<small>Модель предположила противоречие; проверка не подтвердила его однозначно.</small>}</div>
+    <div className="outcome-pair">
+      <Citation title={'ТУ '+item.requirement.clause_number} text={match.tu_quote} location={tuPhysical&&item.tu_page!=null?'Стр. '+item.tu_page:undefined}/>
+      <Citation title={'ЗнП '+match.clause_number} text={match.quote} location={znpPhysical&&match.page!=null?'Стр. '+match.page:undefined}/>
+    </div>
+    {match.param_check?.mismatches?.length ? <p className="outcome-note">{match.param_check.mismatches.join('; ')}</p>:null}
+    {match.reasoning&&<p className="outcome-note">{match.reasoning}</p>}
+    <details className="outcome-more"><summary>Полный фрагмент ЗнП и данные проверки</summary>
+      <p>{match.atom_text||match.quote}</p>
+      {match.scope_consistent===false&&<p>Объект или область действия не совпадают однозначно.</p>}
+      {match.warnings?.length? <p className="muted">{match.warnings.join(' · ')}</p>:null}
+      {match.fragment_id&&<small>Фрагмент: {match.fragment_id}</small>}
+    </details>
+  </div>
+}
+export function RequirementOutcome({item,tuPhysical,znpPhysical}:{item:Item;tuPhysical:boolean;znpPhysical:boolean}) {
+  const d=item.validation_details
+  const p=requirementProblem(item)
+  const matches=d?.matches||[]
+  const confirmed=p.conditions.filter(conditionConfirmed).length
+  const primary=p.evidence
+  const remaining=matches.filter(m=>m!==primary)
+  const audit=d?.contradiction_audit
+  return <article className={'outcome-card '+p.tone}>
+    <div className="outcome-head">
+      <span className="outcome-number">ТУ {item.requirement.clause_number}</span>
+      <span className={'outcome-status '+p.tone}>{p.title}</span>
+      {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено</small>}
+    </div>
+    <p className="outcome-requirement">{compact(item.requirement.text,180)}</p>
+    <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Почему:'}</b> {p.reason}</p>
+    {p.incomplete&&!p.human&&p.tone!=='ok'&&p.title!=='Проверка не завершена'&&<small className="outcome-limit">Есть ограничения проверки — окончательный вывод требует уточнения.</small>}
+    {primary&&p.tone!=='ok'&&!p.human&&<div className="outcome-pair outcome-preview">
+      <Citation title="Требуется по ТУ" text={compact(primary.tu_quote,220)||'Цитата не сохранена'}/>
+      <Citation title={'Найдено в ЗнП '+primary.clause_number} text={compact(primary.quote,220)||'Цитата не сохранена'}/>
+    </div>}
+    <details className="pilot-report-entry outcome-more">
+      <summary>Условия, исходные цитаты и решение {p.gaps.length>0?' · не подтверждено '+p.gaps.length:''}</summary>
+      <h4>Полное требование ТУ</h4><p>{item.requirement.text}</p>
+      {tuPhysical&&item.requirement.page!=null&&<small>Стр. {item.requirement.page}</small>}
+      {p.conditions.length>0&&<><h4>Проверка обязательных условий</h4>
+        {[...p.gaps,...p.conditions.filter(conditionConfirmed)].map(c=><div className="outcome-condition" key={c.obligation_id}>
+          <div className="horizontal"><span className={'outcome-status '+(conditionConfirmed(c)?'ok':'warn')}>{conditionLabel(c)}</span></div>
+          <p>{c.text}</p>{c.reasoning&&<small>{c.reasoning}</small>}
+          {c.obligation_param_check?.mismatches?.length?<p className="outcome-note">{c.obligation_param_check.mismatches.join('; ')}</p>:null}
+          {(c.evidence_ids||[]).map(id=>{
+            const m=matches.find(x=>x.link_id===id)
+            return m?<blockquote key={id}>ЗнП {m.clause_number}: {m.quote}</blockquote>:null
+          })}
+        </div>)}</>}
+      {primary&&<Evidence match={primary} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/>}
+      {remaining.length>0&&<details className="outcome-more"><summary>Другие найденные доказательства ({remaining.length})</summary>
+        {remaining.map((m,i)=><Evidence key={m.link_id||m.atom_id+'-'+i} match={m} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/>)}
+      </details>}
+      {!matches.length&&item.znp_quote&&<Citation title={'ЗнП '+(item.matched_clause?.clause_number||'')} text={item.znp_quote}
+        location={znpPhysical&&item.znp_page!=null?'Стр. '+item.znp_page:undefined}/>}
+      {d?.items?.map(part=><div key={part.item_id} className="outcome-condition">
+        <b>{part.text}</b> — {part.status==='fulfilled'?'Подтверждено':'Требует проверки'}
+        {part.evidence.map((e,i)=><blockquote key={i}>ЗнП {e.clause_number}: {e.quote}{znpPhysical&&e.page!=null?' · стр. '+e.page:''}</blockquote>)}
+      </div>)}
+      {audit?.confirmed?.length&&!p.conflicts.length?<><h4>Возможные противоречия по результатам аудита</h4>
+        {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: {a.quote}</blockquote><p>{a.reasoning}</p></div>)}</>:null}
+      {!matches.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
+      <h4>Автоматический вывод</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
+      {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
+      <h4>Решение инженера</h4>
+      <p>{item.is_confirmed_by_human?item.status==='fulfilled'?'Подтверждено':item.status==='missing'?'Зафиксировано несоответствие':'Оставлено на уточнение':'Ожидается'}{item.human_comment&&' · '+item.human_comment}</p>
+      {d?.model_reasoning&&<details className="outcome-more"><summary>Предварительное пояснение модели</summary><p>{d.model_reasoning}</p></details>}
+    </details>
+  </article>
+}
