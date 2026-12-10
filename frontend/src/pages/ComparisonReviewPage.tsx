@@ -8,6 +8,7 @@ import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} fr
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
+import {compact} from '../components/requirementProblem'
 
 type AnalysisResult = {
   checked_requirements: VerificationItem[]
@@ -86,15 +87,12 @@ type AtomResult = NonNullable<AnalysisTrace['znp_atom_results']>[number]
 
 // These are evidence relations, not a verdict on the whole ZnP provision or TU requirement.
 function AtomResultSummary({atom}: {atom:AtomResult}) {
-  const groups = [
-    {key:'supports',label:'Подтверждают',className:'support'},
-    {key:'partial',label:'Частично подтверждают',className:'partial'},
-    {key:'conflicts',label:'Противоречат',className:'conflict'},
-  ]
-  const other = atom.links.filter(link => !groups.some(group => group.key === link.relation))
-  const explanation = ['conflicts','partial','supports'].map(relation =>
-    atom.links.find(link => link.relation === relation && link.reasoning?.trim())
-  ).find(Boolean)
+  const conflict = atom.links.find(link=>link.relation==='conflicts')
+  const partial = atom.links.find(link=>link.relation==='partial')
+  const support = atom.links.find(link=>link.relation==='supports')
+  const explanation = conflict || partial || support
+  const outcome = conflict ? 'Возможное противоречие' : partial ? 'Есть неподтверждённые условия' :
+    support ? 'Есть подтверждение условия ТУ' : ''
   const failed = Boolean(atom.error) || ['model_error','targeted_error','audit_error','audit_uncertain',
     'model_skipped','request_limit','invalid_response','context_limit','not_checked'].includes(atom.outcome || '')
   return <>
@@ -103,25 +101,16 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
       <span className="pilot-atom-open"><span className="pilot-atom-open-label">Открыть подробности</span><span className="pilot-atom-close-label">Свернуть подробности</span><span aria-hidden="true" className="pilot-atom-chevron">›</span></span>
     </span>
     <span className="pilot-atom-preview">{atom.text.replace(/\s+/g,' ')}</span>
-    {atom.links.length > 0 ? <span className="pilot-atom-results" aria-label="Результаты сопоставления с ТУ">
-      {groups.map(group => {
-        const links = atom.links.filter(link => link.relation === group.key)
-        if (!links.length) return null
-        const numbers = [...new Set(links.map(link => link.tu_clause_number).filter(Boolean))]
-        return <span key={group.key} className={'pilot-atom-relation '+group.className}>
-          <strong>{group.label}: {links.length}</strong>
-          {numbers.length > 0 && <span>ТУ {numbers.slice(0,3).join(', ')}{numbers.length > 3 ? ' и ещё '+(numbers.length-3) : ''}</span>}
-        </span>
-      })}
-      {other.length > 0 && <span className="pilot-atom-relation"><strong>Другие связи: {other.length}</strong></span>}
+    {explanation ? <span className={'outcome-inline '+(conflict?'danger':partial?'warn':'ok')}>
+      <strong>{outcome} · ТУ {explanation.tu_clause_number}</strong>
+      {explanation.reasoning?.trim() && <span> — {compact(explanation.reasoning,180)}</span>}
     </span> : <span className="pilot-atom-empty">
-      {failed || !atom.model_checked ? 'Проверка не завершена — подтверждённых связей нет' :
-        atom.outcome === 'nontechnical_reviewed' ? 'ИИ отнёс положение к контексту или служебному тексту' :
-        atom.outcome === 'rejected_links' ? 'Предложенные связи не прошли проверку' :
-        'Подтверждённых связей не найдено'}
-      <small>{atom.outcome === 'nontechnical_reviewed' ? 'Источник сохранён и доступен для обратного поиска и аудита.' : 'Это не означает, что положение не соответствует ТУ.'}</small>
+      {failed || !atom.model_checked ? 'Проверка не завершена' :
+        atom.outcome === 'nontechnical_reviewed' ? 'Контекст или служебное положение по оценке ИИ' :
+        atom.outcome === 'rejected_links' ? 'Предложенные доказательства отклонены' :
+        'Доказательств соответствия не найдено'}
+      <small>{atom.outcome === 'nontechnical_reviewed' ? 'Исходный текст сохранён.' : 'Это не доказывает несоответствие.'}</small>
     </span>}
-    {explanation && <span className="pilot-atom-reason"><strong>ТУ {explanation.tu_clause_number} · {relationLabel(explanation.relation)}:</strong> {explanation.reasoning}</span>}
     {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
   </>
 }
@@ -607,7 +596,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 Обратный просмотр ЗнП ({atomResults.length})
               </button>
             </div>
-            {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют связи с ТУ. В каждой карточке показаны подтверждающие, частичные и противоречащие связи, номера пунктов ТУ и краткое пояснение. Связь не означает выполнения всего требования.</p>}
+            {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют найденные доказательства по ТУ. Итог по всему требованию ТУ смотрите в его карточке.</p>}
             {detail.result.trace_info?.matching_limit_reached && <p className="workspace-analysis-note">
               Достигнут лимит запросов основного поиска ЗнП → ТУ.
               Необработанные положения сохранены, отсутствие связи не означает отсутствие соответствия.
@@ -615,11 +604,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           </>}
           {showZnp ? <>
             <div className="workspace-analysis-note">
-              <strong>Обратный просмотр: какие требования ТУ связаны с положением ЗнП</strong>
-              <p>Каждое положение ЗнП является исходным запросом. Поиск подбирает кандидатов ТУ,
-                DeepSeek оценивает соответствие, а сервер проверяет цитаты. Ниже показаны
-                именно положения ЗнП и найденные для них связи — включая частичные и спорные.
-                Для итогового решения откройте связанное требование ТУ.</p>
+              <strong>Что найдено в ЗнП по требованиям ТУ</strong>
+              <p>Ниже — доказательства и возможные расхождения. Окончательный результат смотрите в карточке ТУ.</p>
             </div>
             <div className="workspace-toolbar">
               <input type="search" value={search} onChange={e => setSearch(e.target.value)}
@@ -630,7 +616,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <div className="workspace-requirement-head">
                 <h3>Положение ЗнП {atom.clause_number}</h3>
                 <span className="workspace-status queued">
-                  {atom.links.length ? `Найдено связей с ТУ: ${atom.links.length} (не итоговый статус)` :
+                  {atom.links.length ? `Найдено доказательств: ${atom.links.length}` :
                     atom.model_checked ? 'Основной поиск: связей не найдено' : 'Основной поиск не завершён'}
                 </span>
               </div>
@@ -717,7 +703,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     <span className={'workspace-status '+(
                       link.relation === 'supports' ? 'fulfilled' : 'needs_review'
                     )}>
-                      {link.relation === 'supports' ? 'Подтверждающая связь' :
+                      {link.relation === 'supports' ? 'Подтверждает условие ТУ' :
                         link.relation === 'conflicts' ? 'Возможное противоречие' :
                         'Частичное соответствие'}
                     </span>
