@@ -43,6 +43,12 @@ type VerificationBatch = VerificationReport & {
   next_offset: number | null
 }
 
+type DocumentReferences = {
+  document_id: string
+  codes: string[]
+  official_codes: string[]
+}
+
 type VerificationProgress = {
   checked: number
   total: number
@@ -76,6 +82,9 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const [isChecking, setIsChecking] = useState(false)
   const [report, setReport] = useState<VerificationReport | null>(null)
   const [checkProgress, setCheckProgress] = useState<VerificationProgress | null>(null)
+  const [references, setReferences] = useState<DocumentReferences | null>(null)
+  const [referenceError, setReferenceError] = useState('')
+  const [referenceRevision, setReferenceRevision] = useState(0)
   const checkResume = useRef<{docId: string, offset: number, report: VerificationReport, refresh: boolean} | null>(null)
   const checkController = useRef<AbortController | null>(null)
   const seenFinished = useRef(new Set<string>())
@@ -128,6 +137,23 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     job.project_id === selectedProjectId && job.document_id === selectedDocId && (job.status === 'queued' || job.status === 'running'))
   const extracting = isExtracting || !!liveExtract
   const checking = isChecking || !!liveCheck
+  const currentReferences = references?.document_id === selectedDocId && !extracting ? references : null
+  const canCheckDocument = !!currentReferences?.codes.length
+
+  useEffect(() => {
+    setReferences(null)
+    setReferenceError('')
+    if (!selectedDocId || extracting) return
+    const controller = new AbortController()
+    request<DocumentReferences>(`/documents/${selectedDocId}/normative-references`, {signal: controller.signal})
+      .then(result => {
+        if (!controller.signal.aborted && result.document_id === selectedDocId) setReferences(result)
+      })
+      .catch(e => {
+        if (!controller.signal.aborted) setReferenceError(e instanceof Error ? e.message : String(e))
+      })
+    return () => controller.abort()
+  }, [selectedDocId, extracting, referenceRevision])
 
   useEffect(() => {
     if (!operationContext || !selectedProjectId) return
@@ -238,6 +264,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     checkResume.current = null
     try {
       await request(`/documents/${selectedDocId}/extract-facts`, json('POST', {}))
+      setReferenceRevision(n=>n+1)
       alert('Ссылки извлечены! Теперь можно проверить актуальность.')
     } catch (e: any) {
       setError(e.message || 'Ошибка при извлечении')
@@ -247,7 +274,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   }
 
   async function handleCheck(refresh = false) {
-    if (!selectedDocId || checking) return
+    if (!selectedDocId || checking || extracting || !canCheckDocument) return
     if (operationContext) {
       setIsChecking(true)
       setError('')
@@ -443,22 +470,43 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
           </button>
         </div>
-        <p className="workspace-help"><strong>Шаг 2.</strong> Выберите один способ проверки: предварительный (по сохранённому реестру, новые ссылки — через Росстандарт) или официальный (повторный запрос в Росстандарт для всех поддерживаемых обозначений). Обе кнопки нажимать не нужно. Если Росстандарт недоступен, сохранённый статус не подтверждает актуальность на сегодня.</p>
+        <p className="workspace-help"><strong>Шаг 2.</strong> Проверьте нормативы, найденные именно в выбранном файле. Общий реестр и другие документы не проверяются. Выберите один способ: использовать сохранённые сведения или запросить актуальные данные Росстандарта.</p>
+        {selectedDocId && <div className="workspace-analysis-note">
+          <strong>Нормативы выбранного файла</strong>
+          <p>{documents.find(d => d.id === selectedDocId)?.filename || 'Выбранный документ'}</p>
+          {referenceError ? <p role="alert">Не удалось загрузить список: {referenceError}. <button type="button" className="secondary" onClick={()=>setReferenceRevision(n=>n+1)}>Повторить загрузку списка</button></p> :
+            extracting ? <p>Извлекаем нормативные ссылки…</p> :
+            !currentReferences ? <p>Загружаем сохранённые ссылки…</p> :
+            !currentReferences.codes.length ? <p>Сохранённых нормативных ссылок пока нет. Сначала выполните шаг 1.</p> :
+            <>
+              <p>Найдено уникальных обозначений: <strong>{currentReferences.codes.length}</strong>. Поддерживаются Росстандартом: <strong>{currentReferences.official_codes.length}</strong>.</p>
+              {currentReferences.official_codes.length < currentReferences.codes.length && <p>Для остальных обозначений официальный запрос не отправляется: они требуют отдельного уточнения.</p>}
+              <details className="workspace-evidence-details">
+                <summary>Посмотреть, какие нормативы будут проверены ({currentReferences.codes.length})</summary>
+                <div className="normative-table-wrap"><table>
+                  <thead><tr><th>Обозначение из файла</th><th>Официальная проверка</th></tr></thead>
+                  <tbody>{currentReferences.codes.map(value => <tr key={value}>
+                    <td>{value}</td><td>{currentReferences.official_codes.includes(value)?'Росстандарт':'Не поддерживается / неполное обозначение'}</td>
+                  </tr>)}</tbody>
+                </table></div>
+              </details>
+            </>}
+        </div>}
         <div className="normative-actions">
           <button 
             onClick={() => handleCheck(false)} 
-            disabled={checking || extracting || !!singleBusy || !selectedDocId} 
+            disabled={checking || extracting || !!singleBusy || !canCheckDocument} 
 
           >
-            {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId
-              ? 'Продолжить проверку' : '2а. Проверить по сохранённому реестру'}
+            {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId && !checkResume.current.refresh
+              ? 'Продолжить проверку' : '2а. Проверить нормативы файла по сохранённому реестру'}
           </button>
           <button type="button" className="secondary"
             onClick={() => handleCheck(true)}
-            disabled={checking || extracting || !!singleBusy || !selectedDocId}
-            title="Проверить все обозначения через Росстандарт, не полагаясь на сохранённый статус">
+            disabled={checking || extracting || !!singleBusy || !canCheckDocument}
+            title="Запросить Росстандарт только по сохранённым ссылкам выбранного документа">
             {checkResume.current?.docId === selectedDocId && checkResume.current.refresh
-              ? 'Продолжить обновление' : '2б. Проверить через Росстандарт'}
+              ? 'Продолжить проверку через Росстандарт' : '2б. Проверить нормативы этого файла через Росстандарт'}
           </button>
         </div>
 
@@ -545,7 +593,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Статусы из сохранённого реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить через Росстандарт».
+              в экспертном отчёте. Статусы из сохранённого реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить нормативы этого файла через Росстандарт».
             </p>
           </div>
         )}
