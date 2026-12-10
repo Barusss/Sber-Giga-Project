@@ -612,9 +612,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <input type="search" value={search} onChange={e => setSearch(e.target.value)}
                 placeholder="Поиск по ЗнП и связанным ТУ" aria-label="Поиск по положениям ЗнП"/>
             </div>
-            {filteredAtoms.map(atom => <details className="panel workspace-requirement pilot-fold pilot-atom" key={atom.atom_id}>
+            {filteredAtoms.map(atom => <div className="source-atom-card" key={atom.atom_id}><details className="panel workspace-requirement pilot-fold pilot-atom">
               <summary><AtomResultSummary atom={atom}/></summary>
-              <div className="source-card-action"><SourceOpen target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></div>
               <div className="workspace-requirement-head">
                 <h3>Положение ЗнП {atom.clause_number}</h3>
                 <span className="workspace-status queued">
@@ -754,7 +753,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     <p className="muted">Проверяемых связей пока нет. Это не вывод об отсутствии соответствия.</p>
                   </section>
                 </div>}
-            </details>)}
+            </details><div className="source-card-action"><SourceOpen target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></div></div>)}
             {!filteredAtoms.length && <p className="muted">Положения ЗнП по запросу не найдены.</p>}
           </> : <>
           <div id="pilot-requirement-list" className="workspace-toolbar pilot-review-toolbar">
