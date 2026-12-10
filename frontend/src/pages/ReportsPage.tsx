@@ -3,6 +3,7 @@ import {useSearchParams} from 'react-router-dom'
 import {Document,Finding,Project,request,json} from '../api/client'
 import type {RequirementCheckItem,RequirementStats} from '../api/client'
 import {RequirementOutcome} from '../components/RequirementOutcome'
+import {SourceText} from '../components/SourceViewer'
 import {requirementProblem, requirementPriority} from '../components/requirementProblem'
 
 type Quote={fragment_id:string;page:number|null;pagination_kind?:string;quote:string;context:string|null}
@@ -57,9 +58,9 @@ function QuoteExcerpt({source,quote}:{source:string;quote:string}){
  if(index<0)return <>{source}</>
  return <>{source.slice(0,index)}<mark className="report-quote-mark">{quote}</mark>{source.slice(index+quote.length)}</>
 }
-function EvidenceQuote({item}:{item:Quote}){
+function EvidenceQuote({item,documentId}:{item:Quote;documentId:string}){
  return <blockquote className="report-source-quote">
-  <QuoteExcerpt source={item.context||item.quote} quote={item.quote}/>
+  <SourceText target={{documentId,fragmentId:item.fragment_id,quote:item.quote}}><QuoteExcerpt source={item.context||item.quote} quote={item.quote}/></SourceText>
   <small>{item.page != null ? `Исходный PDF, стр. ${item.page}` : 'Физическая страница не определена'}{item.context?' · Контекст упоминания':' · Короткая цитата'}</small>
  </blockquote>
 }
@@ -288,7 +289,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
      </div>
      <p className="muted no-print">Показано {visibleRequirements.length} из {requirementItems.length}. Сначала возможные противоречия и несоответствия, затем непроверенные условия.</p>
      {visibleRequirements.length===0&&<p className="muted no-print">По выбранному фильтру требований нет.</p>}
-     {requirementItems.map(item=><div key={item.id} className={visibleRequirements.includes(item)?undefined:'outcome-print-only'}><RequirementOutcome item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/></div>)}
+     {requirementItems.map(item=><div key={item.id} className={visibleRequirements.includes(item)?undefined:'outcome-print-only'}><RequirementOutcome item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical} tuId={requirements.pair?.tu_document_id} znpId={requirements.pair?.znp_document_id}/></div>)}
     </>}
    </section>}
    <section className="report-cover panel">
@@ -344,10 +345,10 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
         <b>Упоминания в исходном документе · {item.evidence.length}</b>
         {item.evidence.length===0?<p className="muted">Нет подтверждённых цитат.</p>:
          <>
-          {item.evidence.slice(0,2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e}/>)}
+          {item.evidence.slice(0,2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e} documentId={item.document_id}/>)}
           {item.evidence.length>2&&<>
            <div className={'report-evidence-extra'+(expandedQuotes[item.document_id+item.code]?' is-open':'')}>
-            {item.evidence.slice(2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e}/>)}
+            {item.evidence.slice(2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e} documentId={item.document_id}/>)}
            </div>
            <button className="report-more-button no-print" type="button"
             aria-expanded={Boolean(expandedQuotes[item.document_id+item.code])}
@@ -375,7 +376,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     <h2>Другие замечания проекта</h2>
     {otherFindings.map(item=><article className="report-entry" key={item.id}>
      <h3>{item.type}</h3><p>{item.explanation}</p>
-     {item.evidence.map((e,i)=><blockquote key={i}>«{e.quote}» {documents.find(d=>d.id===e.document_id)?.pagination_kind==='physical' && e.page != null ? `(стр. ${e.page})` : '(физическая страница не определена)'}</blockquote>)}
+     {item.evidence.map((e,i)=><blockquote key={i}>«<SourceText target={{documentId:e.document_id,fragmentId:e.fragment_id,quote:e.quote}}/>» {documents.find(d=>d.id===e.document_id)?.pagination_kind==='physical' && e.page != null ? `(стр. ${e.page})` : '(физическая страница не определена)'}</blockquote>)}
      <p><b>Решение эксперта:</b> {reviewLabel(item.review_status)}</p>
      {state!=='approved'&&<div className="horizontal no-print">
       <button disabled={busy} onClick={()=>review({id:item.id,review_status:item.review_status,severity:item.severity,explanation:item.explanation,suggested_action:item.suggested_action},'accepted')}>Подтвердить</button>
