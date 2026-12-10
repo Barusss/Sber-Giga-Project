@@ -30,7 +30,7 @@ class TrackedRequirementsLLM:
         *,
         max_calls: int = 250,
         atomization_limit: int = 40,
-        targeted_limit: int = 35,
+        targeted_limit: int | None = None,
         matching_limit: int = 120,
         coverage_limit: int = 65,
         contradictions_limit: int = 15,
