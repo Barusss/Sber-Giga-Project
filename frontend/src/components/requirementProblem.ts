@@ -24,7 +24,7 @@ export function requirementProblem(item:Item) {
   const auditConflict=audit?.confirmed?.[0]
   const conflict=conflicts[0] || matches.find(m=>m.atom_id===auditConflict?.atom_id)
   const partial=matches.filter(m=>m.relation==='partial')
-  const incomplete=Boolean(d?.model_error || d?.candidate_limit_reached ||
+  const incomplete=Boolean(d?.partial_result?.matching_unreviewed || d?.model_error || d?.candidate_limit_reached ||
     d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete ||
     (d?.targeted_diagnostics && (d.targeted_diagnostics.unchecked_candidates??0)>0) ||
     audit?.complete===false)
@@ -70,7 +70,7 @@ export function requirementProblem(item:Item) {
     // Do not display an unrelated partial match as evidence for this gap.
   }else if(incomplete){
     title='Проверка не завершена'
-    reason=d?.source_coverage_incomplete||d?.tu_source_coverage_incomplete ? 'Не подтверждена полнота исходных документов.' :
+    reason=d?.partial_result?.matching_unreviewed ? 'Не все положения ЗнП проверены. Найденные доказательства сохранены; итог требует решения инженера.' : d?.source_coverage_incomplete||d?.tu_source_coverage_incomplete ? 'Не подтверждена полнота исходных документов.' :
       audit?.complete===false ? 'Не завершён контроль возможных противоречий.' :
       d?.model_error ? 'ИИ-проверка прервана; итог требует уточнения.' :
       'Поиск или дополнительная проверка ограничены.'
