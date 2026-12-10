@@ -18,6 +18,8 @@ services:
         INSTALL_PADDLE_OCR: ${INSTALL_PADDLE_OCR:-false}
         VCS_REF: ${VCS_REF:-unknown}
     env_file: ${SBER_ENV_FILE:-.env}
+    environment:
+      EXPERTISE_LOG_DIR: /data/diagnostics/expertise
     volumes:
       - uploads:/data/uploads
       - ocr_models:/root/.paddlex
