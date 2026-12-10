@@ -225,7 +225,8 @@ def operation_trace(project_id: str, kind: str, *, job_id: str | None = None,
         metadata={"project_id": project_id, "operation_kind": kind,
                   "job_id": job_id, "document_id": document_id},
     ) as run_id:
-        yield run_id
+        with phase_scope(kind):
+            yield run_id
 
 
 def captures_payloads() -> bool:
@@ -243,6 +244,7 @@ def trace_comparison(func):
     @wraps(func)
     def wrapped(*args, **kwargs):
         payload = args[0] if args else kwargs.get("payload")
+        owns_trace = _run.get() is None
         with operation_trace(str(getattr(payload, "project_id", "") or "unassigned"),
                              "comparison_direct"):
             record(
@@ -251,5 +253,15 @@ def trace_comparison(func):
                 tu_document_sha=sha(str(getattr(payload, "tu_document_id", ""))),
                 znp_document_sha=sha(str(getattr(payload, "znp_document_id", ""))),
             )
-            return func(*args, **kwargs)
+            if owns_trace:
+                capture("operation", "request", {
+                    key: getattr(payload, key, None) for key in (
+                        "project_id", "tu_document_id", "znp_document_id", "test_mode",
+                        "preview_znp_source_id", "allow_incomplete_sources",
+                    )
+                })
+            result = func(*args, **kwargs)
+            if owns_trace:
+                capture("operation", "response", {"stats": getattr(result, "stats", None)})
+            return result
     return wrapped
