@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Document, Project, json, request } from '../api/client'
+import {channelLabel} from '../components/uiLabels'
 import {SourceText} from '../components/SourceViewer'
 import type { RequirementStatus, RequirementCategory, RequirementCheckItem, RequirementStats } from '../api/client'
 
@@ -58,7 +59,7 @@ const STATUS_META: Record<
   { label: string; bg: string; color: string; border: string }
 > = {
   fulfilled: {
-    label: 'Отражено в ЗнП',
+    label: 'Подтверждено',
     bg: '#ecfdf5',
     color: '#065f46',
     border: '#a7f3d0',
@@ -70,7 +71,7 @@ const STATUS_META: Record<
     border: '#fde68a',
   },
   missing: {
-    label: 'Отсутствует в ЗнП',
+    label: 'Выявлено несоответствие',
     bg: '#fef2f2',
     color: '#991b1b',
     border: '#fecaca',
@@ -535,7 +536,7 @@ export function RequirementsPage() {
 
           {traceInfo?.embedding && !traceInfo.embedding.enabled && (
             <small className="muted">
-              Семантический канал отключён: {traceInfo.embedding.reason ?? 'лексический режим'}
+              Поиск по смыслу недоступен. Используется поиск по словам и параметрам.
             </small>
           )}
 
@@ -758,7 +759,7 @@ export function RequirementsPage() {
                   <span
                     title={
                       item.channels?.length
-                        ? `Каналы поиска: ${item.channels.join(', ')}`
+                        ? `Каналы поиска: ${item.channels.map(channelLabel).join(', ')}`
                         : undefined
                     }
                     style={{
@@ -770,7 +771,7 @@ export function RequirementsPage() {
                       fontWeight: 600,
                     }}
                   >
-                    {item.method === 'llm' ? 'ИИ-агент' : 'Детерминированный расчёт'}
+                    {item.method === 'llm' ? 'Проверка моделью' : 'Проверка алгоритмом'}
                   </span>
                 )}
               </div>
@@ -911,7 +912,7 @@ export function RequirementsPage() {
                 ? item.reasoning || 'Нет дополнительного описания.'
                 : 'Результат прежнего формата; подробности автоматической проверки не сохранены.'}
               {item.validation_details?.obligation_coverage?.length ? <details open>
-                <summary>Покрытие условий ТУ ({item.validation_details.obligation_coverage.filter(row => row.status === 'fulfilled').length} из {item.validation_details.obligation_coverage.length})</summary>
+                <summary>Подтверждение условий ТУ ({item.validation_details.obligation_coverage.filter(row => row.status === 'fulfilled').length} из {item.validation_details.obligation_coverage.length})</summary>
                 {item.validation_details.obligation_coverage.map(row => <div key={row.obligation_id} style={{marginTop: 10}}>
                   <b>{row.status === 'fulfilled' ? 'Подтверждено' : 'Требует проверки'}</b> — {row.text}
                   {row.reasoning && <p>{row.reasoning}</p>}
@@ -924,7 +925,7 @@ export function RequirementsPage() {
               </p>}
               {item.validation_details?.pipeline === 'znp_first_conservative' && (
                 <details open>
-                  <summary>Связанные положения ЗнП ({item.validation_details.matches?.length ?? 0})</summary>
+                  <summary>Найденные доказательства в ЗнП ({item.validation_details.matches?.length ?? 0})</summary>
                   {item.validation_details.matches?.map((match, index) => (
                     <div key={match.atom_id + '-' + index} style={{marginTop: 10}}>
                       <b>Пункт {match.clause_number}</b> — {match.relation === 'supports' ?
