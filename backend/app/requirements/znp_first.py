@@ -1484,7 +1484,7 @@ class ZnPFirstAgent:
                 # contradiction. Leave semantically plausible opposition
                 # for explicit review rather than silently accepting it.
                 and not any(entry.get("proposed_relation") == "conflicts"
-                            and entry.get("scope_consistent", True)
+                            and (self.grouped_matching or entry.get("scope_consistent", True))
                             for entry in matches)
             )
             status = RequirementStatus.fulfilled if complete else RequirementStatus.needs_review
