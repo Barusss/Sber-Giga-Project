@@ -382,9 +382,9 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   }
 
   const sourceLabel = (value: string | null, reason: string | null) => {
-    if (reason === 'refresh_failed_local_fallback') return 'Локальный реестр (обновление не удалось)'
+    if (reason === 'refresh_failed_local_fallback') return 'Сохранённые данные (Росстандарт недоступен)'
     if (value === 'rosstandart') return 'Росстандарт'
-    if (value === 'local') return 'Локальный реестр'
+    if (value === 'local') return 'Сохранённый реестр'
     return 'Не подтверждено'
   }
 
@@ -398,7 +398,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     <div className="normatives-workspace">
       <header className="page-heading">
         <h1>{projectId ? 'Нормативные ссылки' : 'ГОСТ, СП и НТД'}</h1>
-        <p className="muted">Извлечение ссылок на ГОСТ, СП и НТД и проверка по локальному реестру с возможностью
+        <p className="muted">Извлечение ссылок на ГОСТ, СП и НТД и проверка по сохранённому реестру с возможностью
           обновления из Росстандарта. Источник и дата официального подтверждения показываются отдельно. Самостоятельные IEC/EN не входят в статистику этого реестра.</p>
       </header>
 
@@ -443,7 +443,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
           </button>
         </div>
-        <p className="workspace-help"><strong>Шаг 2.</strong> Выберите один способ проверки: предварительный (по локальному реестру, новые ссылки — через Росстандарт) или официальный (повторный запрос в Росстандарт для всех поддерживаемых обозначений). Обе кнопки нажимать не нужно. Если Росстандарт недоступен, сохранённый статус не подтверждает актуальность на сегодня.</p>
+        <p className="workspace-help"><strong>Шаг 2.</strong> Выберите один способ проверки: предварительный (по сохранённому реестру, новые ссылки — через Росстандарт) или официальный (повторный запрос в Росстандарт для всех поддерживаемых обозначений). Обе кнопки нажимать не нужно. Если Росстандарт недоступен, сохранённый статус не подтверждает актуальность на сегодня.</p>
         <div className="normative-actions">
           <button 
             onClick={() => handleCheck(false)} 
@@ -451,7 +451,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
 
           >
             {checking ? 'Проверяем...' : checkResume.current?.docId === selectedDocId
-              ? 'Продолжить проверку' : '2а. Проверить по локальному реестру'}
+              ? 'Продолжить проверку' : '2а. Проверить по сохранённому реестру'}
           </button>
           <button type="button" className="secondary"
             onClick={() => handleCheck(true)}
@@ -545,7 +545,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             
             <p className="normative-note">
               Новых замечаний: {report.findings_created}. Замечания с цитатами доступны
-              в экспертном отчёте. Статусы из локального реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить через Росстандарт».
+              в экспертном отчёте. Статусы из сохранённого реестра — последние известные, не подтверждение на сегодня. Проверка замены обновляет только выбранное обозначение, не меняет исходный документ и предыдущие результаты сверки. Для новой официальной проверки используйте «2б. Проверить через Росстандарт».
             </p>
           </div>
         )}
@@ -569,7 +569,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             <input value={title} onChange={e => setTitle(e.target.value)}
               placeholder="Название документа" required/>
           </label>
-          <label>Локальный статус
+          <label>Сохранённый статус
             <select value={status} onChange={e => setStatus(e.target.value as Normative['status'])}>
               <option value="unknown">Не подтверждено</option>
               <option value="active">Действует (справочно)</option>
@@ -604,7 +604,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
       <section className="panel">
         <div className="normative-registry-head">
           <div>
-            <h2>Локальный реестр</h2>
+            <h2>Сохранённый реестр</h2>
             <p className="muted">Справочные статусы не считаются проверенными без даты Росстандарта.</p>
           </div>
           <div className="normative-registry-search">
