@@ -575,3 +575,52 @@ def test_grouped_checkpoint_replays_partial_result_and_truncated_batch(database)
             ComparisonLLMCheckpoint.job_id == job_id)).all()
         assert {record.phase for record in records} == {"matching"}
         assert {record.status for record in records} == {"truncated", "succeeded"}
+
+
+def test_targeted_has_no_separate_cap_across_restart(database, monkeypatch):
+    from app.requirements.llm_tracking import TrackedRequirementsLLM, LLMCallLimitExceeded
+    import json
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 40)
+    monkeypatch.setattr(settings, "requirements_llm_token_budget", 1_000_000)
+    monkeypatch.setattr(settings, "requirements_llm_targeted_calls", 35)
+
+    class Metered(Spy):
+        def last_usage_total(self):
+            return 100
+
+    provider = Metered()
+
+    def request(index):
+        return json.dumps({"phase": "targeted", "tu_requirement": {"id": f"t{index}"},
+                           "znp_candidates": []})
+
+    def ledger():
+        return TrackedRequirementsLLM(
+            CheckpointedDeepSeek(job_id, provider, Factory), max_calls=40,
+        )
+
+    first = ledger()
+    assert first.phase_limits["targeted"] is None
+    for i in range(35):
+        first.complete_json(system_prompt="targeted", user_prompt=request(i))
+    assert not first.phase_exhausted("targeted")
+
+    restarted = ledger()
+    for i in range(40):
+        restarted.complete_json(system_prompt="targeted", user_prompt=request(i))
+    assert provider.calls == 40
+    assert restarted.replayed["targeted"] == 35
+    assert checkpoint_counts(job_id, Factory)["saved"] == 40
+    # The persistent global budget still wins after reconstructing the ledger.
+    with pytest.raises(ComparisonInterrupted, match="Общий лимит"):
+        restarted.complete_json(system_prompt="targeted", user_prompt=request(40))
+    assert provider.calls == 40
+
+    direct = TrackedRequirementsLLM(Spy(), max_calls=2)
+    for i in range(2):
+        direct.complete_json(system_prompt="targeted", user_prompt=request(i))
+    with pytest.raises(LLMCallLimitExceeded) as error:
+        direct.complete_json(system_prompt="targeted", user_prompt=request(2))
+    assert error.value.scope == "global"
