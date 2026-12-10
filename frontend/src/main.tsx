@@ -2,6 +2,7 @@ import React from 'react'
 import ReactDOM from 'react-dom/client'
 import {BrowserRouter, NavLink, Route, Routes, Link} from 'react-router-dom'
 import {ProjectsPage} from './pages/ProjectsPage'
+import {ExpertiseLogsPage} from './pages/ExpertiseLogsPage'
 import {ProjectWorkspacePage} from './pages/ProjectWorkspacePage'
 import {DocumentsPage} from './pages/DocumentsPage'
 import {NormativesPage} from './pages/NormativesPage'
@@ -27,6 +28,9 @@ function App() {
           <NavLink to="/normatives" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
             Реестр ГОСТ и СП
           </NavLink>
+          <NavLink to="/logs" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
+            Журнал операций
+          </NavLink>
         </nav>
         <div className="app-topbar-actions"><DebugPanel/></div>
       </div>
@@ -37,6 +41,7 @@ function App() {
           <Route path="/" element={<ProjectsPage/>}/>
           <Route path="/projects/:projectId/*" element={<ProjectWorkspacePage/>}/>
           <Route path="/normatives" element={<NormativesPage/>}/>
+          <Route path="/logs" element={<ExpertiseLogsPage/>}/>
           {/* Existing direct links stay available for compatibility. */}
           <Route path="/documents" element={<DocumentsPage/>}/>
           <Route path="/requirements" element={<RequirementsPage/>}/>
