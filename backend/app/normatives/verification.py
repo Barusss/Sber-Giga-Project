@@ -109,6 +109,40 @@ def refresh_registry_code(db: Session, code: str, registry=None) -> RegistryResu
     return official
 
 
+def document_references(db: Session, document_id: str) -> dict[str, list[Fact]]:
+    """Shared scope for preview and verification; never enumerate registry codes."""
+    facts = db.scalars(
+        select(Fact).where(
+            Fact.document_id == document_id,
+            Fact.fact_type == "normative_reference",
+            Fact.review_status != ReviewStatus.rejected,
+        ).options(selectinload(Fact.evidence).selectinload(FactEvidence.fragment))
+    ).all()
+
+    # Only references saved for this document are eligible.
+    grouped: dict[str, list[Fact]] = {}
+    for fact in facts:
+        if not isinstance(fact.value, dict):
+            continue
+        code = fact.value.get("code")
+        if isinstance(code, str) and code.strip() and not is_ignored_reference(code):
+            grouped.setdefault(normalize_code(code), []).append(fact)
+
+    return grouped
+
+
+class DocumentReferenceList(BaseModel):
+    document_id: str
+    codes: list[str]
+    official_codes: list[str]
+
+
+def preview_document_references(db: Session, document_id: str) -> DocumentReferenceList:
+    codes = sorted(document_references(db, document_id))
+    return DocumentReferenceList(document_id=document_id, codes=codes,
+                                 official_codes=[code for code in codes if standard_kind(code)])
+
+
 def check_document_standards(
     db: Session, document: Document, registry: RosstandartClient | None = None,
     offset: int = 0, limit: int = DEFAULT_STANDARDS_BATCH, refresh: bool = False,
@@ -122,22 +156,7 @@ def check_document_standards(
     """
     if offset < 0 or not 1 <= limit <= MAX_STANDARDS_BATCH:
         raise ValueError("Invalid normative verification batch")
-    facts = db.scalars(
-        select(Fact).where(
-            Fact.document_id == document.id,
-            Fact.fact_type == "normative_reference",
-            Fact.review_status != ReviewStatus.rejected,
-        ).options(selectinload(Fact.evidence).selectinload(FactEvidence.fragment))
-    ).all()
-
-    # Группируем факты по нормализованному коду
-    grouped: dict[str, list[Fact]] = {}
-    for fact in facts:
-        if not isinstance(fact.value, dict):
-            continue
-        code = fact.value.get("code")
-        if isinstance(code, str) and code.strip() and not is_ignored_reference(code):
-            grouped.setdefault(normalize_code(code), []).append(fact)
+    grouped = document_references(db, document.id)
 
     if only_code is not None:
         code = normalize_code(only_code)
