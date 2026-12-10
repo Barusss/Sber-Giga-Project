@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react'
+import {useEffect, useRef, useState} from 'react'
 import {Project, request} from '../api/client'
 import './expertise-logs.css'
 
@@ -218,6 +218,7 @@ export function ExpertiseLogsPage() {
   const [revision,setRevision] = useState(0)
   const [error,setError] = useState('')
   const [detailError,setDetailError] = useState('')
+  const detailRef = useRef<HTMLElement|null>(null)
   const base = project ? '/expertise-logs/'+encodeURIComponent(project) : ''
   const selected = runs?.items.find(r=>r.run_id===runId)
 
@@ -268,6 +269,14 @@ export function ExpertiseLogsPage() {
     return ()=>{active=false}
   },[base,runId,callId,revision])
 
+  function openCall(id:string){
+    if(callId===id){ detailRef.current?.scrollIntoView({block:'start'}); return }
+    setCallId(id);setData(null);setDetailError('')
+  }
+  useEffect(()=>{
+    if(callId)detailRef.current?.scrollIntoView({block:'start'})
+  },[callId])
+
   function selectRun(id:string){
     setRunId(id);setOffset(0);setCallId('');setData(null);setCalls(null);setTimeline(null);setSearch('')
   }
@@ -307,7 +316,7 @@ export function ExpertiseLogsPage() {
         {!runs && !error && <p className="muted">Загрузка…</p>}
         {runs?.items.length===0 && <p className="muted">Записей пока нет. Журнал наполняется при новых операциях.</p>}
         {runs?.items.map(r=><button key={r.run_id} className={'log-run'+(r.run_id===runId?' active':'')}
-          onClick={()=>selectRun(r.run_id)}>
+          onClick={()=>{if(r.run_id!==runId)selectRun(r.run_id)}}>
           <strong>{label(r.operation_kind,kinds)}</strong>
           <span>{date(r.timestamp)}</span>
           <small>{r.job_id?'Задание '+r.job_id.slice(0,8):'Попытка '+r.run_id.slice(0,8)}</small>
@@ -321,7 +330,7 @@ export function ExpertiseLogsPage() {
         <div className="panel-heading">
           <div><h2>{label(selected?.operation_kind,kinds)}</h2>
             <small>{date(selected?.timestamp)} · {runId.slice(0,8)}</small></div>
-          <button className="secondary" onClick={()=>{setCallId('operation');setData(null)}}>Данные операции</button>
+          <button className="secondary" onClick={()=>openCall('operation')}>Данные операции</button>
         </div>
         <div className="horizontal log-tabs">
           <button className={tab==='calls'?'':'secondary'} onClick={()=>{setTab('calls');setOffset(0);setSearch('')}}>Запросы и ответы</button>
@@ -352,7 +361,7 @@ export function ExpertiseLogsPage() {
                 {c.error_type&&<><br/><small>{c.error_type}</small></>}</td>
               <td>{num(c.prompt_tokens)} / {num(c.completion_tokens)}<br/><small>Всего: {num(c.total_tokens)}</small></td>
               <td>{c.elapsed_ms===undefined?'—':(c.elapsed_ms/1000).toFixed(2)+' с'}</td>
-              <td><button className="secondary" onClick={()=>{setCallId(c.call_id);setData(null)}}>Открыть</button></td>
+              <td><button className="secondary" onClick={()=>openCall(c.call_id)}>Открыть</button></td>
             </tr>)}</tbody>
           </table></div>}
         </> : <>
@@ -365,7 +374,7 @@ export function ExpertiseLogsPage() {
           <small>Записи с {offset+1}</small>
           <button className="secondary" disabled={next==null} onClick={()=>setOffset(next??0)}>Далее</button>
         </div>
-        {callId && <section className="log-call-detail">
+        {callId && <section className="log-call-detail" ref={detailRef}>
           <div className="panel-heading"><div><h2>{callId==='operation'?'Данные операции':'Запрос и ответ'}</h2><small>{callId}</small></div>
             <button className="secondary" onClick={()=>{setCallId('');setData(null)}}>Закрыть</button></div>
           {detailError && <p className="error">{detailError}</p>}
