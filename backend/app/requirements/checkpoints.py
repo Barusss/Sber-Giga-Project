@@ -23,8 +23,14 @@ from app.core.models import ComparisonLLMCheckpoint, OperationJob
 CHECKPOINT_SCHEMA = "comparison-llm-v1"
 
 
-def validate_phase_reply(phase: str, reply: dict) -> None:
+def validate_phase_reply(phase: str, reply: dict, *, grouped: bool = False) -> None:
     """Do not persist malformed model output as a reusable checkpoint."""
+    if grouped and phase in {"coverage", "source_recovery"}:
+        if not isinstance(reply.get("results"), list):
+            raise ValueError(f"DeepSeek returned invalid grouped {phase} payload: missing results")
+        # Per-ID completeness and individual decision validation happen in
+        # the phase consumer; partial responses stay available for manual review.
+        return
     required_lists = {
         "atomization": ("atoms",),
         "matching": ("links",),
@@ -65,6 +71,18 @@ class ComparisonUncertain(ComparisonPause):
 
 class ComparisonInterrupted(ComparisonPause):
     """Model failed, but earlier successful calls remain safely checkpointed."""
+
+
+def grouped_phase(phase: str, user_prompt: str) -> bool:
+    try:
+        payload = json.loads(user_prompt)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and (
+        (phase == "matching" and "znp_atoms" in payload)
+        or (phase == "coverage" and "obligations" in payload)
+        or (phase == "source_recovery" and "targets" in payload)
+    )
 
 
 def request_fingerprint(system_prompt: str, user_prompt: str) -> str:
@@ -219,8 +237,7 @@ class CheckpointedDeepSeek:
                     "answer": row.response, "replayed": True,
                 })
                 return deepcopy(row.response)
-            if row.status == "truncated" and (phase == "targeted" or
-                    (phase == "matching" and "znp_atoms" in json.loads(user_prompt))):
+            if row.status == "truncated" and (phase == "targeted" or grouped_phase(phase, user_prompt)):
                 # Known provider finish_reason=length is deterministic evidence
                 # for adaptive batch splitting; never pay again for the batch.
                 diagnostics.record(
@@ -316,11 +333,10 @@ class CheckpointedDeepSeek:
                 )
                 if not isinstance(result, dict):
                     raise ValueError("DeepSeek must return a JSON object")
-                validate_phase_reply(phase, result)
+                validate_phase_reply(phase, result, grouped=grouped_phase(phase, user_prompt))
             except Exception as exc:
                 split_targeted = (
-                    (phase == "targeted" or (phase == "matching" and
-                     "znp_atoms" in json.loads(user_prompt)))
+                    (phase == "targeted" or grouped_phase(phase, user_prompt))
                     and isinstance(exc, DeepSeekResponseError)
                     and "truncated" in str(exc).casefold()
                 )
