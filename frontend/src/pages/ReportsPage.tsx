@@ -86,7 +86,6 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [state,setState]=useState('draft')
  const [requirementFilter,setRequirementFilter]=useState<'all'|'problem'|'fulfilled'>('problem')
  const [requirementSearch,setRequirementSearch]=useState('')
- const [printing,setPrinting]=useState(false)
  const [expandedQuotes,setExpandedQuotes]=useState<Record<string,boolean>>({})
 
  useEffect(()=>{
@@ -212,7 +211,6 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const pending=findings.some(f=>f.review_status==='pending')
  const requirementItems=[...(requirements?.items||[])].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
  const visibleRequirements=requirementItems.filter(item=>{
-  if(printing)return true
   if(requirementFilter==='problem'&&item.status==='fulfilled')return false
   if(requirementFilter==='fulfilled'&&item.status!=='fulfilled')return false
   const p=requirementProblem(item)
@@ -221,15 +219,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  })
  const tuPhysical=documents.find(d=>d.id===requirements?.pair?.tu_document_id)?.pagination_kind==='physical'
  const znpPhysical=documents.find(d=>d.id===requirements?.pair?.znp_document_id)?.pagination_kind==='physical'
- function printReport(){
-  // Print all requirements, even when the screen shows only problems.
-  setPrinting(true)
- }
- useEffect(()=>{
-  if(!printing)return
-  const id=window.setTimeout(()=>{window.print();setPrinting(false)},100)
-  return ()=>window.clearTimeout(id)
- },[printing])
+
  return <div className="expert-report">
   <header className="report-header">
    <h1>Экспертный отчёт</h1>
@@ -260,7 +250,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
        <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
        <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
      </details>
-     <button className="secondary" onClick={printReport} disabled={!report||loading}>Печать / Сохранить PDF</button>
+     <button className="secondary" onClick={()=>window.print()} disabled={!report||loading}>Печать / Сохранить PDF</button>
      <button onClick={approve} disabled={busy||loading||state==='approved'||pending||!report}>Утвердить проект</button>
     </div>
     {pending&&<p className="muted">Утверждение возможно только после рассмотрения всех замечаний проекта, даже если в отчёте выбран один документ.</p>}
@@ -297,8 +287,8 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
       <input type="search" value={requirementSearch} onChange={e=>setRequirementSearch(e.target.value)} placeholder="Номер или текст требования" aria-label="Поиск требований"/>
      </div>
      <p className="muted no-print">Показано {visibleRequirements.length} из {requirementItems.length}. Сначала возможные противоречия и несоответствия, затем непроверенные условия.</p>
-     {visibleRequirements.length===0&&<p className="muted">По выбранному фильтру требований нет.</p>}
-     {visibleRequirements.map(item=><RequirementOutcome key={item.id} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/> )}
+     {visibleRequirements.length===0&&<p className="muted no-print">По выбранному фильтру требований нет.</p>}
+     {requirementItems.map(item=><div key={item.id} className={visibleRequirements.includes(item)?undefined:'outcome-print-only'}><RequirementOutcome item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/></div>)}
     </>}
    </section>}
    <section className="report-cover panel">
