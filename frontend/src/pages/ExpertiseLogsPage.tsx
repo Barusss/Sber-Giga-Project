@@ -47,6 +47,7 @@ const events:Record<string,string> = {
   'matching.batch.reply':'Получен ответ по положению',
   'matching.batch.validated':'Проверены цитаты и связи',
   'matching.role_rejected':'Отклонена служебная классификация технического текста',
+  'matching.row_rejected':'Отклонены все предложенные связи атома; нужна отдельная проверка',
   'matching.llm_failure':'Ошибка модели при сопоставлении',
   'provider.request.start':'Запрос DeepSeek подготовлен',
   'provider.http.attempt':'HTTP-запрос DeepSeek',
