@@ -129,3 +129,55 @@ def test_semantically_disputed_but_literal_quotes_are_available_to_engineer():
     proposal["znp_quote"] = "ООО «Выдумка»"
     assert ZnPFirstAgent._validated_link(zn, req, proposal, 1.0, review_only=manual) is None
     assert manual == []
+
+
+def test_grouped_checkpoint_envelope_is_compatible_with_partial_results():
+    from app.requirements.checkpoints import grouped_phase, validate_phase_reply
+
+    assert grouped_phase("coverage", '{"phase":"coverage","obligations":[]}')
+    assert grouped_phase("source_recovery", '{"phase":"source_recovery","targets":[]}')
+    validate_phase_reply("coverage", {"results": []}, grouped=True)
+    validate_phase_reply("source_recovery", {"results": []}, grouped=True)
+    # Legacy single-row checkpoint validation is unchanged.
+    import pytest
+    with pytest.raises(ValueError):
+        validate_phase_reply("coverage", {"results": []})
+    with pytest.raises(ValueError):
+        validate_phase_reply("coverage", {}, grouped=True)
+
+
+def test_grouped_source_roles_reuse_neighbors_and_leave_missing_for_review(monkeypatch):
+    from app.requirements.source_recovery import (
+        grouped_recovery_batches, grouped_recovery_payload, review_grouped_candidates,
+    )
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512000)
+    def candidate(fid, text):
+        return SimpleNamespace(fragment_id=fid, atom=SimpleNamespace(text=text),
+                               payload={"phase": "source_recovery", "side": "znp",
+                                        "fragment_id": fid, "text": text,
+                                        "neighbors": [{"fragment_id": "context", "text": "Раздел"}]})
+    candidates = [candidate("technical", "Мощность 150 кВт"),
+                  candidate("signature", "Подпись представителя"),
+                  candidate("missing", "Другой текст")]
+    batches = grouped_recovery_batches(candidates)
+    assert len(batches) == 1
+    assert len(grouped_recovery_payload(batches[0])["neighbor_pool"]) == 1
+
+    class Model:
+        calls = 0
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.calls += 1
+            return {"results": [
+                {"fragment_id": "technical", "role": "metadata"},
+                {"fragment_id": "signature", "role": "metadata"},
+                {"fragment_id": "foreign", "role": "technical"},
+            ]}
+
+    ai = Model()
+    ledger = TrackedRequirementsLLM(ai, source_recovery_limit=1)
+    roles = review_grouped_candidates(batches, ledger, parallelism=10)
+    assert roles == {"technical": "uncertain", "signature": "metadata"}
+    assert ai.calls == 1
+    assert ledger.attempted["source_recovery"] == 1
