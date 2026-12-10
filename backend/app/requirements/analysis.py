@@ -677,7 +677,9 @@ def analyze_project_requirements(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
         atomization_limit=settings.requirements_llm_atomization_calls,
-        targeted_limit=settings.requirements_llm_targeted_calls,
+        # Reverse search shares the overall request/token budgets. Do not
+        # pause an entire full comparison at a separate targeted threshold.
+        targeted_limit=None,
         source_recovery_limit=recovery_limit,
     )
     agent.ai = llm_ledger
