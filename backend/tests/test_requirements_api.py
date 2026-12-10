@@ -1001,3 +1001,34 @@ def test_incomplete_matching_saves_partial_report_and_preserves_citations(client
     assert report["partial_result"] == expected
     assert report["stats"]["needs_review"] == 2
     assert any(i["znp_quote"] == power["znp_quote"] for i in report["items"])
+
+
+def test_incomplete_matching_saves_partial_report_and_evidence(client, monkeypatch):
+    project_id, documents = prepare(client, monkeypatch)
+    original_verify = ZnPFirstAgent.verify_all
+
+    def incomplete(self, *args, **kwargs):
+        result = original_verify(self, *args, **kwargs)
+        trace = result.trace_info
+        trace["comparison_stages"]["matching"]["unreviewed"] = 1
+        trace["model_failure_kind"] = None
+        # Simulate the final persistence boundary after a missing model decision.
+        # Evidence from earlier successful checks must remain accessible.
+        assert result.checked_requirements
+        assert result.checked_requirements[0].validation_details["matches"]
+        return result
+
+    monkeypatch.setattr(ZnPFirstAgent, "verify_all", incomplete)
+    response = client.post("/api/v1/requirements/analyze", json={"project_id": project_id})
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["trace_info"]["degraded"] is True
+    assert result["trace_info"]["partial_result"]["matching_unreviewed"] == 1
+    assert result["checked_requirements"][0]["status"] == "needs_review"
+    assert result["checked_requirements"][0]["validation_details"]["matches"]
+    stored = client.get(f"/api/v1/requirements/projects/{project_id}")
+    assert stored.status_code == 200, stored.text
+    item = stored.json()["checked_requirements"][0]
+    assert item["status"] == "needs_review"
+    assert item["validation_details"]["partial_result"]["matching_unreviewed"] == 1
+    assert item["validation_details"]["matches"]
