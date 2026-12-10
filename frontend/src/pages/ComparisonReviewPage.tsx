@@ -8,7 +8,8 @@ import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} fr
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
-import {compact} from '../components/requirementProblem'
+import {reasonLabel} from '../components/uiLabels'
+import {compact,conditionLabel} from '../components/requirementProblem'
 import {SourceText,SourceOpen} from '../components/SourceViewer'
 
 type AnalysisResult = {
@@ -69,10 +70,10 @@ type AtomReview = {
 }
 
 const atomOutcomes: Record<string,string> = {
-  accepted_links: 'Проверенные связи сохранены',
-  no_links: 'DeepSeek ответил: связей нет',
+  accepted_links: 'Найдены проверяемые доказательства',
+  no_links: 'Модель не нашла подтверждение',
   nontechnical_reviewed: 'ИИ отнёс положение к контексту или служебному тексту',
-  rejected_links: 'Предложенные связи отклонены проверкой',
+  rejected_links: 'Предложения модели не приняты как доказательства',
   model_error: 'Запрос к DeepSeek завершился ошибкой',
   targeted_error: 'Дополнительный запрос к DeepSeek завершился ошибкой',
   audit_error: 'Проверка противоречий завершилась ошибкой',
@@ -81,7 +82,7 @@ const atomOutcomes: Record<string,string> = {
   request_limit: 'Достигнут лимит запросов',
   invalid_response: 'Ответ DeepSeek имеет неверный формат',
   context_limit: 'Исходный материал не помещается в настроенный контекст запроса',
-  no_candidates: 'Поиск не вернул кандидатов',
+  no_candidates: 'Не найдены подходящие положения ТУ',
   not_checked: 'ИИ-проверка не завершена',
 }
 type AtomResult = NonNullable<AnalysisTrace['znp_atom_results']>[number]
@@ -357,7 +358,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
 
   async function deleteRun(run: RunSummary) {
     if (busy || approved || !window.confirm(
-      `Удалить запуск от ${date(run.created_at)}? Это удалит только его снимок, остальные запуски сохранятся.`
+      `Удалить запуск от ${date(run.created_at)}? Это удалит только его сохранённый результат, остальные запуски сохранятся.`
     )) return
     setBusy(true);setError('')
     try {
@@ -451,7 +452,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             {runs.map(run => <div key={run.id} className={'workspace-run-row '+(requestedRun === run.id ? 'active' : '')}>
               <button type="button" className="workspace-run-select" onClick={() => setSearchParams({run:run.id})}>
                 <strong>{date(run.created_at)}</strong>
-                <small>{run.is_current ? 'Текущий результат' : 'Исторический снимок'} ·
+                <small>{run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
                   {run.test_mode ? 'Тест 10 × 10 · ' : ''}
                   {run.stats.total || 0} требований · {run.confirmed} решений инженера
                 </small>
@@ -493,8 +494,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               {(['fulfilled','needs_review','missing'] as Status[]).map(value => <span key={value} className={value} style={{width:percent(items.filter(i => i.status === value).length,items.length) === '—' ? '0%' : 100*items.filter(i => i.status === value).length/items.length+'%'}}/>)}
             </div>
             {obligations.length > 0 && <div className="pilot-layer-metrics">
-              <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, прошедшие проверку доказательств</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
-              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, поддержанные моделью</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
+              <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, подтверждённые моделью и алгоритмом</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
+              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, которые модель считает выполненными</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
             </div>}
             {(() => {
               const trace = detail.result.trace_info
@@ -502,9 +503,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               const unresolved = (tu?.remaining_unreviewed_count ?? 0)+(znp?.remaining_unreviewed_count ?? 0)
               return unresolved > 0 ? <p className="pilot-caution"><strong>Ограничение результата:</strong> {unresolved} исходных фрагментов требуют уточнения (ТУ: {tu?.remaining_unreviewed_count ?? '—'}, ЗнП: {znp?.remaining_unreviewed_count ?? '—'}). До уточнения источников автоматический итог может оставаться неподтверждённым, даже если доказательства найдены.</p> :
                 (tu?.complete === false || znp?.complete === false) ? <div className="pilot-caution">
-                  <strong>Полнота извлечения требований не подтверждена.</strong>
+                  <strong>Не все фрагменты документов удалось проверить.</strong>
                   {([['ТУ',tu],['ЗнП',znp]] as const).map(([label, side]) => side?.complete === false &&
-                    <p key={label}>{label}: структурно не классифицировано {side.unclassified_count ?? 'неизвестно'} фрагментов; дополнительно оценено ИИ {side.model_reviewed_count ?? 'нет данных'}; осталось без оценки {side.remaining_unreviewed_count ?? 'нет данных'}. Проверьте диагностику источников.</p>)}
+                    <p key={label}>{label}: не удалось определить назначение {side.unclassified_count ?? 'неизвестно'} фрагментов; дополнительно оценено ИИ {side.model_reviewed_count ?? 'нет данных'}; осталось без оценки {side.remaining_unreviewed_count ?? 'нет данных'}. Проверьте диагностику источников.</p>)}
                 </div> : null
             })()}
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
@@ -516,17 +517,17 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {pending.length > 0 && <div className="pilot-review-queue">
               <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Полное покрытие — требуется решение инженера</span><small>Все условия ТУ прошли проверку доказательств. Окончательное решение инженера ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
+                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены автоматически — нужно решение инженера</span><small>Все условия ТУ прошли проверку доказательств. Окончательное решение инженера ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
               </button>
               <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
-                <strong>{pendingWithoutCoverage.length}</strong><span>Требования ТУ: покрытие условий не подтверждено</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть требования с неполным покрытием <span aria-hidden="true">→</span></span>
+                <strong>{pendingWithoutCoverage.length}</strong><span>Не все условия ТУ подтверждены</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть неподтверждённые требования <span aria-hidden="true">→</span></span>
               </button>
             </div>}
           </section>
           {detail.run.test_mode && <p className="workspace-analysis-note">
             Тестовый запуск: выбрано до 10 технических требований ТУ
-            и до 10 исходных технических положений ЗнП со всеми их атомами, без преамбул и перечней нормативных актов.
-            Атомы, оставшиеся за лимитом запросов, помечены как не проверенные ИИ. Результат не распространяется
+            и до 10 исходных технических положений ЗнП со всеми выделенными условиями, без преамбул и перечней нормативных актов.
+            Положения, оставшиеся за лимитом запросов, помечены как не проверенные ИИ. Результат не распространяется
             на остальные пункты документов и не изменяет основные замечания.
           </p>}
           {detail.run.test_mode && <details className="workspace-evidence-details">
@@ -536,7 +537,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           <details className="panel pilot-fold"><summary>Техническая диагностика запуска и источников</summary>
           <AnalysisFallbackNotice trace={detail.result.trace_info} items={detail.result.checked_requirements}/>
           {detail.result.trace_info?.atomization && <details className="workspace-evidence-details">
-            <summary>Атомизация ЗнП через DeepSeek: {detail.result.trace_info.atomization.atoms_total} положений</summary>
+            <summary>Выделение отдельных требований ЗнП: {detail.result.trace_info.atomization.atoms_total} положений</summary>
             <p>
               Исходных пунктов: {detail.result.trace_info.atomization.clauses_total}.
               Разделено моделью: {detail.result.trace_info.atomization.clauses_split}.
@@ -544,7 +545,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               Сохранено целиком: {detail.result.trace_info.atomization.fallback_clauses}.
             </p>
             {detail.result.trace_info.atomization.degraded &&
-              <p>DeepSeek был недоступен. Необработанные пункты сохранены целиком; качество атомизации снижено.</p>}
+              <p>DeepSeek был недоступен. Необработанные пункты сохранены целиком; разделение на отдельные условия не завершено.</p>}
             {detail.result.trace_info.atomization.fallback_reasons &&
               Object.entries(detail.result.trace_info.atomization.fallback_reasons).map(([reason, count]) =>
                 <p key={reason}>{reason}: {count}</p>)}
@@ -554,26 +555,26 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             <div className="workspace-stage-summary">
               <h4>Поиск ЗнП → ТУ</h4>
               <strong>{stageSummary.matching.checked} из {stageSummary.matching.total}</strong>
-              <p>Положений ЗнП проверено моделью. Принято связей: {stageSummary.matching.validated_links}.</p>
+              <p>Положений ЗнП проверено моделью. Принято доказательств: {stageSummary.matching.validated_links}.</p>
               <small>Запросов: {llmUsage?.attempted_by_phase.matching ?? 'нет данных'}.
                 {stageSummary.matching.unreviewed > 0
                   ? ` Не проверено: ${stageSummary.matching.unreviewed}.`
                   : ' Основной проход завершён.'}</small>
             </div>
             <div className="workspace-stage-summary">
-              <h4>Покрытие условий ТУ</h4>
+              <h4>Подтверждение условий ТУ</h4>
               <strong>{stageSummary.coverage.fulfilled} из {stageSummary.coverage.total}</strong>
               <p>Условий подтверждено доказательствами. Не проверено: {stageSummary.coverage.unreviewed}.</p>
               <small>Запросов: {llmUsage?.attempted_by_phase.coverage ?? 'нет данных'}.
                 {stageSummary.coverage.unreviewed > 0
-                  ? ' Проверка покрытия неполная, отсутствие подтверждения не означает несоответствие.'
+                  ? ' Не все условия проверены, отсутствие подтверждения не означает несоответствие.'
                   : ` Без доказательств: ${stageSummary.coverage.uncovered}.`}</small>
             </div>
             <div className="workspace-stage-summary">
               <h4>Дополнительный поиск ТУ → ЗнП</h4>
               {stageSummary.targeted.enabled ? <>
                 <strong>{llmUsage?.attempted_by_phase.targeted ?? stageSummary.targeted.attempted} запросов</strong>
-                <p>Вспомогательный обратный поиск: принято связей {stageSummary.targeted.validated_links}.</p>
+                <p>Дополнительный поиск по ЗнП: принято доказательств {stageSummary.targeted.validated_links}.</p>
                 <small>{stageSummary.targeted.limit_reached
                   ? 'Лимит дополнительного поиска достигнут. Основной поиск от этого не становится незавершённым.'
                   : stageSummary.targeted.incomplete_requirements
@@ -595,13 +596,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               </button>
               <button type="button" onClick={() => {setPerspective('znp');setSearch('')}}
                 aria-pressed={showZnp} className={showZnp ? 'primary' : 'secondary'}>
-                Обратный просмотр ЗнП ({atomResults.length})
+                Проверка положений ЗнП ({atomResults.length})
               </button>
             </div>
             {showZnp && <p className="workspace-help">ИИ рассмотрел {checkedAtoms} из {atomResults.length} положений ЗнП; {linkedAtoms} имеют найденные доказательства по ТУ. Итог по всему требованию ТУ смотрите в его карточке.</p>}
             {detail.result.trace_info?.matching_limit_reached && <p className="workspace-analysis-note">
               Достигнут лимит запросов основного поиска ЗнП → ТУ.
-              Необработанные положения сохранены, отсутствие связи не означает отсутствие соответствия.
+              Необработанные положения сохранены, отсутствие подтверждения не означает несоответствие.
             </p>}
           </>}
           {showZnp ? <>
@@ -619,7 +620,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 <h3>Положение ЗнП {atom.clause_number}</h3>
                 <span className="workspace-status queued">
                   {atom.links.length ? `Найдено доказательств: ${atom.links.length}` :
-                    atom.model_checked ? 'Основной поиск: связей не найдено' : 'Основной поиск не завершён'}
+                    atom.model_checked ? 'Модель не нашла подтверждение' : 'Основной поиск не завершён'}
                 </span>
               </div>
               {!approved && <div className="workspace-row-actions">
@@ -628,7 +629,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   onClick={() => {if (window.confirm('Запустить платную повторную проверку этого положения?')) void rerunAtom(atom.atom_id)}}
                   title={!atom.sources?.length
                     ? 'В старом отчёте отсутствуют сохранённые исходные фрагменты'
-                    : 'Новая отдельная ИИ-проверка связей; опубликованный итог не изменяется'}>
+                    : 'Повторная проверка положения моделью; опубликованный итог не изменяется'}>
                   {atomInProgress.has(atom.atom_id) ? 'Перепроверяется…' : 'Повторить ИИ-проверку ЗнП'}
                 </button>
                 {!atom.sources?.length && <small className="muted">
@@ -642,7 +643,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   <p className="workspace-analysis-note">{review.result.notice}</p>
                   <p>Кандидатов: {review.result.candidate_count}.
                     Предложено: {review.result.proposed_links}.
-                    Проверенных связей: {review.result.validated_links.length}.</p>
+                    Принято доказательств: {review.result.validated_links.length}.</p>
                   {review.result.validated_links.map((link, index) =>
                     <div className="workspace-znp-link"
                       key={link.tu_requirement_id + '-' + index}>
@@ -664,10 +665,10 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   'Основной поиск: DeepSeek не завершил проверку положения'}.
                 {atom.outcome && atom.outcome !== 'accepted_links' && atom.outcome !== 'no_links'
                   ? ` ${atomOutcomes[atom.outcome] || atom.outcome}.` : ''}
-                Кандидатов в первом поиске: {atom.candidates_count}.
+                Подобрано положений ТУ: {atom.candidates_count}.
                 {atom.targeted_checked ? ' Дополнительный поиск ТУ → ЗнП также рассматривал это положение.' : ''}
                 {atom.links.filter(link => link.source_phase === 'targeted').length > 0
-                  ? ` Дополнительным обратным поиском найдено связей: ${atom.links.filter(link => link.source_phase === 'targeted').length}.`
+                  ? ` Дополнительным обратным поиском найдено доказательств: ${atom.links.filter(link => link.source_phase === 'targeted').length}.`
                   : ''}
                 {atom.page != null ? ` Страница ЗнП: ${atom.page}.` : ''}
               </p>
@@ -682,7 +683,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 <p className="workspace-analysis-note">Независимо подтверждено противоречий: {atom.independent_conflict_links}.</p>}
               {atom.rejected_links && Object.keys(atom.rejected_links).length > 0 &&
                 <p className="workspace-analysis-note">Причины отклонения: {Object.entries(atom.rejected_links).map(
-                  ([reason, count]) => `${reason}: ${count}`
+                  ([reason, count]) => `${reasonLabel(reason)}: ${count}`
                 ).join('; ')}.</p>}
               {atom.candidates && atom.candidates.length > 0 && <details className="workspace-evidence-details">
                 <summary>Найденные кандидаты ТУ ({atom.candidates.length})</summary>
@@ -714,7 +715,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 <details className="workspace-znp-link pilot-fold" key={link.tu_requirement_id + '-' + index}>
                   <summary>ТУ {link.tu_clause_number} · {relationLabel(link.relation)} <span className="pilot-link-action">Открыть цитаты и объяснение →</span></summary>
                   <div className="workspace-requirement-head">
-                    <strong>Связь с ТУ {link.tu_clause_number}
+                    <strong>Сопоставление с ТУ {link.tu_clause_number}
                       {link.source_phase === 'targeted' ? ' · дополнительный поиск ТУ → ЗнП' :
                        link.source_phase === 'matching' ? ' · основной поиск ЗнП → ТУ' :
                        link.source_phase === 'audit' ? ' · независимая проверка противоречий' : ''}
@@ -745,9 +746,9 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     const tuItem = items.find(item => item.requirement.id === link.tu_requirement_id)
                     const conditions = tuItem?.validation_details?.obligation_coverage || []
                     return conditions.length ? <details className="workspace-evidence-details">
-                      <summary>Проверка покрытия связанного требования ТУ ({conditions.filter(c => c.status === 'fulfilled').length} из {conditions.length})</summary>
+                      <summary>Подтверждение условий этого требования ТУ ({conditions.filter(c => c.status === 'fulfilled').length} из {conditions.length})</summary>
                       {conditions.map(condition => <p key={condition.obligation_id}>
-                        <strong>{condition.checked === false ? 'Не проверено' : condition.status === 'fulfilled' ? 'Подтверждено' : 'Требует рассмотрения'}</strong> — {condition.text}
+                        <strong>{conditionLabel(condition)}</strong> — {condition.text}
                         {condition.reasoning ? ` · ${condition.reasoning}` : ''}
                       </p>)}
                     </details> : null
@@ -768,7 +769,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   </section>
                   <section>
                     <h4>Технические условия</h4>
-                    <p className="muted">Проверяемых связей пока нет. Это не вывод об отсутствии соответствия.</p>
+                    <p className="muted">Подтверждение пока не найдено. Это не означает несоответствие.</p>
                   </section>
                 </div>}
             </details><div className="source-card-action"><SourceOpen target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></div></div>)}
@@ -783,8 +784,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <option value="fulfilled">Соответствуют</option>
               <option value="missing">Не соответствуют</option>
               <option value="needs_review">Требуют решения</option>
-              <option value="local_covered_pending">Полное покрытие, требуется решение</option>
-              <option value="local_incomplete_pending">Без решения, покрытие неполное</option>
+              <option value="local_covered_pending">Все условия подтверждены автоматически, нужно решение</option>
+              <option value="local_incomplete_pending">Не все условия подтверждены, нужно решение</option>
             </select>
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Без окончательного решения инженера</label>
           </div>
