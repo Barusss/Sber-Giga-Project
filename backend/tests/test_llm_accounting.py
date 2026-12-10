@@ -85,7 +85,11 @@ def test_full_pair_phase_budget_does_not_stop_at_small_document_defaults():
     assert ledger.phase_limits["matching"] == 1600
     assert ledger.phase_limits["coverage"] == 656
     assert ledger.phase_limits["contradictions"] == 352
-    assert ledger.phase_limits["targeted"] == 35
+    assert ledger.phase_limits["targeted"] is None
+    for _ in range(36):
+        ledger.complete_json(system_prompt="", user_prompt='{"phase":"targeted","tu_requirement":{},"znp_candidates":[]}')
+    assert ledger.attempted["targeted"] == 36
+    assert not ledger.phase_exhausted("targeted")
 
 
 def test_late_provider_failure_does_not_relabel_successful_analysis_as_local():
