@@ -194,11 +194,11 @@ function EventDetails({event}:{event:Event}) {
   const entries = Object.entries(rest).filter(([,v])=>v!==null && v!==undefined)
   return <details className="log-details log-event">
     <summary><span className="log-event-time">{date(timestamp)}</span>
-      <strong>{events[name] ?? name}</strong><span className="muted">{label(phase)}</span></summary>
+      <strong>{events[name] ?? 'Дополнительное техническое событие'}</strong><span className="muted">{label(phase)}</span></summary>
     {call_id && <p className="muted">ID вызова: <code>{call_id}</code></p>}
     <dl>{entries.map(([key,value])=><div key={key}>
-      <dt>{fieldNames[key] ?? key}</dt>
-      <dd>{typeof value==='string' ? label(value,key==='status'?statuses:phases) : pretty(value)}</dd>
+      <dt>{fieldNames[key] ?? 'Технический параметр: '+key}</dt>
+      <dd>{typeof value==='string' ? (key==='reason'||key==='proposed_role' ? reasonLabel(value) : label(value,key==='status'?statuses:phases)) : key==='rejection_reasons' ? Object.entries(object(value)).map(([reason,count])=>reasonLabel(reason)+': '+String(count)).join('; ') : pretty(value)}</dd>
     </div>)}</dl>
     <details className="log-details"><summary>Событие JSON</summary><pre>{pretty(event)}</pre></details>
   </details>
@@ -310,7 +310,7 @@ export function ExpertiseLogsPage() {
       </label>
       {runs && <div className="log-notice">
         {!runs.enabled ? 'Журнал не включён на сервере.' :
-          runs.payloads_enabled ? 'Полные запросы и ответы записываются локально. Они могут содержать конфиденциальные документы.' :
+          runs.payloads_enabled ? 'Полные запросы и ответы сохраняются на сервере. Они могут содержать конфиденциальные документы.' :
             'Пишутся только события и метрики. Для записи промптов и ответов включите EXPERTISE_LOG_CAPTURE_PAYLOADS=true.'}
       </div>}
     </section>
