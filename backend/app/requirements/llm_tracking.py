@@ -123,6 +123,9 @@ class TrackedRequirementsLLM:
                     item = payload.get("znp_atom") or payload.get("tu_requirement")
                     if isinstance(item, dict):
                         subject = str(item.get("id") or "")
+                    elif isinstance(payload.get("znp_atoms"), list):
+                        subject = ",".join(str(a.get("id", "")) for a in payload["znp_atoms"]
+                                           if isinstance(a, dict))
                     if "znp_candidates" in payload:
                         candidate_count = len(payload["znp_candidates"])
                     elif "tu_candidates" in payload:
