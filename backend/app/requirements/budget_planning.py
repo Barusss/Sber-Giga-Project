@@ -20,7 +20,7 @@ class FullRunBudgetPlan:
     atomization_eligible: int
     max_calls: int
     atomization_limit: int
-    targeted_limit: int
+    targeted_limit: int | None
     matching_batches: int
     targeted_enabled: bool
     source_recovery_planned: int = 0
@@ -58,7 +58,8 @@ class FullRunBudgetPlan:
     @property
     def warnings(self) -> list[str]:
         warnings = []
-        if self.targeted_enabled and self.targeted_limit < self.tu_requirements:
+        if (self.targeted_enabled and self.targeted_limit is not None
+                and self.targeted_limit < self.tu_requirements):
             warnings.append(
                 "targeted_cap_may_limit_reverse_search:"
                 f"{self.targeted_limit}<{self.tu_requirements}"
@@ -93,14 +94,13 @@ class FullRunBudgetPlan:
             + "Review REQUIREMENTS_LLM_MAX_CALLS and "
             + "REQUIREMENTS_LLM_ATOMIZATION_CALLS; changes require an "
             + "explicitly accepted paid-request budget. "
-            + "REQUIREMENTS_LLM_TARGETED_CALLS may also limit reverse search. "
             + "No settings were raised automatically."
         )
 
 
 def plan_full_run(
     *, tu_clauses, znp_source_atoms: int, atomization_eligible: int,
-    max_calls: int, atomization_limit: int, targeted_limit: int,
+    max_calls: int, atomization_limit: int, targeted_limit: int | None,
     matching_batches: int, targeted_enabled: bool = True,
     source_recovery_planned: int = 0, recovered_znp_max: int = 0,
     recovered_tu_max: int = 0,
