@@ -9,6 +9,7 @@ import {NormativesPage} from './pages/NormativesPage'
 import {RequirementsPage} from './pages/RequirementsPage'
 import {ReportsPage} from './pages/ReportsPage'
 import {DebugPanel} from './debug/DebugPanel'
+import {SourceViewerProvider} from './components/SourceViewer'
 import './styles.css'
 import './project-workspace.css'
 
@@ -54,5 +55,5 @@ function App() {
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><BrowserRouter><App/></BrowserRouter></React.StrictMode>
+  <React.StrictMode><BrowserRouter><SourceViewerProvider><App/></SourceViewerProvider></BrowserRouter></React.StrictMode>
 )
