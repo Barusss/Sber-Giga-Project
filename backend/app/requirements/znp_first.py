@@ -201,7 +201,7 @@ class ZnPFirstAgent:
             middle = len(rows) // 2
             return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
         result = split_reply(reply, [atom.id for atom, _, _ in rows])
-        for atom, _, _ in rows:
+        for atom, candidates, context in rows:
             decision = result.get(atom.id)
             if (decision is not None and decision["role"] in {"metadata", "context"}
                     and technical_content(atom.text)):
@@ -211,6 +211,29 @@ class ZnPFirstAgent:
                 diagnostics.record("matching.role_rejected", atom_id=atom.id,
                                    proposed_role=decision["role"],
                                    reason="technical_content")
+                del result[atom.id]
+                continue
+            if len(rows) <= 1 or not decision or not decision["links"]:
+                continue
+            # A row whose every proposed link references a foreign ID or a
+            # non-existent quote is a failed attempt, not a negative finding.
+            # Do not discard any usable proposal or retry unrelated atoms.
+            allowed = {item["requirement_id"]: item for item in [*candidates, *context]}
+            def has_usable_quote(proposal):
+                if not isinstance(proposal, dict):
+                    return False
+                candidate = allowed.get(str(proposal.get("requirement_id") or ""))
+                tu_quote, znp_quote = proposal.get("tu_quote"), proposal.get("znp_quote")
+                if (candidate is None or proposal.get("relation") not in {"supports", "partial", "conflicts"}
+                        or not isinstance(tu_quote, str) or not isinstance(znp_quote, str)):
+                    return False
+                # Preliminary containment only. The normal source-provenance
+                # and engineering validators still run in the coordinator.
+                return tool_validate_quotes(candidate["text"], tu_quote, atom.text, znp_quote)["is_valid"]
+            if not any(has_usable_quote(proposal) for proposal in decision["links"]):
+                diagnostics.record("matching.row_rejected", atom_id=atom.id,
+                                   reason="all_proposals_invalid",
+                                   proposed_links=len(decision["links"]))
                 del result[atom.id]
         return result
 
