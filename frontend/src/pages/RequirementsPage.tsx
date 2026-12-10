@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Document, Project, json, request } from '../api/client'
+import {SourceText} from '../components/SourceViewer'
 import type { RequirementStatus, RequirementCategory, RequirementCheckItem, RequirementStats } from '../api/client'
 
 type RequirementVerification = {
@@ -832,11 +833,11 @@ export function RequirementsPage() {
                   Требование ТУ ({item.requirement.clause_number})
                 </h3>
                 {docs.find(doc => doc.id === tuDocId)?.pagination_kind === 'physical' && item.tu_page != null && <small className="muted">Страница {item.tu_page}</small>}
-                <p style={{ margin: '8px 0' }}>{item.requirement.text}</p>
+                <p style={{ margin: '8px 0' }}><SourceText target={{documentId:tuDocId,fragmentId:item.requirement.fragment_id,sources:item.requirement.sources,quote:item.requirement.text}}/></p>
                 {item.tu_quote && (
                   <blockquote>
                     <small>Ключевая цитата ТУ:</small>
-                    <br />«{item.tu_quote}»
+                    <br />«<SourceText target={{documentId:tuDocId,fragmentId:item.tu_fragment_id,sources:item.requirement.sources,quote:item.tu_quote}}/>»
                   </blockquote>
                 )}
               </div>
@@ -856,11 +857,11 @@ export function RequirementsPage() {
                 {docs.find(doc => doc.id === znpDocId)?.pagination_kind === 'physical' && item.znp_page != null && <small className="muted">Страница {item.znp_page}</small>}
                 {item.matched_clause ? (
                   <>
-                    <p style={{ margin: '8px 0' }}>{item.matched_clause.text}</p>
+                    <p style={{ margin: '8px 0' }}><SourceText target={{documentId:znpDocId,fragmentId:item.matched_clause.fragment_id,sources:item.matched_clause.sources,quote:item.matched_clause.text}}/></p>
                     {item.znp_quote && (
                       <blockquote>
                         <small>Подтверждающая цитата ЗнП:</small>
-                        <br />«{item.znp_quote}»
+                        <br />«<SourceText target={{documentId:znpDocId,fragmentId:item.znp_fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/>»
                       </blockquote>
                     )}
                   </>
@@ -928,7 +929,7 @@ export function RequirementsPage() {
                     <div key={match.atom_id + '-' + index} style={{marginTop: 10}}>
                       <b>Пункт {match.clause_number}</b> — {match.relation === 'supports' ?
                         'подтверждает' : match.relation === 'conflicts' ? 'противоречит' : 'частично'}
-                      <blockquote>{match.quote}</blockquote>
+                      <blockquote><SourceText target={{documentId:znpDocId,fragmentId:match.fragment_id,quote:match.quote}}/></blockquote>
                       {match.reasoning && <p>{match.reasoning}</p>}
                       {match.param_check?.mismatches?.length ?
                         <p>{match.param_check.mismatches.join('; ')}</p> : null}
@@ -943,7 +944,7 @@ export function RequirementsPage() {
                   <b>{element.text}</b> — {element.status === 'fulfilled' ? 'подтверждено' : 'требует проверки'}
                   {element.evidence.map((evidence, index) => (
                     <blockquote key={`${evidence.fragment_id ?? index}-${index}`}>
-                      Пункт ЗнП {evidence.clause_number}: «{evidence.quote}»
+                      Пункт ЗнП {evidence.clause_number}: «<SourceText target={{documentId:evidence.document_id||znpDocId,fragmentId:evidence.fragment_id,quote:evidence.quote}}/>»
                       {evidence.fragment_id && <small> · фрагмент {evidence.fragment_id.slice(0, 8)}</small>}
                       {docs.find(doc => doc.id === znpDocId)?.pagination_kind === 'physical' && evidence.page != null && <small> · стр. {evidence.page}</small>}
                     </blockquote>
