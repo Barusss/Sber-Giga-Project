@@ -260,6 +260,8 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
                 "current_clause": clause_number,
                 "remaining_seconds": estimate,
             }
+            diagnostics.record("comparison.progress", pair_id=pair_id, stage=stage,
+                               current=current, total=total, clause_number=clause_number)
             message = COMPARISON_STAGES[stage]
             with SessionLocal() as control_db:
                 control = control_db.get(OperationJob, job.id)
