@@ -331,19 +331,20 @@ class DeepSeekClient:
                 pass
             if value is None:
                 diagnostics.record(
-                    "provider.json.invalid", call_id=self._request_usage.call_id, raw_sha=diagnostics.sha(raw),
+                    "provider.json.invalid", call_id=getattr(self._request_usage, "call_id", None), raw_sha=diagnostics.sha(raw),
                     raw_chars=len(raw), error_line=exc.lineno, error_column=exc.colno,
                     error_position=exc.pos,
                 )
                 raise DeepSeekResponseError("DeepSeek returned invalid JSON.") from exc
             diagnostics.record(
-                "provider.json.repaired", call_id=self._request_usage.call_id, code="search_more_outside_object",
+                "provider.json.repaired", call_id=getattr(self._request_usage, "call_id", None), code="search_more_outside_object",
                 raw_sha=diagnostics.sha(raw), raw_chars=len(raw),
             )
         if not isinstance(value, dict):
-            diagnostics.record("provider.json.invalid_type", type=type(value).__name__)
+            diagnostics.record("provider.json.invalid_type", call_id=getattr(self._request_usage, "call_id", None),
+                               type=type(value).__name__)
             raise DeepSeekResponseError("DeepSeek JSON response must be an object.")
         diagnostics.record(
-            "provider.json.valid", call_id=self._request_usage.call_id, key_count=len(value), keys=sorted(value.keys())[:20],
+            "provider.json.valid", call_id=getattr(self._request_usage, "call_id", None), key_count=len(value), keys=sorted(value.keys())[:20],
         )
         return value
