@@ -486,7 +486,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             <div className="pilot-metrics">
               <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
-              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Требуют решения</span><small className="pilot-metric-action">Открыть требования →</small></button>
+              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Нужна проверка инженера</span><small className="pilot-metric-action">Открыть требования →</small></button>
               <button type="button" onClick={() => showStatus('missing')}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
               <div className="pilot-metric-static"><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></div>
             </div>
@@ -582,7 +582,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     : 'Отдельный этап, не показатель качества основного поиска.'}</small>
               </> : <>
                 <strong>Отключён</strong>
-                <p>В тесте 10 × 10 выполняются только поиск ЗнП → ТУ и оценка покрытия.</p>
+                <p>В тесте 10 × 10 выполняются только поиск ЗнП → ТУ и подтверждение условий ТУ.</p>
                 <small>Дополнительные платные запросы не выполнялись.</small>
               </>}
             </div>
@@ -658,7 +658,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     </div>)}
                 </details>)}
               <p className="pilot-full-text"><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></p>
-              {atom.model_role_reason && <p className="muted">Классификация ИИ: {atom.model_role_reason}</p>}
+              {atom.model_role_reason && <p className="muted">Как модель определила назначение текста: {atom.model_role_reason}</p>}
               <details className="workspace-evidence-details"><summary>Диагностика поиска положения</summary>
               <p className="muted">
                 {atom.outcome === 'nontechnical_reviewed' ? 'Основной поиск: ИИ классифицировал положение' : atom.model_checked ? 'Основной поиск: DeepSeek проверил кандидатов ТУ' :
@@ -783,7 +783,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <option value="all">Все требования</option>
               <option value="fulfilled">Соответствуют</option>
               <option value="missing">Не соответствуют</option>
-              <option value="needs_review">Требуют решения</option>
+              <option value="needs_review">Нужна проверка инженера</option>
               <option value="local_covered_pending">Все условия подтверждены автоматически, нужно решение</option>
               <option value="local_incomplete_pending">Не все условия подтверждены, нужно решение</option>
             </select>
