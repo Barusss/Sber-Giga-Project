@@ -47,7 +47,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
     <div className="outcome-head">
       <span className="outcome-number">ТУ {item.requirement.clause_number}</span>
       <span className={'outcome-status '+p.tone}>{p.title}</span>
-      {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено</small>}
+      {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено автоматически</small>}
     </div>
     <p className="outcome-requirement"><SourceText target={tuTarget}>{compact(item.requirement.text,180)}</SourceText></p>
     <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Почему:'}</b> {p.reason}</p>
@@ -89,14 +89,14 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {!matches.length&&item.znp_quote&&<Citation title={'ЗнП '+(item.matched_clause?.clause_number||'')} text={item.znp_quote} target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}
         location={znpPhysical&&item.znp_page!=null?'Стр. '+item.znp_page:undefined}/>}
       {d?.items?.map(part=><div key={part.item_id} className="outcome-condition">
-        <b>{part.text}</b> — {part.status==='fulfilled'?'Подтверждено':'Требует проверки'}
+        <b>{part.text}</b> — {part.status==='fulfilled'?'Подтверждено автоматически':'Нужна проверка инженера'}
         {part.evidence.map((e,i)=><blockquote key={i}>ЗнП {e.clause_number}: <SourceText target={{documentId:e.document_id||znpId,fragmentId:e.fragment_id,quote:e.quote}}/>{znpPhysical&&e.page!=null?' · стр. '+e.page:''}</blockquote>)}
       </div>)}
       {audit?.confirmed?.length&&!p.conflicts.length?<><h4>Возможные противоречия по результатам аудита</h4>
         {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: <SourceText target={{documentId:znpId,fragmentId:a.fragment_id,quote:a.quote}}/></blockquote><p>{a.reasoning}</p></div>)}</>:null}
       {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
       <ManualCandidates item={item} znpId={znpId}/>
-      <h4>Автоматический вывод</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
+      <h4>Вывод модели и алгоритма</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
       {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
       <h4>Решение инженера</h4>
