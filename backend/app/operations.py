@@ -210,8 +210,8 @@ COMPARISON_STAGES = {
     "preparing": "Формирование перечня требований ТУ",
     "embedding": "Подготовка поиска соответствий ЗнП → ТУ",
     "verifying": "Сопоставление положений ЗнП с требованиями ТУ",
-    "coverage": "Проверка покрытия требований ТУ и дополнительный поиск",
-    "audit": "Аудит противоречий ТУ и ЗнП",
+    "coverage": "Подтверждение условий ТУ и дополнительный поиск",
+    "audit": "Проверка возможных противоречий ТУ и ЗнП",
     "persisting": "Формирование и сохранение замечаний",
     "snapshot": "Сохранение результата в историю",
 }
@@ -272,9 +272,9 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
             if stage == "verifying" and clause_number:
                 message = f"Анализ положения ЗнП {clause_number}"
             elif stage == "coverage" and clause_number:
-                message = f"Покрытие и обратный поиск ТУ {clause_number}"
+                message = f"Проверка условий ТУ {clause_number}"
             elif stage == "audit" and clause_number:
-                message = f"Аудит требования ТУ {clause_number}"
+                message = f"Проверка противоречий по ТУ {clause_number}"
             # Independent short transaction: the analysis session may hold a
             # project lock and uncommitted findings. Never commit that session
             # just to publish progress or silently persist partial analysis.
@@ -410,7 +410,7 @@ def _worker(job_id: str):
             except ComparisonCancelled:
                 db.rollback()
                 _update(db, job_id, status="cancelled", stage="cancelled",
-                        message="Операция остановлена, чекпоинты сохранены")
+                        message="Операция остановлена, полученные ответы сохранены")
             except ComparisonPause as exc:
                 db.rollback()
                 label = str(exc) or "Операция приостановлена"
@@ -568,7 +568,7 @@ def cancel_operation(project_id: str, job_id: str, db: Session = Depends(get_db)
         job.status = "cancelled"
         job.pause_requested = False
         job.cancel_requested = True
-        job.message = "Операция остановлена, чекпоинты сохранены"
+        job.message = "Операция остановлена, полученные ответы сохранены"
         job.completed_at = now()
         db.commit()
     elif job.status in ACTIVE and not job.cancel_requested:
