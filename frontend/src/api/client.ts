@@ -77,7 +77,7 @@ export type RequirementCheckItem = {
       link_id?: string; proposed_relation?: string; warnings?: string[]
       scope_consistent?: boolean; model_confidence_available?: boolean
       context_sources?: SourceExcerpt[]
-      reasoning?: string; page?: number|null; fragment_id?: string|null
+      reasoning?: string; page?: number|null; fragment_id?: string|null; tu_fragment_id?: string|null; tu_page?: number|null
       confidence?: number|null; param_check?: {mismatches?: string[]; supports_safe?: boolean; comparison_status?: string; mismatch_types?: string[]}
       atom_text?: string; tu_quote?: string; source_phase?: string
       search_score?: number|null
@@ -93,7 +93,7 @@ export type RequirementCheckItem = {
     contradiction_audit?: {
       candidates_checked: number
       complete?: boolean; skipped_uncovered?: boolean; unreviewed_count?: number
-      confirmed: Array<{atom_id: string; clause_number: string; quote: string; reasoning?: string}>
+      confirmed: Array<{atom_id: string; clause_number: string; quote: string; fragment_id?:string|null; reasoning?: string}>
       uncertain_atom_ids: string[]
     }
     primary_candidate_evaluations?: number
