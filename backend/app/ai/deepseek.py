@@ -86,6 +86,7 @@ class DeepSeekClient:
     ) -> str:
         """Return model text; json_mode asks DeepSeek for one JSON object."""
         self._request_usage.total = None
+        self._request_usage.call_id = None
         key = self._config.deepseek_api_key.get_secret_value().strip()
         if not key:
             diagnostics.record("provider.preflight_failed", reason="missing_api_key")
@@ -115,6 +116,7 @@ class DeepSeekClient:
         url = self._config.deepseek_base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         call_id = uuid4().hex
+        self._request_usage.call_id = call_id
         request_bytes = json.dumps(body, ensure_ascii=False).encode("utf-8")
         request_started = time.monotonic()
         diagnostics.record(
@@ -329,19 +331,19 @@ class DeepSeekClient:
                 pass
             if value is None:
                 diagnostics.record(
-                    "provider.json.invalid", raw_sha=diagnostics.sha(raw),
+                    "provider.json.invalid", call_id=self._request_usage.call_id, raw_sha=diagnostics.sha(raw),
                     raw_chars=len(raw), error_line=exc.lineno, error_column=exc.colno,
                     error_position=exc.pos,
                 )
                 raise DeepSeekResponseError("DeepSeek returned invalid JSON.") from exc
             diagnostics.record(
-                "provider.json.repaired", code="search_more_outside_object",
+                "provider.json.repaired", call_id=self._request_usage.call_id, code="search_more_outside_object",
                 raw_sha=diagnostics.sha(raw), raw_chars=len(raw),
             )
         if not isinstance(value, dict):
             diagnostics.record("provider.json.invalid_type", type=type(value).__name__)
             raise DeepSeekResponseError("DeepSeek JSON response must be an object.")
         diagnostics.record(
-            "provider.json.valid", key_count=len(value), keys=sorted(value.keys())[:20],
+            "provider.json.valid", call_id=self._request_usage.call_id, key_count=len(value), keys=sorted(value.keys())[:20],
         )
         return value
