@@ -47,7 +47,9 @@ class Settings(BaseSettings):
     requirements_grouped_context_tokens: int = Field(default=512_000, ge=8_000, le=900_000)
     # Resumable per-operation token budget (not a provider billing guarantee).
     requirements_llm_token_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
-    requirements_llm_targeted_calls: int = Field(default=35, ge=0)
+    # Legacy environment variable, retained for compatibility only.
+    # Full comparisons no longer enforce a separate targeted phase limit.
+    requirements_llm_targeted_calls: int | None = Field(default=None, ge=0)
 
     # Optional local semantic channel; without the model the analysis uses lexical search.
     embedding_enabled: bool = True
