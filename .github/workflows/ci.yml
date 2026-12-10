@@ -27,6 +27,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --no-audit --no-fund
+      - run: node --experimental-strip-types --test tests/sourceLocation.test.mjs
       - run: npm run build
   postgres-integration:
     runs-on: ubuntu-latest
