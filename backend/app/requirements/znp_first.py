@@ -21,7 +21,7 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
-    GROUP_PROMPT, AtomReply, encode_payload, fit_reason, section_groups, split_reply,
+    GROUP_PROMPT, AtomReply, encode_payload, fit_reason, section_groups, split_reply, technical_content,
 )
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
@@ -200,7 +200,19 @@ class ZnPFirstAgent:
                 return {}  # A single truncated atom stays incomplete.
             middle = len(rows) // 2
             return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
-        return split_reply(reply, [atom.id for atom, _, _ in rows])
+        result = split_reply(reply, [atom.id for atom, _, _ in rows])
+        for atom, _, _ in rows:
+            decision = result.get(atom.id)
+            if (decision is not None and decision["role"] in {"metadata", "context"}
+                    and technical_content(atom.text)):
+                # Do not silently skip an obligation. Existing missing-row
+                # handling retries this atom alone once; repeated failure
+                # remains unreviewed and available to targeted/audit search.
+                diagnostics.record("matching.role_rejected", atom_id=atom.id,
+                                   proposed_role=decision["role"],
+                                   reason="technical_content")
+                del result[atom.id]
+        return result
 
     def _judge_targeted(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
