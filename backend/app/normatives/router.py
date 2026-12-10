@@ -170,6 +170,7 @@ def extract_facts(document_id: str, db: Session = Depends(get_db)):
         raise HTTPException(409, "Approved project cannot be modified")
     with diagnostics.operation_trace(document.project_id, "normative_extract",
                                      document_id=document.id):
+        diagnostics.capture("operation", "request", {"document_id": document.id})
         result = extract_normative_facts(db, document)
         diagnostics.capture("operation", "response", result.model_dump(mode="json"))
         return result
