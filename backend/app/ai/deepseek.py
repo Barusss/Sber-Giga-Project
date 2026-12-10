@@ -272,6 +272,8 @@ class DeepSeekClient:
             prompt_tokens=usage.get("prompt_tokens"),
             completion_tokens=usage.get("completion_tokens"),
             total_tokens=usage.get("total_tokens"),
+            prompt_cache_hit_tokens=usage.get("prompt_cache_hit_tokens"),
+            prompt_cache_miss_tokens=usage.get("prompt_cache_miss_tokens"),
             completion_details=usage.get("completion_tokens_details"),
             content_chars=len(content) if isinstance(content, str) else None,
             content_sha=diagnostics.sha(content) if isinstance(content, str) else None,
