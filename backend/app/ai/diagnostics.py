@@ -130,14 +130,17 @@ def capture(call_id: str, kind: str, content: Any) -> None:
     if kind not in {"request", "response"}:
         raise ValueError("Invalid capture kind")
     safe_id = "".join(ch for ch in call_id if ch.isalnum() or ch == "-")[:64]
-    directory = _secure_directory(ctx.directory / "private")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
+        directory = _secure_directory(ctx.directory / "private")
         fd = os.open(str(directory / f"{safe_id}-{kind}.json"), flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(content, handle, ensure_ascii=False, default=str, indent=2)
+    except FileExistsError:
+        if ctx.strict:
+            raise
     except OSError:
         if ctx.strict:
             raise
