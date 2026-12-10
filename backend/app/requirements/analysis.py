@@ -34,7 +34,10 @@ from app.requirements.source_coverage import (
     apply_source_coverage_guard, tu_clause_sources,
 )
 from app.requirements.semantic_atomization import semantic_atomize, atomization_workload
-from app.requirements.source_recovery import source_candidates, planned_candidates, review_candidates
+from app.requirements.source_recovery import (
+    source_candidates, planned_candidates, review_candidates,
+    grouped_recovery_batches, review_grouped_candidates,
+)
 from app.requirements.budget_planning import plan_full_run
 from app.requirements.grouped_matching import section_groups
 from app.requirements.preview_selection import select_technical_preview
@@ -668,6 +671,8 @@ def analyze_project_requirements(
     recovery_limit = (settings.requirements_llm_source_recovery_calls
                       if settings.requirements_source_recovery_enabled else 0)
     recovery_plan = planned_candidates(candidates, recovery_limit)
+    recovery_batches = (grouped_recovery_batches(recovery_plan)
+                        if settings.requirements_grouped_matching_enabled else None)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
@@ -707,7 +712,8 @@ def analyze_project_requirements(
         targeted_limit=llm_ledger.phase_limits["targeted"],
         matching_batches=agent.max_batches,
         targeted_enabled=agent.targeted_enabled,
-        source_recovery_planned=len(recovery_plan),
+        source_recovery_planned=(len(recovery_batches) if recovery_batches is not None
+                                 else len(recovery_plan)),
         recovered_znp_max=sum(item.side == "znp" for item in recovery_plan),
         recovered_tu_max=sum(item.side == "tu" for item in recovery_plan),
         grouped_matching_baseline=grouped_baseline,
@@ -721,7 +727,9 @@ def analyze_project_requirements(
         raise HTTPException(status_code=422, detail=plan.refusal_message())
 
     try:
-        roles = review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism)
+        roles = (review_grouped_candidates(recovery_batches, agent.ai, parallelism=agent.parallelism)
+                 if recovery_batches is not None else
+                 review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism))
     except DeepSeekError as exc:
         raise HTTPException(503, "Source role review interrupted; no new result saved") from exc
     reviewed = {"tu": set(), "znp": set()}
@@ -747,6 +755,7 @@ def analyze_project_requirements(
     recovery_trace = {
         "enabled": settings.requirements_source_recovery_enabled,
         "planned": len(recovery_plan),
+        "planned_requests": len(recovery_batches) if recovery_batches is not None else len(recovery_plan),
         "reviewed": len(roles),
         "technical": sum(role == "technical" for role in roles.values()),
         "metadata": sum(role == "metadata" for role in roles.values()),
