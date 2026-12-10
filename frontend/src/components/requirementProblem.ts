@@ -38,7 +38,7 @@ export function requirementProblem(item:Item) {
     reason=item.human_comment || 'Окончательное решение сохранено.'
     tone=item.status==='fulfilled'?'ok':'danger'
   }else if(item.status==='fulfilled'){
-    title=item.method==='deterministic'?'Подтверждено алгоритмом':'Подтверждено автоматически'
+    title=item.method==='deterministic'?'Подтверждено алгоритмом':item.method==='llm'?'Подтверждено моделью и алгоритмом':'Подтверждено автоматически'
     reason=conditions.length ? 'Модель и алгоритм подтвердили все '+conditions.length+' обязательных условий ТУ.' : 'Сохранён положительный результат проверки.'
     tone='ok'
   }else if(conflicts.length || auditConflict){
