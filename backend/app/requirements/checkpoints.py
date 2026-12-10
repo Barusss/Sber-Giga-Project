@@ -201,10 +201,23 @@ class CheckpointedDeepSeek:
             if row is None:
                 return None
             if row.status == "succeeded":
+                call_id = "replay-" + fingerprint[:32]
+                # Reuse a single logical ID for this cached call in the current
+                # trace. The body is not sent again; usage is deliberately zero.
                 diagnostics.record(
                     "checkpoint.replay", fingerprint=fingerprint[:16],
-                    phase=phase, calls_saved=row.attempts,
+                    phase=phase, calls_saved=row.attempts, call_id=call_id,
                 )
+                diagnostics.capture(call_id, "request", {
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "replayed": True, "model": settings.deepseek_model,
+                })
+                diagnostics.capture(call_id, "response", {
+                    "answer": row.response, "replayed": True,
+                })
                 return deepcopy(row.response)
             if row.status == "truncated" and (phase == "targeted" or
                     (phase == "matching" and "znp_atoms" in json.loads(user_prompt))):
