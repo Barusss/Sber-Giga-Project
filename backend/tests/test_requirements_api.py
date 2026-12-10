@@ -966,3 +966,38 @@ def test_reanalysis_keeps_confirmed_evidence_and_source_when_new_match_changes(c
     assert stored["automatic_status"] == old["status"]
     assert stored["znp_quote"] == old["znp_quote"]
     assert stored["znp_fragment_id"] == old["znp_fragment_id"]
+
+
+def test_incomplete_matching_saves_partial_report_and_preserves_citations(client, monkeypatch):
+    pid, _ = _project_with_documents(client, monkeypatch, _requirements_blocks)
+    original_verify = ZnPFirstAgent.verify_all
+
+    def incomplete(self, tu_requirements, znp_clauses):
+        result = original_verify(self, tu_requirements, znp_clauses)
+        trace = result.trace_info or {}
+        trace["comparison_stages"] = {
+            "matching": {"unreviewed": 1},
+            "coverage": {"unreviewed": 1},
+        }
+        trace["model_failure_kind"] = None
+        result.trace_info = trace
+        # Even a positive automatic verdict cannot establish global completeness.
+        result.checked_requirements[0].status = RequirementStatus.fulfilled
+        return result
+
+    monkeypatch.setattr(ZnPFirstAgent, "verify_all", incomplete)
+    analyzed = client.post("/api/v1/requirements/analyze", json={"project_id": pid})
+    assert analyzed.status_code == 200, analyzed.text
+    data = analyzed.json()
+    expected = {"matching_unreviewed": 1, "coverage_unreviewed": 1}
+    assert data["trace_info"]["partial_result"] == expected
+    assert data["trace_info"]["degraded"] is True
+    assert data["stats"]["needs_review"] == data["stats"]["total"] == 2
+    power = next(i for i in data["checked_requirements"] if i["requirement"]["clause_number"] == "1.1")
+    assert power["znp_quote"] and power["znp_fragment_id"]
+    assert power["validation_details"]["partial_result"] == expected
+    report = client.get(f"/api/v1/projects/{pid}/expert-report").json()["requirements"]
+    assert report["complete"] is True  # All rows are persisted, not all automatically checked.
+    assert report["partial_result"] == expected
+    assert report["stats"]["needs_review"] == 2
+    assert any(i["znp_quote"] == power["znp_quote"] for i in report["items"])
