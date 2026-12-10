@@ -207,3 +207,15 @@ def test_grouped_pipeline_keeps_search_leads_when_model_finds_no_match():
     assert leads[0]["atom_id"] == zn.id
     assert leads[0]["text"] == zn.text
     assert leads[0]["fragment_id"] == zn.fragment_id
+
+
+def test_budget_plan_does_not_warn_about_disabled_targeted_cap():
+    plan = plan_full_run(
+        tu_clauses=[SimpleNamespace(clause_number="1", text="Мощность 150 кВт")],
+        znp_source_atoms=355, atomization_eligible=0, max_calls=250,
+        atomization_limit=40, targeted_limit=None, matching_batches=5,
+        grouped_matching_baseline=37,
+    )
+    assert plan.targeted_limit is None
+    assert not any(w.startswith("targeted_cap") for w in plan.warnings)
+    assert not plan.blockers
