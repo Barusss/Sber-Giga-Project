@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("./uploads")
     max_upload_mb: int = 20
 
+    # Local operation journal; full document/prompt bodies require explicit opt-in.
+    expertise_log_dir: Path | None = None
+    expertise_log_capture_payloads: bool = False
+
     ocr_backend: Literal["tesseract", "paddleocr"] = "tesseract"
     ocr_dpi: int = Field(default=200, ge=72, le=400)
     ocr_timeout_seconds: float = Field(default=60.0, gt=0)
