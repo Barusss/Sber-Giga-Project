@@ -1,6 +1,7 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
 import {requirementProblem} from './requirementProblem'
+import {SourceText,SourceOpen} from './SourceViewer'
 import './requirement-outcomes.css'
 
 export const reviewStatusLabels: Record<Status,string> = {
@@ -28,18 +29,18 @@ const conditionLabel = (condition:Condition) => condition.checked === false ? '�
   condition.status === 'fulfilled' ? 'Подтверждено локально' :
   condition.status === 'uncovered' ? 'Доказательств не найдено' : 'Требует проверки'
 
-function Sources({sources, label}: {sources?:SourceExcerpt[];label:string}) {
+function Sources({sources, label, documentId}: {sources?:SourceExcerpt[];label:string;documentId?:string}) {
   if (!sources?.length) return null
   return <details className="workspace-evidence-details">
     <summary>{label} ({sources.length})</summary>
     {sources.map((source,index) => <div key={source.fragment_id+'-'+index} className="pilot-source">
       <small>Фрагмент {source.fragment_id.slice(0,8)}</small>
-      <p>{source.text}</p>
+      <p><SourceText target={{documentId,fragmentId:source.fragment_id,quote:source.text}}/></p>
     </div>)}
   </details>
 }
 
-function MatchCard({match,tuText,selected,initialOpen=false}: {match:Match;tuText:string;selected:boolean;initialOpen?:boolean}) {
+function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Match;item:Item;tuId?:string;znpId?:string;selected:boolean;initialOpen?:boolean}) {
   return <details className="pilot-match" open={initialOpen}>
     <summary className="pilot-line">
       <strong>ЗнП · {match.clause_number}</strong>
@@ -47,8 +48,8 @@ function MatchCard({match,tuText,selected,initialOpen=false}: {match:Match;tuTex
       {selected && <small className="muted">Выбрано при проверке условий</small>}
     </summary>
     <div className="pilot-quote-grid">
-      <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote || 'Цитата не сохранена'}</blockquote></div>
-      <div><h4>Ответ в ЗнП · цитата</h4><blockquote>{match.quote || 'Цитата не сохранена'}</blockquote></div>
+      <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote?<SourceText target={{documentId:tuId,fragmentId:match.tu_fragment_id,sources:item.requirement.sources,quote:match.tu_quote}}/>:'Цитата не сохранена'}</blockquote></div>
+      <div><h4>Ответ в ЗнП · цитата</h4><blockquote>{match.quote?<SourceText target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}}/>:'Цитата не сохранена'}</blockquote></div>
     </div>
     {match.reasoning && <p><strong>Объяснение ИИ:</strong> {match.reasoning}</p>}
     {!!match.warnings?.length && <p className="pilot-caution">{match.warnings.map(warningLabel).join(' · ')}</p>}
@@ -56,23 +57,24 @@ function MatchCard({match,tuText,selected,initialOpen=false}: {match:Match;tuTex
     <details className="workspace-evidence-details">
       <summary>Полный текст и технические данные связи</summary>
       <div className="pilot-quote-grid">
-        <div><h4>ТУ</h4><p>{tuText}</p></div>
-        <div><h4>ЗнП</h4><p>{match.atom_text || match.quote}</p></div>
+        <div><h4>ТУ</h4><p><SourceText target={{documentId:tuId,fragmentId:item.requirement.fragment_id,sources:item.requirement.sources,quote:item.requirement.text}}/></p></div>
+        <div><h4>ЗнП</h4><p><SourceText target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.atom_text||match.quote}}/></p></div>
       </div>
       <AnalysisConfidence scope="link" method="llm" score={match.model_confidence_available === false ? null : match.confidence}/>
       {match.proposed_relation && <p>Предложение модели: {relationLabel(match.proposed_relation)}.</p>}
       {typeof match.search_score === 'number' && <p>Рейтинг поиска: {Math.round(match.search_score*100)}% (не процент соответствия).</p>}
       {match.source_phase && <p>Этап: {match.source_phase === 'targeted' ? 'Дополнительный поиск' : match.source_phase === 'matching' ? 'Основной поиск' : 'Контроль противоречий'}.</p>}
       {match.fragment_id && <small>Источник ЗнП: {match.fragment_id}</small>}
-      <Sources sources={match.context_sources} label="Контекст ЗнП"/>
+      <Sources sources={match.context_sources} label="Контекст ЗнП" documentId={znpId}/>
     </details>
   </details>
 }
 
-export function RequirementReviewCard({item,expanded,onToggle,editable,busy,decision,comment,onDecision,onComment,onSave,onNext}:{
-  item:Item;expanded:boolean;onToggle:()=>void;editable:boolean;busy:boolean;decision:Status;comment:string;
+export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editable,busy,decision,comment,onDecision,onComment,onSave,onNext}:{
+  item:Item;tuId?:string;znpId?:string;expanded:boolean;onToggle:()=>void;editable:boolean;busy:boolean;decision:Status;comment:string;
   onDecision:(value:Status)=>void;onComment:(value:string)=>void;onSave:()=>void;onNext?:()=>void
 }) {
+  const tuTarget={documentId:tuId,fragmentId:item.requirement.fragment_id,sources:item.requirement.sources,quote:item.requirement.text}
   const d = item.validation_details
   const problem = requirementProblem(item)
   const conditions = d?.obligation_coverage || []
@@ -104,6 +106,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
       </div>
       <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
     </button>
+    <div className="source-card-action"><SourceOpen target={tuTarget}/></div>
     {expanded && <div className="pilot-requirement-body">
       <div className="pilot-verdict">
         {item.is_confirmed_by_human && !pending ? <>
@@ -125,10 +128,10 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
       </div>
       <section>
         <h4>1. Что требует ТУ</h4>
-        <p className="pilot-full-text">{item.requirement.text}</p>
+        <p className="pilot-full-text"><SourceText target={tuTarget}/></p>
         {item.requirement.section_path && <small className="muted">{item.requirement.section_path}</small>}
-        <Sources sources={item.requirement.sources} label="Исходные фрагменты ТУ"/>
-        <Sources sources={item.requirement.context_sources} label="Дополнительный контекст ТУ"/>
+        <Sources sources={item.requirement.sources} label="Исходные фрагменты ТУ" documentId={tuId}/>
+        <Sources sources={item.requirement.context_sources} label="Дополнительный контекст ТУ" documentId={tuId}/>
       </section>
       {conditions.length > 0 && <section>
         <h4>2. Проверка доказательств — {local} из {conditions.length} условий</h4>
@@ -136,7 +139,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
           <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
             <small>{condition.evidence_ids?.length || 0} цитат для проверки</small></div>
-          <p>{condition.text}</p>
+          <p><SourceText target={{...tuTarget,quote:condition.text}}/></p>
           {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла покрытие' : 'не подтвердила покрытие или объект'}.</small>}
           {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(warningLabel).join(' · ')}</p>}
@@ -146,24 +149,24 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
             <summary>Цитаты к этому условию</summary>
             {condition.evidence_ids.map(id => {
               const m = matches.find(match => match.link_id === id)
-              return m ? <blockquote key={id}>ЗнП {m.clause_number}: {m.quote}</blockquote> : <p key={id} className="muted">Связь не найдена в сохранённом снимке.</p>
+              return m ? <blockquote key={id}>ЗнП {m.clause_number}: <SourceText target={{documentId:znpId,fragmentId:m.fragment_id,quote:m.quote}}/></blockquote> : <p key={id} className="muted">Связь не найдена в сохранённом снимке.</p>
             })}
           </details>}
         </div>)}
       </section>}
       <section>
         <h4>{conditions.length ? '3' : '2'}. Что найдено в ЗнП</h4>
-        {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
-          item.znp_quote ? <blockquote>{item.znp_quote}</blockquote> :
+        {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} item={item} tuId={tuId} znpId={znpId} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
+          item.znp_quote ? <blockquote><SourceText target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/></blockquote> :
             <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
         {remaining.length > 0 && <details className="workspace-evidence-details">
           <summary>Другие найденные доказательства ({remaining.length})</summary>
-          {remaining.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={false}/>)}
+          {remaining.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} item={item} tuId={tuId} znpId={znpId} selected={false}/>)}
         </details>}
         {!!d?.items?.length && <details className="workspace-evidence-details">
           <summary>Подтверждения по пунктам ({d.items.length})</summary>
           {d.items.map(part => <div key={part.item_id}><p>{part.text} — {part.status}</p>
-            {part.evidence?.map((e,index) => <blockquote key={index}>ЗнП {e.clause_number}: {e.quote}</blockquote>)}</div>)}
+            {part.evidence?.map((e,index) => <blockquote key={index}>ЗнП {e.clause_number}: <SourceText target={{documentId:e.document_id||znpId,fragmentId:e.fragment_id,quote:e.quote}}/></blockquote>)}</div>)}
         </details>}
       </section>
       <section className="workspace-engineer pilot-decision" id={'decision-'+item.requirement.id}>
