@@ -69,6 +69,18 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
             return m?<blockquote key={id}>ЗнП {m.clause_number}: <SourceText target={{documentId:znpId,fragmentId:m.fragment_id,quote:m.quote}}/></blockquote>:null
           })}
         </div>)}</>}
+      {!!d?.review_only_matches?.length&&<section>
+        <h4>Кандидаты для ручной проверки ({d.review_only_matches.length})</h4>
+        <p>Цитаты существуют в исходных документах, но не приняты как доказательства соответствия.</p>
+        {d.review_only_matches.map(m=><div key={m.link_id} className="outcome-condition">
+          <div className="outcome-pair">
+            <Citation title="ТУ" text={m.tu_quote} target={{documentId:tuId,fragmentId:m.tu_fragment_id,quote:m.tu_quote}}/>
+            <Citation title={'ЗнП '+m.clause_number} text={m.quote} target={{documentId:znpId,fragmentId:m.fragment_id,quote:m.quote}}/>
+          </div>
+          {m.reasoning&&<p>Предложение модели: {m.reasoning}</p>}
+          <small>{m.review_reason==='structural_metadata_not_obligation'?'Автоматическая проверка предполагает служебный контекст.':'Автоматическая проверка сочла доказательства недостаточными.'}</small>
+        </div>)}
+      </section>}
       {primary&&<Evidence match={primary} item={item} znpPhysical={znpPhysical} tuId={tuId} znpId={znpId}/>}
       {remaining.length>0&&<details className="outcome-more"><summary>Другие найденные доказательства ({remaining.length})</summary>
         {remaining.map((m,i)=><Evidence key={m.link_id||m.atom_id+'-'+i} match={m} item={item} znpPhysical={znpPhysical} tuId={tuId} znpId={znpId}/>)}
@@ -81,7 +93,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       </div>)}
       {audit?.confirmed?.length&&!p.conflicts.length?<><h4>Возможные противоречия по результатам аудита</h4>
         {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: <SourceText target={{documentId:znpId,fragmentId:a.fragment_id,quote:a.quote}}/></blockquote><p>{a.reasoning}</p></div>)}</>:null}
-      {!matches.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
+      {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
       <h4>Автоматический вывод</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
       {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
