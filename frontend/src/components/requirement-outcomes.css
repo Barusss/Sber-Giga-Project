@@ -33,3 +33,6 @@
 .outcome-inline.warn {color:#815b1e;}
 @media(max-width:720px){.outcome-pair {grid-template-columns:1fr;}.outcome-head small {margin-left:0;}.outcome-filter input{margin-left:0;max-width:none;}}
 @media print{.outcome-card {break-inside:avoid;border-color:#aaa;}.outcome-more{display:block;}.outcome-card .outcome-preview{display:none;}}
+
+.outcome-print-only {display:none;}
+@media print{.outcome-print-only{display:block;}.outcome-card{break-inside:auto;}.outcome-pair,.outcome-condition{break-inside:avoid;}}
