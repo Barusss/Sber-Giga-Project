@@ -82,6 +82,8 @@ export type RequirementCheckItem = {
       atom_text?: string; tu_quote?: string; source_phase?: string
       search_score?: number|null
     }>
+    manual_candidates?: Array<{atom_id:string;clause_number:string;text:string;fragment_id?:string|null;sources?:SourceExcerpt[];search_score:number}>
+    manual_candidates_total?: number
     review_only_matches?: Array<{
       link_id:string; atom_id:string; clause_number:string; atom_text:string; quote:string; tu_quote:string
       fragment_id?:string|null; tu_fragment_id?:string|null; proposed_relation:string; reasoning:string; review_reason:string
