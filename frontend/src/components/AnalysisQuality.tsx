@@ -84,6 +84,11 @@ export type AnalysisTrace = {
     independent_conflict_links?: number
     rejected_links?: Record<string,number>
     error?: string|null
+    review_only_matches?: Array<{
+      link_id:string; tu_requirement_id:string; tu_clause_number:string; tu_text:string;
+      tu_quote:string; quote:string; fragment_id?:string|null; tu_fragment_id?:string|null;
+      proposed_relation:string; reasoning:string; review_reason:string
+    }>
     links: Array<{
       tu_requirement_id: string
       tu_clause_number: string
@@ -94,6 +99,8 @@ export type AnalysisTrace = {
       search_score?: number|null
       tu_quote: string
       znp_quote: string
+      fragment_id?:string|null
+      tu_fragment_id?:string|null
       reasoning?: string
     }>
   }>
