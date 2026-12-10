@@ -4,9 +4,9 @@ type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[num
 type Condition = NonNullable<NonNullable<Item['validation_details']>['obligation_coverage']>[number]
 
 export const conditionConfirmed = (c:Condition) => c.status==='fulfilled' && c.checked!==false
-export const conditionLabel = (c:Condition) => c.checked===false ? 'Не проверено' :
-  c.status==='fulfilled' ? 'Подтверждено' :
-  c.status==='uncovered' ? 'Нет достаточных доказательств' : 'Требует проверки'
+export const conditionLabel = (c:Condition) => c.checked===false ? 'Автоматическая проверка не завершена' :
+  c.status==='fulfilled' ? 'Подтверждено моделью и алгоритмом' :
+  c.status==='uncovered' ? 'Не найдено подтверждение' : 'Нужна проверка инженера'
 
 export function compact(text?:string|null, max=200) {
   const clean=(text||'').replace(/\s+/g,' ').trim()
@@ -38,8 +38,8 @@ export function requirementProblem(item:Item) {
     reason=item.human_comment || 'Окончательное решение сохранено.'
     tone=item.status==='fulfilled'?'ok':'danger'
   }else if(item.status==='fulfilled'){
-    title='Соответствует'
-    reason=conditions.length ? 'Подтверждены все '+conditions.length+' обязательных условий ТУ.' : 'Сохранён положительный результат проверки.'
+    title=item.method==='deterministic'?'Подтверждено алгоритмом':'Подтверждено автоматически'
+    reason=conditions.length ? 'Модель и алгоритм подтвердили все '+conditions.length+' обязательных условий ТУ.' : 'Сохранён положительный результат проверки.'
     tone='ok'
   }else if(conflicts.length || auditConflict){
     title='Возможное противоречие'
@@ -53,7 +53,7 @@ export function requirementProblem(item:Item) {
     reason=evidence.param_check?.mismatches?.join('; ') || evidence.reasoning ||
       'Модель предложила противоречие, но автоматическая проверка его не подтвердила.'
   }else if(item.status==='missing'){
-    title='Не соответствует'
+    title='Автоматически выявлено несоответствие'
     reason=item.reasoning || 'В сохранённой проверке зафиксировано несоответствие.'
     tone='danger'
   }else if(d?.review_only_matches?.length){
@@ -61,7 +61,7 @@ export function requirementProblem(item:Item) {
     reason='Модель нашла исходные цитаты, но автоматические правила не подтвердили их смысловую связь.'
   }else if(gaps.length){
     const checkedGap=gaps.find(c=>c.checked!==false && c.status==='uncovered')
-    title=checkedGap ? 'Не подтверждены условия ТУ' : 'Не все условия проверены'
+    title=checkedGap ? 'Не найдено подтверждение условия ТУ' : 'Нужна проверка условий инженером'
     const first=checkedGap || gaps[0]
     reason=first.obligation_param_check?.mismatches?.join('; ') ||
       (first.text ? (checkedGap?'Не подтверждено: ':'Нужно проверить: ')+first.text : first.reasoning) ||
@@ -75,7 +75,7 @@ export function requirementProblem(item:Item) {
       d?.model_error ? 'ИИ-проверка прервана; итог требует уточнения.' :
       'Поиск или дополнительная проверка ограничены.'
   }else if(partial.length){
-    title='Подтверждено частично'
+    title='Подтверждена только часть требования'
     evidence=partial[0]
     reason=evidence.reasoning || 'Найдены доказательства только части требования.'
   }else if(!matches.length && !item.znp_quote && d){
