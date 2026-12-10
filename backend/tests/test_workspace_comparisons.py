@@ -129,7 +129,7 @@ def test_full_run_budget_guard_refuses_before_model_and_keeps_history(client, mo
 
 
 
-def test_incomplete_coverage_does_not_save_snapshot(client, monkeypatch):
+def test_incomplete_coverage_saves_partial_snapshot(client, monkeypatch):
     project_id, docs = prepare(client, monkeypatch)
 
     def unchecked(requirement, obligation, evidence, ai):
@@ -147,9 +147,12 @@ def test_incomplete_coverage_does_not_save_snapshot(client, monkeypatch):
 
     response = client.post(runs_url)
 
-    assert response.status_code == 503
-    assert "coverage_incomplete:1" in response.json()["detail"]
-    assert client.get(runs_url).json() == []
+    assert response.status_code == 201, response.text
+    result = response.json()["result"]
+    assert result["trace_info"]["partial_result"]["coverage_unreviewed"] == 1
+    assert result["trace_info"]["degraded"] is True
+    assert result["checked_requirements"][0]["status"] == "needs_review"
+    assert len(client.get(runs_url).json()) == 1
 
 
 def test_review_updates_current_snapshot_and_preserves_previous(client, monkeypatch):
@@ -384,7 +387,7 @@ def test_pdf_layout_is_localized_in_full_routes(client, monkeypatch):
         session.close()
 
 
-def test_incomplete_primary_matching_preserves_current_snapshot(client, monkeypatch):
+def test_incomplete_primary_matching_saves_partial_and_preserves_history(client, monkeypatch):
     project_id, docs = prepare(client, monkeypatch)
     url = f"/api/v1/projects/{project_id}/comparisons"
     pair = client.post(url, json={"pairs": [{
@@ -398,10 +401,16 @@ def test_incomplete_primary_matching_preserves_current_snapshot(client, monkeypa
         return {"unexpected": True}
     monkeypatch.setattr("app.ai.deepseek.DeepSeekClient.complete_json", invalid_reply)
     response = client.post(runs_url)
-    assert response.status_code == 503
-    assert "matching_incomplete:1" in response.json()["detail"]
-    assert len(client.get(runs_url).json()) == 1
-    assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == first.json()["run"]["id"]
+    assert response.status_code == 201, response.text
+    data = response.json()
+    result = data["result"]
+    assert result["trace_info"]["partial_result"]["matching_unreviewed"] == 1
+    assert result["trace_info"]["degraded"] is True
+    assert result["checked_requirements"][0]["status"] == "needs_review"
+    assert result["trace_info"]["znp_atom_results"][0]["model_checked"] is False
+    assert len(client.get(runs_url).json()) == 2
+    assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == data["run"]["id"]
+    assert client.get(runs_url + "/" + first.json()["run"]["id"]).json()["result"] == first.json()["result"]
 
 
 
