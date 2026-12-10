@@ -325,8 +325,11 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
       <article key={item.document_id+item.code} className="report-entry">
        <div className="report-entry-heading">
         <div><h3>{item.code}</h3>{item.title&&<p>{item.title}</p>}</div>
-        <span className={'report-status status-'+item.status}>{item.registry_status||(item.status==='unknown'?'Не подтверждено':'Действует')}</span>
+        <span className={'report-status status-'+item.status}>{item.registry_status||(item.status==='unknown'?'Не подтверждено':item.status==='obsolete'?'Не действует':'Действует')}</span>
        </div>
+       {item.section==='requires_attention'&&<p className="outcome-reason"><b>Почему:</b> В документе используется недействующий норматив.{item.replacement?' Указана возможная замена: '+item.replacement+'.':' Замена в карточке не указана.'}</p>}
+       {item.section==='unverified'&&<p className="outcome-reason"><b>Почему:</b> {unknownLabel(item.reason)}</p>}
+       <details className="outcome-more pilot-report-entry"><summary>Источник статуса и упоминания ({item.evidence.length})</summary>
        <div className="report-details">
         <span><b>Документ:</b> {item.document_name}</span>
         <span><b>Страницы PDF:</b> {Array.from(new Set(item.evidence.flatMap(e=>e.page == null ? [] : [e.page]))).sort((a,b)=>a-b).join(', ')||'не определены'}</span>
@@ -336,7 +339,6 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
         {item.attempted_at&&!item.checked_at&&<span><b>Последняя попытка:</b> {date(item.attempted_at)}</span>}
        </div>
        {item.replacement&&<p className="report-replacement"><b>Указанный заменяющий стандарт:</b> {item.replacement}</p>}
-       {item.status==='unknown'&&<p className="muted">{unknownLabel(item.reason)}</p>}
        {item.source_url&&<p><a href={item.source_url} target="_blank" rel="noopener noreferrer">Сохранённая ссылка на источник</a></p>}
        <div className="report-evidence">
         <b>Упоминания в исходном документе · {item.evidence.length}</b>
@@ -356,6 +358,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
           </>}
          </>}
        </div>
+       </details>
        {item.finding&&<div className="report-decision">
         <p><b>Решение эксперта:</b> {reviewLabel(item.finding.review_status)}</p>
         <p className="muted">{guidanceFor(item)}</p>
