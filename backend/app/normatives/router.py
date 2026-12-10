@@ -11,7 +11,7 @@ from app.normatives.extraction import (
 )
 from app.normatives.verification import (
     DEFAULT_STANDARDS_BATCH, MAX_STANDARDS_BATCH, VerificationReport, check_document_standards,
-    refresh_registry_code,
+    refresh_registry_code, DocumentReferenceList, preview_document_references,
 )
 from app.normatives.registry import RegistryResult
 from app.core.schemas import (
@@ -174,6 +174,14 @@ def extract_facts(document_id: str, db: Session = Depends(get_db)):
         result = extract_normative_facts(db, document)
         diagnostics.capture("operation", "response", result.model_dump(mode="json"))
         return result
+
+
+@extraction_router.get("/documents/{document_id}/normative-references", response_model=DocumentReferenceList)
+def list_document_references(document_id: str, db: Session = Depends(get_db)):
+    """Read saved references only. No extraction or external requests."""
+    if db.get(Document, document_id) is None:
+        raise HTTPException(404, "Document not found")
+    return preview_document_references(db, document_id)
 
 
 @extraction_router.post("/documents/{document_id}/check-normatives", response_model=VerificationReport)
