@@ -70,6 +70,7 @@ export type RequirementCheckItem = {
   channels?: string[]
   method?: string | null
   validation_details?: {
+    partial_result?: {matching_unreviewed:number;coverage_unreviewed:number}
     version?: number
     pipeline?: string
     matches?: Array<{
