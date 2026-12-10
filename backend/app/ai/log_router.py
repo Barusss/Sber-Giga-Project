@@ -124,7 +124,8 @@ def summarize_calls(events):
         })
         call["events"] += 1
         for key in ("model", "status_code", "elapsed_ms", "prompt_tokens",
-                    "completion_tokens", "total_tokens", "finish_reason", "error_type",
+                    "completion_tokens", "total_tokens", "prompt_cache_hit_tokens",
+                    "prompt_cache_miss_tokens", "finish_reason", "error_type",
                     "request_bytes", "response_bytes"):
             if event.get(key) is not None:
                 call[key] = event[key]
