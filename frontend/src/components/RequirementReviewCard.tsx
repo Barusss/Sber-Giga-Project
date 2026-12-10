@@ -1,5 +1,7 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
+import {requirementProblem} from './requirementProblem'
+import './requirement-outcomes.css'
 
 export const reviewStatusLabels: Record<Status,string> = {
   fulfilled: 'Соответствует', missing: 'Не соответствует', needs_review: 'Требует решения',
@@ -19,7 +21,7 @@ const warningLabels: Record<string,string> = {
 }
 export const warningLabel = (value:string) => warningLabels[value] || value
 export const relationLabel = (relation:string) => relation === 'supports'
-  ? 'Подтверждающая связь' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичная связь'
+  ? 'Подтверждает условие ТУ' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичное подтверждение'
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
 type Condition = NonNullable<NonNullable<Item['validation_details']>['obligation_coverage']>[number]
 const conditionLabel = (condition:Condition) => condition.checked === false ? 'Не проверено' :
@@ -72,6 +74,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
   onDecision:(value:Status)=>void;onComment:(value:string)=>void;onSave:()=>void;onNext?:()=>void
 }) {
   const d = item.validation_details
+  const problem = requirementProblem(item)
   const conditions = d?.obligation_coverage || []
   const matches = d?.matches || []
   const local = conditions.filter(c => c.status === 'fulfilled' && c.checked !== false).length
@@ -92,11 +95,12 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
       <div className="pilot-requirement-title">
         <strong>{caption}{section && <span className="pilot-section-label"> · {section}</span>}</strong>
         <span className="pilot-title-text">{title}</span>
+        {problem.tone!=='ok'&&<span className={'outcome-inline '+problem.tone}><strong>{problem.title}:</strong> {problem.reason}</span>}
       </div>
       <div className="pilot-requirement-meta">
         <span className={'workspace-status '+item.status}>{reviewStatusLabels[item.status]}{item.is_confirmed_by_human && !pending ? ' · инженер' : ''}</span>
-        {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий локально</small>}
-        <small>Связей: {matches.length}{item.is_confirmed_by_human && !pending ? ' · Решение сохранено' : ''}</small>
+        {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий подтверждено</small>}
+        {item.is_confirmed_by_human && !pending && <small>Решение сохранено</small>}
       </div>
       <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
     </button>
@@ -131,7 +135,7 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         <p className="muted">Статусы отдельных условий до решения инженера.</p>
         {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
           <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
-            <small>{condition.evidence_ids?.length || 0} выбранных связей</small></div>
+            <small>{condition.evidence_ids?.length || 0} цитат для проверки</small></div>
           <p>{condition.text}</p>
           {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла покрытие' : 'не подтвердила покрытие или объект'}.</small>}
@@ -148,12 +152,12 @@ export function RequirementReviewCard({item,expanded,onToggle,editable,busy,deci
         </div>)}
       </section>}
       <section>
-        <h4>{conditions.length ? '3' : '2'}. Чем это подтверждается в ЗнП</h4>
+        <h4>{conditions.length ? '3' : '2'}. Что найдено в ЗнП</h4>
         {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
           item.znp_quote ? <blockquote>{item.znp_quote}</blockquote> :
             <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
         {remaining.length > 0 && <details className="workspace-evidence-details">
-          <summary>Другие найденные связи ({remaining.length})</summary>
+          <summary>Другие найденные доказательства ({remaining.length})</summary>
           {remaining.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} tuText={item.requirement.text} selected={false}/>)}
         </details>}
         {!!d?.items?.length && <details className="workspace-evidence-details">
