@@ -60,10 +60,11 @@ export function requirementProblem(item:Item) {
     const checkedGap=gaps.find(c=>c.checked!==false && c.status==='uncovered')
     title=checkedGap ? 'Не подтверждены условия ТУ' : 'Не все условия проверены'
     const first=checkedGap || gaps[0]
-    reason=first.obligation_param_check?.mismatches?.join('; ') || first.text || first.reasoning ||
+    reason=first.obligation_param_check?.mismatches?.join('; ') ||
+      (first.text ? (checkedGap?'Не подтверждено: ':'Нужно проверить: ')+first.text : first.reasoning) ||
       'Не хватает подтверждения отдельного условия.'
     evidence=matches.find(m=>first.evidence_ids?.includes(m.link_id||''))
-    if(!evidence && partial.length) evidence=partial[0]
+    // Do not display an unrelated partial match as evidence for this gap.
   }else if(incomplete){
     title='Проверка не завершена'
     reason=d?.source_coverage_incomplete||d?.tu_source_coverage_incomplete ? 'Не подтверждена полнота исходных документов.' :
