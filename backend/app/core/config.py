@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     upload_dir: Path = Path("./uploads")
     max_upload_mb: int = 20
 
+    # Local operation journal; full document/prompt bodies require explicit opt-in.
+    expertise_log_dir: Path | None = None
+    expertise_log_capture_payloads: bool = False
+
     ocr_backend: Literal["tesseract", "paddleocr"] = "tesseract"
     ocr_dpi: int = Field(default=200, ge=72, le=400)
     ocr_timeout_seconds: float = Field(default=60.0, gt=0)
@@ -38,6 +42,9 @@ class Settings(BaseSettings):
     requirements_source_recovery_enabled: bool = False
     requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
     requirements_llm_parallelism: int = Field(default=1, ge=1, le=100)
+    requirements_grouped_matching_enabled: bool = False
+    # Conservative estimated full context reservation for grouped matching.
+    requirements_grouped_context_tokens: int = Field(default=512_000, ge=8_000, le=900_000)
     # Resumable per-operation token budget (not a provider billing guarantee).
     requirements_llm_token_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     requirements_llm_targeted_calls: int = Field(default=35, ge=0)

@@ -86,10 +86,12 @@ class TrackedRequirementsLLM:
             return "source_recovery"
         if "clause_text" in payload:
             return "atomization"
-        if "obligation" in payload:
+        if "obligation" in payload or (payload.get("phase") == "coverage" and "obligations" in payload):
             return "coverage"
         if payload.get("phase") == "targeted" and "tu_requirement" in payload and "znp_candidates" in payload:
             return "targeted"
+        if payload.get("phase") == "matching" and "znp_atoms" in payload:
+            return "matching"
         if "znp_atom" in payload:
             return "targeted" if payload.get("phase") == "targeted" else "matching"
         if "candidates" in payload and "requirement" in payload:
@@ -121,6 +123,9 @@ class TrackedRequirementsLLM:
                     item = payload.get("znp_atom") or payload.get("tu_requirement")
                     if isinstance(item, dict):
                         subject = str(item.get("id") or "")
+                    elif isinstance(payload.get("znp_atoms"), list):
+                        subject = ",".join(str(a.get("id", "")) for a in payload["znp_atoms"]
+                                           if isinstance(a, dict))
                     if "znp_candidates" in payload:
                         candidate_count = len(payload["znp_candidates"])
                     elif "tu_candidates" in payload:

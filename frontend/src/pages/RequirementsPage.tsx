@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Document, Project, json, request } from '../api/client'
+import {channelLabel} from '../components/uiLabels'
+import {conditionLabel} from '../components/requirementProblem'
+import {SourceText} from '../components/SourceViewer'
 import type { RequirementStatus, RequirementCategory, RequirementCheckItem, RequirementStats } from '../api/client'
 
 type RequirementVerification = {
@@ -57,7 +60,7 @@ const STATUS_META: Record<
   { label: string; bg: string; color: string; border: string }
 > = {
   fulfilled: {
-    label: 'Отражено в ЗнП',
+    label: 'Подтверждено',
     bg: '#ecfdf5',
     color: '#065f46',
     border: '#a7f3d0',
@@ -69,7 +72,7 @@ const STATUS_META: Record<
     border: '#fde68a',
   },
   missing: {
-    label: 'Отсутствует в ЗнП',
+    label: 'Выявлено несоответствие',
     bg: '#fef2f2',
     color: '#991b1b',
     border: '#fecaca',
@@ -534,7 +537,7 @@ export function RequirementsPage() {
 
           {traceInfo?.embedding && !traceInfo.embedding.enabled && (
             <small className="muted">
-              Семантический канал отключён: {traceInfo.embedding.reason ?? 'лексический режим'}
+              Поиск по смыслу недоступен. Используется поиск по словам и параметрам.
             </small>
           )}
 
@@ -757,7 +760,7 @@ export function RequirementsPage() {
                   <span
                     title={
                       item.channels?.length
-                        ? `Каналы поиска: ${item.channels.join(', ')}`
+                        ? `Каналы поиска: ${item.channels.map(channelLabel).join(', ')}`
                         : undefined
                     }
                     style={{
@@ -769,7 +772,7 @@ export function RequirementsPage() {
                       fontWeight: 600,
                     }}
                   >
-                    {item.method === 'llm' ? 'ИИ-агент' : 'Детерминированный расчёт'}
+                    {item.method === 'llm' ? 'Проверка моделью' : 'Проверка алгоритмом'}
                   </span>
                 )}
               </div>
@@ -832,11 +835,11 @@ export function RequirementsPage() {
                   Требование ТУ ({item.requirement.clause_number})
                 </h3>
                 {docs.find(doc => doc.id === tuDocId)?.pagination_kind === 'physical' && item.tu_page != null && <small className="muted">Страница {item.tu_page}</small>}
-                <p style={{ margin: '8px 0' }}>{item.requirement.text}</p>
+                <p style={{ margin: '8px 0' }}><SourceText target={{documentId:tuDocId,fragmentId:item.requirement.fragment_id,sources:item.requirement.sources,quote:item.requirement.text}}/></p>
                 {item.tu_quote && (
                   <blockquote>
                     <small>Ключевая цитата ТУ:</small>
-                    <br />«{item.tu_quote}»
+                    <br />«<SourceText target={{documentId:tuDocId,fragmentId:item.tu_fragment_id,sources:item.requirement.sources,quote:item.tu_quote}}/>»
                   </blockquote>
                 )}
               </div>
@@ -856,11 +859,11 @@ export function RequirementsPage() {
                 {docs.find(doc => doc.id === znpDocId)?.pagination_kind === 'physical' && item.znp_page != null && <small className="muted">Страница {item.znp_page}</small>}
                 {item.matched_clause ? (
                   <>
-                    <p style={{ margin: '8px 0' }}>{item.matched_clause.text}</p>
+                    <p style={{ margin: '8px 0' }}><SourceText target={{documentId:znpDocId,fragmentId:item.matched_clause.fragment_id,sources:item.matched_clause.sources,quote:item.matched_clause.text}}/></p>
                     {item.znp_quote && (
                       <blockquote>
                         <small>Подтверждающая цитата ЗнП:</small>
-                        <br />«{item.znp_quote}»
+                        <br />«<SourceText target={{documentId:znpDocId,fragmentId:item.znp_fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/>»
                       </blockquote>
                     )}
                   </>
@@ -910,9 +913,9 @@ export function RequirementsPage() {
                 ? item.reasoning || 'Нет дополнительного описания.'
                 : 'Результат прежнего формата; подробности автоматической проверки не сохранены.'}
               {item.validation_details?.obligation_coverage?.length ? <details open>
-                <summary>Покрытие условий ТУ ({item.validation_details.obligation_coverage.filter(row => row.status === 'fulfilled').length} из {item.validation_details.obligation_coverage.length})</summary>
+                <summary>Подтверждение условий ТУ ({item.validation_details.obligation_coverage.filter(row => row.status === 'fulfilled').length} из {item.validation_details.obligation_coverage.length})</summary>
                 {item.validation_details.obligation_coverage.map(row => <div key={row.obligation_id} style={{marginTop: 10}}>
-                  <b>{row.status === 'fulfilled' ? 'Подтверждено' : 'Требует проверки'}</b> — {row.text}
+                  <b>{conditionLabel(row)}</b> — {row.text}
                   {row.reasoning && <p>{row.reasoning}</p>}
                 </div>)}
               </details> : null}
@@ -923,12 +926,12 @@ export function RequirementsPage() {
               </p>}
               {item.validation_details?.pipeline === 'znp_first_conservative' && (
                 <details open>
-                  <summary>Связанные положения ЗнП ({item.validation_details.matches?.length ?? 0})</summary>
+                  <summary>Найденные доказательства в ЗнП ({item.validation_details.matches?.length ?? 0})</summary>
                   {item.validation_details.matches?.map((match, index) => (
                     <div key={match.atom_id + '-' + index} style={{marginTop: 10}}>
                       <b>Пункт {match.clause_number}</b> — {match.relation === 'supports' ?
                         'подтверждает' : match.relation === 'conflicts' ? 'противоречит' : 'частично'}
-                      <blockquote>{match.quote}</blockquote>
+                      <blockquote><SourceText target={{documentId:znpDocId,fragmentId:match.fragment_id,quote:match.quote}}/></blockquote>
                       {match.reasoning && <p>{match.reasoning}</p>}
                       {match.param_check?.mismatches?.length ?
                         <p>{match.param_check.mismatches.join('; ')}</p> : null}
@@ -940,10 +943,10 @@ export function RequirementsPage() {
               )}
               {item.validation_details?.items?.map(element => (
                 <div key={element.item_id} style={{marginTop: 12}}>
-                  <b>{element.text}</b> — {element.status === 'fulfilled' ? 'подтверждено' : 'требует проверки'}
+                  <b>{element.text}</b> — {element.status === 'fulfilled' ? 'подтверждено автоматически' : 'нужна проверка инженера'}
                   {element.evidence.map((evidence, index) => (
                     <blockquote key={`${evidence.fragment_id ?? index}-${index}`}>
-                      Пункт ЗнП {evidence.clause_number}: «{evidence.quote}»
+                      Пункт ЗнП {evidence.clause_number}: «<SourceText target={{documentId:evidence.document_id||znpDocId,fragmentId:evidence.fragment_id,quote:evidence.quote}}/>»
                       {evidence.fragment_id && <small> · фрагмент {evidence.fragment_id.slice(0, 8)}</small>}
                       {docs.find(doc => doc.id === znpDocId)?.pagination_kind === 'physical' && evidence.page != null && <small> · стр. {evidence.page}</small>}
                     </blockquote>

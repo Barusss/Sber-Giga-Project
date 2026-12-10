@@ -34,8 +34,12 @@ from app.requirements.source_coverage import (
     apply_source_coverage_guard, tu_clause_sources,
 )
 from app.requirements.semantic_atomization import semantic_atomize, atomization_workload
-from app.requirements.source_recovery import source_candidates, planned_candidates, review_candidates
+from app.requirements.source_recovery import (
+    source_candidates, planned_candidates, review_candidates,
+    grouped_recovery_batches, review_grouped_candidates,
+)
 from app.requirements.budget_planning import plan_full_run
+from app.requirements.grouped_matching import section_groups
 from app.requirements.preview_selection import select_technical_preview
 from app.requirements.tools import _list_items
 from app.requirements.llm_tracking import TrackedRequirementsLLM
@@ -428,7 +432,8 @@ def _analyze_test_subset(
     # One candidate batch per ZnP atom. Coverage budget reflects the ACTUAL
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
-    agent.batch_size = 10
+    agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    agent.batch_size = 6 if agent.grouped_matching else 10
     agent.max_batches = 1
     # Preview tests the primary ZnP -> TU route and TU coverage only.
     # Reverse targeted matching is a separate, costly full-run fallback.
@@ -558,6 +563,8 @@ def analyze_project_requirements(
     on_published: Callable[[CheckRequirementsResponse, Session], None] | None = None,
 ) -> CheckRequirementsResponse:
     project_id = payload.project_id
+    diagnostics.record("comparison.documents", tu_document_id=payload.tu_document_id,
+                       znp_document_id=payload.znp_document_id)
     preparation_started = perf_counter()
     atomization_ms = 0.0
     if progress_callback:
@@ -664,6 +671,8 @@ def analyze_project_requirements(
     recovery_limit = (settings.requirements_llm_source_recovery_calls
                       if settings.requirements_source_recovery_enabled else 0)
     recovery_plan = planned_candidates(candidates, recovery_limit)
+    recovery_batches = (grouped_recovery_batches(recovery_plan)
+                        if settings.requirements_grouped_matching_enabled else None)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
@@ -673,11 +682,25 @@ def analyze_project_requirements(
     )
     agent.ai = llm_ledger
     agent.parallelism = settings.requirements_llm_parallelism
+    agent.grouped_matching = settings.requirements_grouped_matching_enabled
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
             max_chars=max((len(a.text) for a in original_atoms), default=0),
         )
+    # Estimate grouped primary calls from actual section boundaries and
+    # the output budget. Context splits, retries and later searches can add
+    # calls; the live ledger still enforces the real limit.
+    grouped_baseline = None
+    if agent.grouped_matching and original_atoms:
+        from types import SimpleNamespace
+        structural_rows = [SimpleNamespace(
+            section_path=a.section_path, clause_number=a.clause_number,
+            sources=[asdict(source) for source in a.sources],
+        ) for a in original_atoms]
+        max_rows = max(1, (settings.deepseek_max_tokens - 100) // 200)
+        grouped_baseline = sum((len(section) + max_rows - 1) // max_rows
+                               for section in section_groups(structural_rows, fragments_by_id))
     # Check the first-pass budget before either path can make paid requests.
     plan = plan_full_run(
         tu_clauses=tu_raw,
@@ -689,9 +712,11 @@ def analyze_project_requirements(
         targeted_limit=llm_ledger.phase_limits["targeted"],
         matching_batches=agent.max_batches,
         targeted_enabled=agent.targeted_enabled,
-        source_recovery_planned=len(recovery_plan),
+        source_recovery_planned=(len(recovery_batches) if recovery_batches is not None
+                                 else len(recovery_plan)),
         recovered_znp_max=sum(item.side == "znp" for item in recovery_plan),
         recovered_tu_max=sum(item.side == "tu" for item in recovery_plan),
+        grouped_matching_baseline=grouped_baseline,
     )
     diagnostics.record("comparison.budget_preflight", **plan.as_dict())
     if plan.blockers:
@@ -702,7 +727,9 @@ def analyze_project_requirements(
         raise HTTPException(status_code=422, detail=plan.refusal_message())
 
     try:
-        roles = review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism)
+        roles = (review_grouped_candidates(recovery_batches, agent.ai, parallelism=agent.parallelism)
+                 if recovery_batches is not None else
+                 review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism))
     except DeepSeekError as exc:
         raise HTTPException(503, "Source role review interrupted; no new result saved") from exc
     reviewed = {"tu": set(), "znp": set()}
@@ -728,6 +755,7 @@ def analyze_project_requirements(
     recovery_trace = {
         "enabled": settings.requirements_source_recovery_enabled,
         "planned": len(recovery_plan),
+        "planned_requests": len(recovery_batches) if recovery_batches is not None else len(recovery_plan),
         "reviewed": len(roles),
         "technical": sum(role == "technical" for role in roles.values()),
         "metadata": sum(role == "metadata" for role in roles.values()),

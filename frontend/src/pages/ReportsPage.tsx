@@ -2,6 +2,9 @@ import {useEffect,useState} from 'react'
 import {useSearchParams} from 'react-router-dom'
 import {Document,Finding,Project,request,json} from '../api/client'
 import type {RequirementCheckItem,RequirementStats} from '../api/client'
+import {RequirementOutcome} from '../components/RequirementOutcome'
+import {SourceText} from '../components/SourceViewer'
+import {requirementProblem, requirementPriority} from '../components/requirementProblem'
 
 type Quote={fragment_id:string;page:number|null;pagination_kind?:string;quote:string;context:string|null}
 type Review={id:string;review_status:'pending'|'accepted'|'rejected';severity:string;explanation:string;suggested_action:string|null}
@@ -31,9 +34,9 @@ const reviewLabel=(value:string)=>{
  return 'Ожидает решения эксперта'
 }
 const sourceLabel=(item:Standard)=>{
- if(item.reason==='refresh_failed_local_fallback')return 'Локальный реестр (Росстандарт недоступен)'
+ if(item.reason==='refresh_failed_local_fallback')return 'Сохранённые данные (Росстандарт недоступен)'
  if(item.source==='rosstandart')return 'Росстандарт'
- if(item.source==='local')return 'Локальный реестр (не онлайн-проверка)'
+ if(item.source==='local')return 'Сохранённые данные (без нового запроса в Росстандарт)'
  return 'Не подтверждено'
 }
 const unknownLabel=(reason:string|null)=>{
@@ -55,9 +58,9 @@ function QuoteExcerpt({source,quote}:{source:string;quote:string}){
  if(index<0)return <>{source}</>
  return <>{source.slice(0,index)}<mark className="report-quote-mark">{quote}</mark>{source.slice(index+quote.length)}</>
 }
-function EvidenceQuote({item}:{item:Quote}){
+function EvidenceQuote({item,documentId}:{item:Quote;documentId:string}){
  return <blockquote className="report-source-quote">
-  <QuoteExcerpt source={item.context||item.quote} quote={item.quote}/>
+  <SourceText target={{documentId,fragmentId:item.fragment_id,quote:item.quote}}><QuoteExcerpt source={item.context||item.quote} quote={item.quote}/></SourceText>
   <small>{item.page != null ? `Исходный PDF, стр. ${item.page}` : 'Физическая страница не определена'}{item.context?' · Контекст упоминания':' · Короткая цитата'}</small>
  </blockquote>
 }
@@ -82,6 +85,8 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
  const [state,setState]=useState('draft')
+ const [requirementFilter,setRequirementFilter]=useState<'all'|'problem'|'fulfilled'>('problem')
+ const [requirementSearch,setRequirementSearch]=useState('')
  const [expandedQuotes,setExpandedQuotes]=useState<Record<string,boolean>>({})
 
  useEffect(()=>{
@@ -107,7 +112,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  useEffect(()=>{
   let folded: HTMLDetailsElement[] = []
   const before=()=>{
-   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open])'))
+   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open]), .outcome-more:not([open])'))
    folded.forEach(entry=>{entry.open=true})
   }
   const after=()=>{folded.forEach(entry=>{entry.open=false});folded=[]}
@@ -205,6 +210,17 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
   (!activeDocumentId||f.evidence.some(e=>e.document_id===activeDocumentId))
  )
  const pending=findings.some(f=>f.review_status==='pending')
+ const requirementItems=[...(requirements?.items||[])].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
+ const visibleRequirements=requirementItems.filter(item=>{
+  if(requirementFilter==='problem'&&item.status==='fulfilled')return false
+  if(requirementFilter==='fulfilled'&&item.status!=='fulfilled')return false
+  const p=requirementProblem(item)
+  return [item.requirement.clause_number,item.requirement.text,p.title,p.reason].some(value=>
+   value.toLocaleLowerCase('ru').includes(requirementSearch.trim().toLocaleLowerCase('ru')))
+ })
+ const tuPhysical=documents.find(d=>d.id===requirements?.pair?.tu_document_id)?.pagination_kind==='physical'
+ const znpPhysical=documents.find(d=>d.id===requirements?.pair?.znp_document_id)?.pagination_kind==='physical'
+
  return <div className="expert-report">
   <header className="report-header">
    <h1>Экспертный отчёт</h1>
@@ -259,28 +275,21 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
      <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
      <div className="pilot-layer-metrics pilot-report-metrics">
-      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Требований соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
-      <div><strong>{requirements.stats.needs_review}</strong><span>Требуют решения</span><small>Не подтверждены автоматически или инженером.</small></div>
-      <div><strong>{requirements.stats.missing}</strong><span>Не соответствуют</span></div>
+      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Соответствуют</span><small>Подтверждено автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.needs_review}</strong><span>Нужна проверка инженера</span><small>Не подтверждены автоматически или инженером.</small></div>
+      <div><strong>{requirements.stats.missing}</strong><span>Зафиксированы несоответствия</span></div>
       <div><strong>{requirements.items.filter(item=>item.is_confirmed_by_human&&item.status!=='needs_review').length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span></div>
      </div>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
-     {requirements.items.map(item=><details className="report-entry pilot-report-entry" key={item.id}>
-      <summary><strong>ТУ {item.requirement.clause_number}</strong> · {item.status==='fulfilled'?'Соответствует':item.status==='missing'?'Не соответствует':'Требует решения'} · {item.requirement.text.replace(/\s+/g,' ').slice(0,120)}</summary>
-      <p>Автоматический результат: {item.automatic_status==='fulfilled'?'отражено':item.automatic_status==='missing'?'не найдено':'требует проверки'}</p>
-      <p>{item.requirement.text}</p>
-      {item.tu_quote&&<blockquote>ТУ: «{item.tu_quote}» {item.tu_page!=null?`(стр. ${item.tu_page})`:'(физическая страница не определена)'}</blockquote>}
-      {item.validation_details?.items?.map(part=><div key={part.item_id}><b>{part.text}</b> — {part.status==='fulfilled'?'подтверждено':'требует проверки'}
-       {part.evidence.map((e,index)=><blockquote key={index}>ЗнП {e.clause_number}: «{e.quote}» {e.page!=null?`(стр. ${e.page})`:'(физическая страница не определена)'} {e.fragment_id&&`· фрагмент ${e.fragment_id.slice(0,8)}`}</blockquote>)}
-      </div>)}
-      {!item.validation_details?.items&&item.znp_quote&&<blockquote>ЗнП {item.matched_clause?.clause_number}: «{item.znp_quote}» {item.znp_page!=null?`(стр. ${item.znp_page})`:'(физическая страница не определена)'}</blockquote>}
-      <p>{item.reasoning}</p>
-      {item.historical_reasoning&&<><details className="no-print"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>
-       <p className="print-only"><b>Исходное пояснение прежней проверки:</b> {item.historical_reasoning}</p></>}
-      {item.validation_details?.model_reasoning&&<><details className="no-print"><summary>Предварительный вывод модели</summary><p>{item.validation_details.model_reasoning}</p></details>
-       <p className="print-only"><b>Предварительный вывод модели:</b> {item.validation_details.model_reasoning}</p></>}
-      <p>Решение инженера: {item.is_confirmed_by_human?(item.status==='fulfilled'?'подтверждено':item.status==='missing'?'зафиксирован пропуск':'на уточнение'):'ожидается'}{item.human_comment&&` · ${item.human_comment}`}</p>
-     </details>)}
+     <div className="outcome-filter no-print" aria-label="Фильтр требований">
+      <button className={requirementFilter==='problem'?'':'secondary'} onClick={()=>setRequirementFilter('problem')}>Проблемные ({requirements.items.filter(i=>i.status!=='fulfilled').length})</button>
+      <button className={requirementFilter==='fulfilled'?'':'secondary'} onClick={()=>setRequirementFilter('fulfilled')}>Соответствуют ({requirements.stats.fulfilled})</button>
+      <button className={requirementFilter==='all'?'':'secondary'} onClick={()=>setRequirementFilter('all')}>Все ({requirements.stats.total})</button>
+      <input type="search" value={requirementSearch} onChange={e=>setRequirementSearch(e.target.value)} placeholder="Номер или текст требования" aria-label="Поиск требований"/>
+     </div>
+     <p className="muted no-print">Показано {visibleRequirements.length} из {requirementItems.length}. Сначала возможные противоречия и несоответствия, затем непроверенные условия.</p>
+     {visibleRequirements.length===0&&<p className="muted no-print">По выбранному фильтру требований нет.</p>}
+     {requirementItems.map(item=><div key={item.id} className={visibleRequirements.includes(item)?undefined:'outcome-print-only'}><RequirementOutcome item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical} tuId={requirements.pair?.tu_document_id} znpId={requirements.pair?.znp_document_id}/></div>)}
     </>}
    </section>}
    <section className="report-cover panel">
@@ -317,8 +326,11 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
       <article key={item.document_id+item.code} className="report-entry">
        <div className="report-entry-heading">
         <div><h3>{item.code}</h3>{item.title&&<p>{item.title}</p>}</div>
-        <span className={'report-status status-'+item.status}>{item.registry_status||(item.status==='unknown'?'Не подтверждено':'Действует')}</span>
+        <span className={'report-status status-'+item.status}>{item.registry_status||(item.status==='unknown'?'Не подтверждено':item.status==='obsolete'?'Не действует':'Действует')}</span>
        </div>
+       {item.section==='requires_attention'&&<p className="outcome-reason"><b>Почему:</b> В документе используется недействующий норматив.{item.replacement?' Указана возможная замена: '+item.replacement+'.':' Замена в карточке не указана.'}</p>}
+       {item.section==='unverified'&&<p className="outcome-reason"><b>Почему:</b> {unknownLabel(item.reason)}</p>}
+       <details className="outcome-more pilot-report-entry"><summary>Источник статуса и упоминания ({item.evidence.length})</summary>
        <div className="report-details">
         <span><b>Документ:</b> {item.document_name}</span>
         <span><b>Страницы PDF:</b> {Array.from(new Set(item.evidence.flatMap(e=>e.page == null ? [] : [e.page]))).sort((a,b)=>a-b).join(', ')||'не определены'}</span>
@@ -328,16 +340,15 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
         {item.attempted_at&&!item.checked_at&&<span><b>Последняя попытка:</b> {date(item.attempted_at)}</span>}
        </div>
        {item.replacement&&<p className="report-replacement"><b>Указанный заменяющий стандарт:</b> {item.replacement}</p>}
-       {item.status==='unknown'&&<p className="muted">{unknownLabel(item.reason)}</p>}
        {item.source_url&&<p><a href={item.source_url} target="_blank" rel="noopener noreferrer">Сохранённая ссылка на источник</a></p>}
        <div className="report-evidence">
         <b>Упоминания в исходном документе · {item.evidence.length}</b>
         {item.evidence.length===0?<p className="muted">Нет подтверждённых цитат.</p>:
          <>
-          {item.evidence.slice(0,2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e}/>)}
+          {item.evidence.slice(0,2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e} documentId={item.document_id}/>)}
           {item.evidence.length>2&&<>
            <div className={'report-evidence-extra'+(expandedQuotes[item.document_id+item.code]?' is-open':'')}>
-            {item.evidence.slice(2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e}/>)}
+            {item.evidence.slice(2).map(e=><EvidenceQuote key={e.fragment_id+e.quote} item={e} documentId={item.document_id}/>)}
            </div>
            <button className="report-more-button no-print" type="button"
             aria-expanded={Boolean(expandedQuotes[item.document_id+item.code])}
@@ -348,6 +359,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
           </>}
          </>}
        </div>
+       </details>
        {item.finding&&<div className="report-decision">
         <p><b>Решение эксперта:</b> {reviewLabel(item.finding.review_status)}</p>
         <p className="muted">{guidanceFor(item)}</p>
@@ -364,7 +376,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
     <h2>Другие замечания проекта</h2>
     {otherFindings.map(item=><article className="report-entry" key={item.id}>
      <h3>{item.type}</h3><p>{item.explanation}</p>
-     {item.evidence.map((e,i)=><blockquote key={i}>«{e.quote}» {documents.find(d=>d.id===e.document_id)?.pagination_kind==='physical' && e.page != null ? `(стр. ${e.page})` : '(физическая страница не определена)'}</blockquote>)}
+     {item.evidence.map((e,i)=><blockquote key={i}>«<SourceText target={{documentId:e.document_id,fragmentId:e.fragment_id,quote:e.quote}}/>» {documents.find(d=>d.id===e.document_id)?.pagination_kind==='physical' && e.page != null ? `(стр. ${e.page})` : '(физическая страница не определена)'}</blockquote>)}
      <p><b>Решение эксперта:</b> {reviewLabel(item.review_status)}</p>
      {state!=='approved'&&<div className="horizontal no-print">
       <button disabled={busy} onClick={()=>review({id:item.id,review_status:item.review_status,severity:item.severity,explanation:item.explanation,suggested_action:item.suggested_action},'accepted')}>Подтвердить</button>

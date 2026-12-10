@@ -16,12 +16,14 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from threading import Lock
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx
 from bs4 import BeautifulSoup
 from pydantic import BaseModel
 
 from app.normatives.extraction import normalize_code
+from app.ai import diagnostics
 
 BASE_URL = "https://protect.gost.ru"
 DETAIL_PATH = re.compile(
@@ -236,11 +238,14 @@ class _RequestGate:
     def _block(self, seconds: float, reason: str) -> None:
         self.blocked_until = self.clock() + seconds
         self.blocked_reason = reason
+        diagnostics.record("registry.cooldown", reason=reason, seconds=seconds)
         raise RegistryError("Official registry temporarily unavailable", reason)
 
     def get(self, url: str, params: dict | None) -> httpx.Response:
         with self.lock:
             if self.clock() < self.blocked_until:
+                diagnostics.record("registry.cooldown", reason=self.blocked_reason,
+                                   seconds=round(self.blocked_until - self.clock(), 2))
                 raise RegistryError("Official registry cooldown", self.blocked_reason)
             if self.client is None:
                 self.client = httpx.Client(timeout=6.0, follow_redirects=False)
@@ -248,16 +253,34 @@ class _RequestGate:
                 delay = self.next_request - self.clock()
                 if delay > 0:
                     self.sleep(delay)
+                call_id = uuid4().hex
+                started = self.clock()
+                diagnostics.record("registry.http.request", call_id=call_id,
+                                   attempt=attempt + 1, method="GET")
+                diagnostics.capture(call_id, "request", {
+                    "method": "GET", "url": url, "params": params,
+                })
                 try:
                     response = self.client.get(url, params=params, timeout=6.0,
                                                follow_redirects=False)
                 except httpx.RequestError as exc:
+                    diagnostics.record("registry.http.error", call_id=call_id,
+                                       error_type=type(exc).__name__)
                     self.blocked_until = self.clock() + 30.0
                     self.blocked_reason = "registry_network_unavailable"
                     raise RegistryError("Cannot reach official Rosstandart registry",
                                         self.blocked_reason) from exc
                 self.next_request = self.clock() + 1.0
                 status = response.status_code
+                diagnostics.record("registry.http.response", call_id=call_id,
+                                   status_code=status, response_bytes=len(response.content),
+                                   elapsed_ms=round((self.clock() - started) * 1000))
+                if diagnostics.captures_payloads():
+                    diagnostics.capture(call_id, "response", {
+                        "status_code": status,
+                        "body": response.text if len(response.content) <= MAX_HTML_BYTES else None,
+                        "body_omitted": len(response.content) > MAX_HTML_BYTES,
+                    })
                 retry_after = response.headers.get("Retry-After")
                 if status == 403:
                     self._block(max(600.0, _retry_after(retry_after, 600.0)),

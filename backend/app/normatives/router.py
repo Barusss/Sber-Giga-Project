@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
+from app.ai import diagnostics
 from app.core.models import Normative, Document, Project, ReviewState, NormativeVerification, Finding
 from app.normatives.extraction import (
     ExtractionResult, extract_normative_facts, is_ignored_reference, normalize_code,
@@ -133,7 +134,11 @@ def delete_normative(normative_id: str, db: Session = Depends(get_db)):
 def check_code(code: str = Query(min_length=1, max_length=128), db: Session = Depends(get_db)):
     """Refresh only this designation, without re-extracting any document."""
     try:
-        return refresh_registry_code(db, code)
+        with diagnostics.operation_trace("registry", "registry_check_code"):
+            diagnostics.capture("operation", "request", {"code": code})
+            result = refresh_registry_code(db, code)
+            diagnostics.capture("operation", "response", result.model_dump(mode="json"))
+            return result
     except LookupError as exc:
         raise HTTPException(409, str(exc)) from exc
     except IntegrityError as exc:
@@ -163,7 +168,12 @@ def extract_facts(document_id: str, db: Session = Depends(get_db)):
         raise HTTPException(404, "Document not found")
     if db.get(Project, document.project_id).state == ReviewState.approved:
         raise HTTPException(409, "Approved project cannot be modified")
-    return extract_normative_facts(db, document)
+    with diagnostics.operation_trace(document.project_id, "normative_extract",
+                                     document_id=document.id):
+        diagnostics.capture("operation", "request", {"document_id": document.id})
+        result = extract_normative_facts(db, document)
+        diagnostics.capture("operation", "response", result.model_dump(mode="json"))
+        return result
 
 
 @extraction_router.post("/documents/{document_id}/check-normatives", response_model=VerificationReport)
@@ -184,7 +194,15 @@ def check_normatives(
     if code is not None and offset != 0:
         raise HTTPException(422, "A single-code check requires offset=0")
     try:
-        return check_document_standards(db, document, offset=offset, limit=limit,
-                                        refresh=refresh or code is not None, only_code=code)
+        with diagnostics.operation_trace(document.project_id, "normative_check",
+                                         document_id=document.id):
+            diagnostics.capture("operation", "request", {
+                "document_id": document.id, "offset": offset, "limit": limit,
+                "refresh": refresh, "code": code,
+            })
+            result = check_document_standards(db, document, offset=offset, limit=limit,
+                                              refresh=refresh or code is not None, only_code=code)
+            diagnostics.capture("operation", "response", result.model_dump(mode="json"))
+            return result
     except LookupError as exc:
         raise HTTPException(404, str(exc)) from exc

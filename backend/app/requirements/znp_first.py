@@ -20,13 +20,16 @@ from app.ai import diagnostics
 from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
+from app.requirements.grouped_matching import (
+    GROUP_PROMPT, AtomReply, encode_payload, fit_reason, section_groups, split_reply, technical_content,
+)
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
     _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison,
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
-    build_obligations, assess_coverage, all_obligations_covered, blocking_coverage_warnings,
+    build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict,
 )
@@ -126,6 +129,7 @@ class ZnPFirstAgent:
         max_batches: int = 5,
         targeted_enabled: bool = True,
         parallelism: int = 1,
+        grouped_matching: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -137,6 +141,7 @@ class ZnPFirstAgent:
         if not 1 <= parallelism <= 100:
             raise ValueError("parallelism must be between 1 and 100")
         self.parallelism = parallelism
+        self.grouped_matching = grouped_matching
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -181,6 +186,56 @@ class ZnPFirstAgent:
             system_prompt=MATCH_PROMPT,
             user_prompt=json.dumps(payload, ensure_ascii=False),
         )
+
+    def _judge_group(self, rows):
+        try:
+            reply = self.ai.complete_json(
+                system_prompt=GROUP_PROMPT,
+                user_prompt=encode_payload(rows, self._fragments_by_id),
+            )
+        except DeepSeekResponseError as exc:
+            if "truncated" not in str(exc).casefold():
+                raise
+            if len(rows) == 1:
+                return {}  # A single truncated atom stays incomplete.
+            middle = len(rows) // 2
+            return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
+        result = split_reply(reply, [atom.id for atom, _, _ in rows])
+        for atom, candidates, context in rows:
+            decision = result.get(atom.id)
+            if (decision is not None and decision["role"] in {"metadata", "context"}
+                    and technical_content(atom.text)):
+                # Do not silently skip an obligation. Existing missing-row
+                # handling retries this atom alone once; repeated failure
+                # remains unreviewed and available to targeted/audit search.
+                diagnostics.record("matching.role_rejected", atom_id=atom.id,
+                                   proposed_role=decision["role"],
+                                   reason="technical_content")
+                del result[atom.id]
+                continue
+            if len(rows) <= 1 or not decision or not decision["links"]:
+                continue
+            # A row whose every proposed link references a foreign ID or a
+            # non-existent quote is a failed attempt, not a negative finding.
+            # Do not discard any usable proposal or retry unrelated atoms.
+            allowed = {item["requirement_id"]: item for item in [*candidates, *context]}
+            def has_usable_quote(proposal):
+                if not isinstance(proposal, dict):
+                    return False
+                candidate = allowed.get(str(proposal.get("requirement_id") or ""))
+                tu_quote, znp_quote = proposal.get("tu_quote"), proposal.get("znp_quote")
+                if (candidate is None or proposal.get("relation") not in {"supports", "partial", "conflicts"}
+                        or not isinstance(tu_quote, str) or not isinstance(znp_quote, str)):
+                    return False
+                # Preliminary containment only. The normal source-provenance
+                # and engineering validators still run in the coordinator.
+                return tool_validate_quotes(candidate["text"], tu_quote, atom.text, znp_quote)["is_valid"]
+            if not any(has_usable_quote(proposal) for proposal in decision["links"]):
+                diagnostics.record("matching.row_rejected", atom_id=atom.id,
+                                   reason="all_proposals_invalid",
+                                   proposed_links=len(decision["links"]))
+                del result[atom.id]
+        return result
 
     def _judge_targeted(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
@@ -322,6 +377,7 @@ class ZnPFirstAgent:
         proposal: dict[str, Any], similarity: float,
         rejection_counts: Counter[str] | None = None,
         *, fragments_by_id=None, znp_document_id: str | None = None,
+        review_only: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         relation = proposal.get("relation")
         if relation not in {"supports", "conflicts", "partial"}:
@@ -377,9 +433,32 @@ class ZnPFirstAgent:
                     else "znp_quote_not_in_source"
                 ] += 1
             return None
+        def source_field(source, name):
+            if isinstance(source, dict):
+                return source.get(name)
+            return getattr(source, name, None)
+
+        def keep_for_review(reason):
+            # The quotes passed provenance checks. A semantic heuristic may
+            # block automatic approval, but must not hide a real source pair.
+            if review_only is not None:
+                review_only.append({
+                    "link_id": f"{requirement.id}:{atom.id}",
+                    "atom_id": atom.id, "clause_number": atom.clause_number,
+                    "atom_text": atom.text, "tu_quote": tu_quote, "quote": znp_quote,
+                    "fragment_id": source_field(znp_source, "fragment_id"),
+                    "page": source_field(znp_source, "page"),
+                    "tu_fragment_id": source_field(tu_source, "fragment_id"),
+                    "tu_page": source_field(tu_source, "page"),
+                    "relation": "partial", "proposed_relation": proposal["relation"],
+                    "reasoning": str(proposal.get("reasoning") or ""),
+                    "review_reason": reason, "review_only": True,
+                })
+
         if is_table_metadata(requirement.text) or is_table_metadata(znp_quote):
             if rejection_counts is not None:
                 rejection_counts["structural_metadata_not_obligation"] += 1
+            keep_for_review("structural_metadata_not_obligation")
             return None
         # A reference to a table is not evidence of any particular function.
         # Do not enumerate the four abbreviations from the demo.
@@ -399,6 +478,7 @@ class ZnPFirstAgent:
                     and not _EQUIPMENT_DESIGNATION_RE.search(znp_quote))):
             if rejection_counts is not None:
                 rejection_counts['insufficient_obligation_evidence'] += 1
+            keep_for_review("insufficient_obligation_evidence")
             return None
         if _identity_names_only(znp_quote):
             # Identification can prove identification itself, not an address,
@@ -411,11 +491,8 @@ class ZnPFirstAgent:
             if not _identity_names_only(identification):
                 if rejection_counts is not None:
                     rejection_counts["insufficient_obligation_evidence"] += 1
+                keep_for_review("insufficient_obligation_evidence")
                 return None
-        def source_field(source, name):
-            if isinstance(source, dict):
-                return source.get(name)
-            return getattr(source, name, None)
         raw_confidence = proposal.get("confidence")
         model_confidence_available = False
         try:
@@ -485,10 +562,19 @@ class ZnPFirstAgent:
         search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
         validation_ms = 0.0
+        manual_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        manual_rankings: dict[str, dict[str, float]] = defaultdict(dict)
+
+        def remember_candidate(requirement_id, atom_id, score):
+            if self.grouped_matching:
+                ranked = manual_rankings[requirement_id]
+                ranked[atom_id] = max(ranked.get(atom_id, 0.0), float(score))
         def validate_link(*args, **kwargs):
             nonlocal validation_ms
             started = time.perf_counter()
             try:
+                if self.grouped_matching:
+                    kwargs["review_only"] = manual_evidence[args[1].id]
                 return self._validated_link(*args, **kwargs)
             finally:
                 validation_ms += (time.perf_counter()-started)*1000
@@ -524,7 +610,76 @@ class ZnPFirstAgent:
         if progress_callback:
             progress_callback("verifying", 0, len(znp_clauses), None)
 
+        group_stats = {"requests_planned": 0, "atoms_batched": 0,
+                       "candidate_entries": 0, "unique_candidates": 0,
+                       "atomic_retries": 0, "sections": 0,
+                       "context_splits": 0, "output_splits": 0,
+                       "oversized_atoms": 0}
+
+        def grouped_inputs():
+            # Ranking and context expansion remain per atom, in source order.
+            # Only the model requests are grouped and run in parallel.
+            def prepared_groups():
+                for section in section_groups(znp_clauses, self._fragments_by_id):
+                    group_stats["sections"] += 1
+                    pending = []
+                    rows = []
+                    for atom in section:
+                        page, ranking = retriever.prepare(atom)
+                        candidates = page["candidates"]
+                        context, _ = retriever.matching_context(candidates)
+                        row = (atom, candidates, context)
+                        reason = fit_reason([*rows, row], self._fragments_by_id)
+                        if rows and reason:
+                            group_stats["context_splits" if reason == "context_budget"
+                                        else "output_splits"] += 1
+                            yield pending, rows
+                            pending, rows = [], []
+                            reason = fit_reason([row], self._fragments_by_id)
+                        if reason:
+                            group_stats["oversized_atoms"] += 1
+                            yield [(atom, page, ranking)], []
+                        else:
+                            pending.append((atom, page, ranking))
+                            rows.append(row)
+                    if pending:
+                        yield pending, rows
+
+            def submit(pool, entries, rows):
+                future = None
+                if rows and model_available:
+                    group_stats["requests_planned"] += 1
+                    group_stats["atoms_batched"] += len(rows)
+                    ids = [item["requirement_id"] for _, candidates, context in rows
+                           for item in [*candidates, *context]]
+                    group_stats["candidate_entries"] += len(ids)
+                    group_stats["unique_candidates"] += len(set(ids))
+                    future = pool.submit(copy_context().run, self._judge_group, rows)
+                return entries, future
+
+            def completed_wave(wave):
+                # Full and final partial waves must use the same result adapter.
+                # Wait before the coordinator publishes progress or touches the DB.
+                wait([future for _, future in wave if future is not None])
+                for batch, future in wave:
+                    for atom, page, ranking in batch:
+                        reply = AtomReply(future, atom.id, len(batch)) if future is not None else None
+                        yield atom, page, ranking, reply
+
+            with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
+                wave = []
+                for entries, rows in prepared_groups():
+                    wave.append(submit(pool, entries, rows))
+                    if len(wave) == self.parallelism:
+                        yield from completed_wave(wave)
+                        wave = []
+                if wave:
+                    yield from completed_wave(wave)
+
         def matching_inputs():
+            if self.grouped_matching:
+                yield from grouped_inputs()
+                return
             # Ranking, embedding and DB-facing progress stay in the coordinator.
             # Only independent first-batch model calls run concurrently.
             if self.parallelism == 1:
@@ -595,6 +750,8 @@ class ZnPFirstAgent:
                 "clause_number": candidate["clause_number"],
                 "similarity_score": candidate["similarity_score"],
             } for candidate in page["candidates"]]
+            for candidate in page["candidates"]:
+                remember_candidate(candidate["requirement_id"], atom.id, candidate["similarity_score"])
             batches = 0
             while page["candidates"] and batches < self.max_batches:
                 if (prefetched is None and hasattr(self.ai, "phase_exhausted")
@@ -608,7 +765,7 @@ class ZnPFirstAgent:
                 candidates = page["candidates"]
                 if not model_available and prefetched is None:
                     break
-                if len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates):
+                if not self.grouped_matching and (len(atom.text) > 10000 or any(len(c["text"]) > 10000 for c in candidates)):
                     atom_trace["steps"].append({
                         "tool": "context_limit",
                         "reason": "An oversized source was not truncated for a compliance verdict",
@@ -617,6 +774,16 @@ class ZnPFirstAgent:
                 # Expand around the highest-ranked TU clauses while preserving
                 # distinct IDs; neighboring requirements are evidence candidates too.
                 context, candidate_by_id = retriever.matching_context(candidates)
+                for rid, candidate in candidate_by_id.items():
+                    remember_candidate(rid, atom.id, candidate.get("similarity_score", 0.0))
+                if self.grouped_matching and prefetched is None and fit_reason(
+                    [(atom, candidates, context)], self._fragments_by_id,
+                ):
+                    atom_trace["steps"].append({
+                        "tool": "context_limit",
+                        "reason": "Grouped source exceeds the configured context budget; no truncation",
+                    })
+                    break
                 diagnostics.record(
                     "matching.batch.begin", atom_index=number, batch=batches,
                     candidate_count=len(candidates), context_count=len(context),
@@ -626,6 +793,12 @@ class ZnPFirstAgent:
                     if prefetched is not None:
                         future, prefetched = prefetched, None
                         reply = future.result()
+                        if reply is None and future.group_size > 1:
+                            # Retry only the omitted atom, using the compact format.
+                            group_stats["atomic_retries"] += 1
+                            reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
+                    elif self.grouped_matching:
+                        reply = self._judge_group([(atom, candidates, context)]).get(atom.id)
                     else:
                         reply = self._judge(atom, candidates, context)
                 except DeepSeekError as exc:
@@ -659,6 +832,11 @@ class ZnPFirstAgent:
                     })
                     break
                 atom_trace["model_checked"] = True
+                if (self.grouped_matching and isinstance(reply.get("role"), str)
+                        and reply["role"] in {"technical", "context", "metadata", "uncertain"}
+                        and isinstance(reply.get("role_reason"), str)):
+                    atom_trace["model_role"] = reply["role"]
+                    atom_trace["model_role_reason"] = reply["role_reason"][:500]
                 # A valid model response is still AI analysis when it concludes
                 # that no match exists; it must not be counted as local fallback.
                 for rid in candidate_by_id:
@@ -702,7 +880,10 @@ class ZnPFirstAgent:
                     batch=batches, accepted=added, total_rejected=sum(rejected.values()),
                     rejection_reasons=dict(rejected),
                 )
-                if sum(rejected.values()) >= 12 and accepted_total == 0:
+                structural_rejections = sum(count for key, count in rejected.items()
+                                            if key not in {"structural_metadata_not_obligation",
+                                                           "insufficient_obligation_evidence"})
+                if (structural_rejections if self.grouped_matching else sum(rejected.values())) >= 12 and accepted_total == 0:
                     stopped_due_to_invalid_evidence = True
                     model_available = False
                     model_error = (
@@ -732,10 +913,15 @@ class ZnPFirstAgent:
                 atom_trace["outcome"] = "model_error"
             elif "matching_budget" in step_tools:
                 atom_trace["outcome"] = "request_limit"
+            elif "context_limit" in step_tools:
+                atom_trace["outcome"] = "context_limit"
             elif "invalid_response" in step_tools:
                 atom_trace["outcome"] = "invalid_response"
             elif atom_trace["proposed_links"]:
                 atom_trace["outcome"] = "rejected_links"
+            elif atom_trace.get("model_role") in {"metadata", "context"} and atom_trace["model_checked"]:
+                # Still searchable by targeted retrieval and independent audit.
+                atom_trace["outcome"] = "nontechnical_reviewed"
             elif atom_trace["model_checked"]:
                 atom_trace["outcome"] = "no_links"
             elif not page["candidates"]:
@@ -788,6 +974,9 @@ class ZnPFirstAgent:
                     and entry.get("scope_consistent", True)]
 
         def coverage_for(requirement, evidence):
+            if self.grouped_matching:
+                return assess_grouped_coverage(requirement, obligations[requirement.id],
+                                               evidence, self.ai)
             return [assess_coverage(requirement, obligation, evidence, self.ai)
                     for obligation in obligations[requirement.id]]
 
@@ -903,6 +1092,9 @@ class ZnPFirstAgent:
                     else:
                         selected, targeted_candidates_total = select_targeted(requirement, gap_queries)
                     targeted_candidates_count = len(selected)
+                    for candidate in selected:
+                        remember_candidate(requirement.id, candidate["clause_id"],
+                                           candidate["similarity_score"])
                     diagnostics.record(
                         "targeted.candidates_selected",
                         tu_sha=diagnostics.sha(requirement.id),
@@ -1166,7 +1358,7 @@ class ZnPFirstAgent:
                         continue
                     trace = traces_by_atom[atom_id]
                     trace["steps"].append({"tool": "audit_uncertain"})
-                    if trace["outcome"] == "no_links":
+                    if trace["outcome"] in {"no_links", "nontechnical_reviewed"}:
                         trace["outcome"] = "audit_uncertain"
             elif selected:
                 pending_count += len(selected)
@@ -1209,9 +1401,25 @@ class ZnPFirstAgent:
                     "search_score": link.get("search_score"),
                     "tu_quote": link["tu_quote"],
                     "znp_quote": link["quote"],
+                    "fragment_id": link.get("fragment_id"),
+                    "tu_fragment_id": link.get("tu_fragment_id"),
                     "reasoning": link.get("reasoning", ""),
                 })
             audit_link_counts.update(link["atom_id"] for link in audits[requirement.id]["confirmed"])
+
+        # Separate manual leads from accepted evidence. Duplicated proposals
+        # are collapsed, and a later valid match supersedes the earlier lead.
+        manual_by_atom = defaultdict(list)
+        for requirement in tu_requirements:
+            unique = {entry["link_id"]: entry for entry in manual_evidence[requirement.id]
+                      if (entry["atom_id"], requirement.id) not in seen}
+            manual_evidence[requirement.id] = list(unique.values())
+            for entry in unique.values():
+                manual_by_atom[entry["atom_id"]].append({
+                    **entry, "tu_requirement_id": requirement.id,
+                    "tu_clause_number": requirement.clause_number,
+                    "tu_text": requirement.text,
+                })
 
         obligation_rows = [
             row
@@ -1274,6 +1482,7 @@ class ZnPFirstAgent:
                 # Rechecking the concatenated text of different objects as one
                 # parameter set incorrectly rejects valid compound requirements.
                 and not conflicts
+                and not manual_evidence[requirement.id]
                 and audit["complete"]
                 and all(row.get("checked", False) for row in obligation_checks)
                 # Only selected evidence can establish coverage. Warnings on
@@ -1288,7 +1497,7 @@ class ZnPFirstAgent:
                 # contradiction. Leave semantically plausible opposition
                 # for explicit review rather than silently accepting it.
                 and not any(entry.get("proposed_relation") == "conflicts"
-                            and entry.get("scope_consistent", True)
+                            and (self.grouped_matching or entry.get("scope_consistent", True))
                             for entry in matches)
             )
             status = RequirementStatus.fulfilled if complete else RequirementStatus.needs_review
@@ -1297,6 +1506,8 @@ class ZnPFirstAgent:
             elif audit["uncertain_atom_ids"] or audit["unreviewed_count"]:
                 remaining_audit = len(audit["uncertain_atom_ids"]) + audit["unreviewed_count"]
                 reason = f"Контроль противоречий не завершён ({remaining_audit} кандидатов)."
+            elif manual_evidence[requirement.id]:
+                reason = "Есть дословные цитаты, смысл которых автоматическая проверка не подтвердила; требуется решение инженера."
             elif complete:
                 reason = f"Все {len(obligation_checks)} обязательных условия ТУ подтверждены и проверены."
             elif requirement.id in incomplete_targeted_requirements:
@@ -1304,10 +1515,28 @@ class ZnPFirstAgent:
             else:
                 remaining = sum(row["status"] != "fulfilled" for row in obligation_checks)
                 reason = f"Не подтверждено условий ТУ: {remaining} из {len(obligation_checks)}."
+            # Ranking is only a navigation aid for the engineer. Never treat
+            # these candidates as evidence, a compliance decision, or absence.
+            unresolved_leads = []
+            if not complete and self.grouped_matching:
+                disputed = {entry["atom_id"] for entry in manual_evidence[requirement.id]}
+                for aid, score in sorted(manual_rankings[requirement.id].items(),
+                                         key=lambda pair: pair[1], reverse=True):
+                    if (aid, requirement.id) in seen or aid in disputed:
+                        continue
+                    candidate = znp_by_id[aid]
+                    unresolved_leads.append({
+                        "atom_id": aid, "clause_number": candidate.clause_number,
+                        "text": candidate.text, "fragment_id": candidate.fragment_id,
+                        "sources": candidate.sources, "search_score": score,
+                    })
             details = {
                 "version": 3,
                 "pipeline": "znp_first_conservative",
                 "matches": matches + audit["confirmed"],
+                "review_only_matches": manual_evidence[requirement.id],
+                "manual_candidates": unresolved_leads[:6],
+                "manual_candidates_total": len(unresolved_leads),
                 "obligations": [row.as_dict() for row in obligations[requirement.id]],
                 "obligation_coverage": obligation_checks,
                 "local_obligations_covered": all_obligations_covered(obligation_checks),
@@ -1389,6 +1618,8 @@ class ZnPFirstAgent:
                     "targeted_checked": atom.id in targeted_checked_atoms,
                     "audit_checked": atom.id in audited_atom_ids,
                     "outcome": "accepted_links" if atom.id in linked_atom_ids else trace["outcome"],
+                    "model_role": trace.get("model_role"),
+                    "model_role_reason": trace.get("model_role_reason"),
                     "candidates": trace["candidates"],
                     "search_channels": trace["steps"][0].get("channels", []) if trace["steps"] else [],
                     "proposed_links": trace["proposed_links"],
@@ -1397,7 +1628,7 @@ class ZnPFirstAgent:
                     "independent_conflict_links": audit_link_counts[atom.id],
                     "error": next((step.get("reason") for step in reversed(trace["steps"])
                                    if step["tool"] in {"llm_fallback", "invalid_response",
-                                                       "matching_budget", "targeted_error",
+                                                       "matching_budget", "context_limit", "targeted_error",
                                                        "targeted_budget", "targeted_invalid_response",
                                                        "audit_error"}), None),
                     "candidates_count": (
@@ -1405,8 +1636,11 @@ class ZnPFirstAgent:
                         if trace["steps"] else 0
                     ),
                     "links": atom_links.get(atom.id, []),
+                    "review_only_matches": manual_by_atom.get(atom.id, []),
                 } for atom, trace in zip(search_clauses, traces)],
                 "matching_limit_reached": matching_limited,
+                "primary_matching_mode": "grouped" if self.grouped_matching else "atomic",
+                "grouped_matching": group_stats if self.grouped_matching else None,
                 "primary_parallelism": self.parallelism,
                 "coverage_parallelism": self.parallelism,
                 "audit_parallelism": self.parallelism,

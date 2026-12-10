@@ -159,7 +159,7 @@ const titles: Record<Operation['kind'],string> = {
   normative_check: 'Проверка нормативов',
   comparison: 'Сверка ТУ и ЗнП',
   comparison_batch: 'Пакетная сверка документов',
-  comparison_atom_recheck: 'Повторная проверка одного ЗнП',
+  comparison_atom_recheck: 'Повторная проверка положения ЗнП',
 }
 
 function StatusIcon({status}: {status: Operation['status']}) {
@@ -183,9 +183,9 @@ type ComparisonProgressData = {
 const comparisonSteps = [
   {stage:'reading', label:'Разбор документов'},
   {stage:'embedding', label:'Поиск соответствий'},
-  {stage:'verifying', label:'Поиск связей ЗнП → ТУ'},
-  {stage:'coverage', label:'Проверка покрытия и обратный поиск'},
-  {stage:'audit', label:'Аудит противоречий'},
+  {stage:'verifying', label:'Сопоставление положений ЗнП с ТУ'},
+  {stage:'coverage', label:'Подтверждение условий ТУ и дополнительный поиск'},
+  {stage:'audit', label:'Проверка возможных противоречий'},
   {stage:'persisting', label:'Формирование замечаний'},
   {stage:'snapshot', label:'Сохранение результата'},
 ]

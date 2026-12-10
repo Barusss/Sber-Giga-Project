@@ -1,3 +1,4 @@
+import {phaseLabel,reasonLabel,blockLabel} from './uiLabels'
 export type AnalysisTrace = {
   tu_source_coverage?: {complete: boolean; unclassified_count: number|null; total_fragments?: number; downgraded_fulfilled?: number; review_hint_counts?: Record<string, number>; verdict_policy?: string; model_reviewed_count?: number; remaining_unreviewed_count?: number; remaining_unreviewed_fragment_ids?: string[]; unclassified_fragment_ids?: string[]}
   source_coverage?: {
@@ -29,6 +30,8 @@ export type AnalysisTrace = {
     degraded: boolean
   }
   degraded?: boolean
+  primary_matching_mode?: 'atomic'|'grouped'
+  grouped_matching?: {requests_planned:number; atoms_batched:number; candidate_entries:number; unique_candidates:number; atomic_retries:number; sections?:number; context_splits?:number; output_splits?:number; oversized_atoms?:number}|null
   ai_evaluated_requirements?: number
   proposed_links?: number
   validated_links?: number
@@ -69,6 +72,8 @@ export type AnalysisTrace = {
     context_sources?: Array<{fragment_id:string; text:string; page?:number|null}>
     warnings?: string[]
     model_checked: boolean
+    model_role?: 'technical'|'context'|'metadata'|'uncertain'|null
+    model_role_reason?: string|null
     outcome?: string
     targeted_checked?: boolean
     audit_checked?: boolean
@@ -80,6 +85,11 @@ export type AnalysisTrace = {
     independent_conflict_links?: number
     rejected_links?: Record<string,number>
     error?: string|null
+    review_only_matches?: Array<{
+      link_id:string; tu_requirement_id:string; tu_clause_number:string; tu_text:string;
+      tu_quote:string; quote:string; fragment_id?:string|null; tu_fragment_id?:string|null;
+      proposed_relation:string; reasoning:string; review_reason:string
+    }>
     links: Array<{
       tu_requirement_id: string
       tu_clause_number: string
@@ -90,6 +100,8 @@ export type AnalysisTrace = {
       search_score?: number|null
       tu_quote: string
       znp_quote: string
+      fragment_id?:string|null
+      tu_fragment_id?:string|null
       reasoning?: string
     }>
   }>
@@ -186,9 +198,9 @@ export function AnalysisFallbackNotice({trace, items}: {
   if (!trace?.degraded && fallbackCount === 0 && !noValidatedLinks && missingSources === 0) return null
   const reasons = discoveredCauses(trace)
   const title = missingSources > 0
-    ? 'Полнота исходного ЗнП структурно не подтверждена'
+    ? 'Не все фрагменты ЗнП удалось проверить'
     : noValidatedLinks
-      ? 'DeepSeek предложил связи, но ни одна не прошла проверку цитат'
+      ? 'Модель предложила соответствия, но ни одно не принято как доказательство'
       : trace?.degraded
         ? 'Результат содержит ограничения проверки'
         : 'Часть требований не проходила анализ ИИ'
@@ -198,9 +210,9 @@ export function AnalysisFallbackNotice({trace, items}: {
     {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы по отдельным требованиям не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.
-      Не получили подтверждённой роли при извлечении: <strong>{missingSources}</strong>.
+      Неясно, содержат ли требования: <strong>{missingSources}</strong>.
       Они могут содержать требования, параметры или исключения.
-      Роли дополнительно оценены моделью: {trace?.source_coverage?.model_reviewed_count ?? 0}.
+      Назначение фрагментов дополнительно проверено моделью: {trace?.source_coverage?.model_reviewed_count ?? 0}.
       {trace?.source_coverage?.verdict_policy === 'local_evidence_only'
         ? ' Подтверждения отдельных требований сохранены; полнота документа не доказана.'
         : <> Автоматические «Соответствуют» понижены до «Требуют рассмотрения»:
@@ -208,16 +220,16 @@ export function AnalysisFallbackNotice({trace, items}: {
       {' '}Для проверки откройте отчёт аудита исходных фрагментов.
     </p>}
     {missingSources > 0 && <details>
-      <summary>Распределение непроверенных фрагментов</summary>
+      <summary>Виды непроверенных фрагментов</summary>
       <p>{Object.entries(trace?.source_coverage?.unclassified_by_block_type || {})
-        .map(([name, count]) => `${name}: ${count}`).join('; ')}</p>
+        .map(([name, count]) => `${blockLabel(name)}: ${count}`).join('; ')}</p>
       {(trace?.source_coverage?.review_hint_counts?.normative_reference_candidate ?? 0) > 0 &&
         <p>Возможные библиографические записи:
           {trace?.source_coverage?.review_hint_counts?.normative_reference_candidate}.
           Их применимость ещё не подтверждена, и они остаются непроверенными.</p>}
     </details>}
-    {trace?.source_recovery && <p>Дополнительная оценка ролей: {trace.source_recovery.reviewed} из {trace.source_recovery.planned}.
-      Восстановлены положения ТУ: {trace.source_recovery.recovered_tu}, ЗнП: {trace.source_recovery.recovered_znp}.
+    {trace?.source_recovery && <p>Дополнительная проверка назначения фрагментов: {trace.source_recovery.reviewed} из {trace.source_recovery.planned}.
+      Дополнительно найдены требования ТУ: {trace.source_recovery.recovered_tu}, ЗнП: {trace.source_recovery.recovered_znp}.
       Дополнительные фрагменты ЗнП в поиске: {trace.source_recovery.secondary_znp}.</p>}
     <p>ИИ рассматривал: {modelCount} из {items.length} требований.
       Без завершённой смысловой проверки: {fallbackCount}.
@@ -227,20 +239,20 @@ export function AnalysisFallbackNotice({trace, items}: {
       <summary>Расход запросов и проверка доказательств</summary>
       <p>Выполнено запросов к DeepSeek: {trace.llm_usage.model_calls_total} из лимита {trace.llm_usage.model_calls_limit}.
         Запросы по этапам: {Object.entries(trace.llm_usage.attempted_by_phase).map(
-          ([name, count]) => `${name}: ${count}`
+          ([name, count]) => `${phaseLabel(name)}: ${count}`
         ).join('; ') || 'нет'}.</p>
       <p>Ответов от DeepSeek: {Object.values(trace.llm_usage.responses_by_phase).reduce((a, b) => a + b, 0)}.
-        Основной и дополнительный поиск предложили связей: {trace.proposed_links ?? 0}.
-        Проверено цитатами: {trace.validated_links ?? 0}.</p>
+        Модель предложила сопоставлений: {trace.proposed_links ?? 0}.
+        Принято после проверки доказательств: {trace.validated_links ?? 0}.</p>
       {Object.keys(trace.llm_usage.errors_by_phase || {}).length > 0 &&
         <p>Ошибки запросов по этапам: {Object.entries(trace.llm_usage.errors_by_phase).map(
           ([name, count]) => `${name}: ${count}`
         ).join('; ')}.</p>}
       {(trace.independent_conflict_links ?? 0) > 0 &&
-        <p>Дополнительно подтверждено противоречий независимой проверкой: {trace.independent_conflict_links}.</p>}
+        <p>Дополнительно найдено возможных противоречий: {trace.independent_conflict_links}.</p>}
       {trace.rejected_links && Object.keys(trace.rejected_links).length > 0 &&
         <p>Причины отклонения: {Object.entries(trace.rejected_links).map(
-          ([reason, count]) => `${reason}: ${count}`
+          ([reason, count]) => `${reasonLabel(reason)}: ${count}`
         ).join('; ')}.</p>}
       {(trace.llm_usage.limit_reached || trace.targeted_limit_reached) &&
         <p>Лимит запросов достигнут: оставшиеся условия требуют проверки.
@@ -265,7 +277,7 @@ export function AnalysisFallbackNotice({trace, items}: {
 }
 
 function scoreHint(method?:string|null, scope: 'link'|'requirement' = 'requirement'): string {
-  if (scope === 'link' && method === 'llm') return 'Оценка конкретной связи ЗнП → ТУ, возвращённая DeepSeek. Цитаты проверены на принадлежность исходным документам, но оценка не является статистической вероятностью достоверности. Статус связи может быть частичным даже при высокой оценке.'
+  if (scope === 'link' && method === 'llm') return 'Оценка конкретной связи ЗнП → ТУ, возвращённая DeepSeek. Цитаты проверены на принадлежность исходным документам, но оценка не является статистической вероятностью достоверности. Подтверждение может быть частичным даже при высокой оценке.'
   if (method === 'llm') return 'Оценка ИИ для подтверждённого требования ТУ. Если итоговая проверка условий не завершена, числовой оценки нет. Процент не является статистической вероятностью.'
   if (method === 'deterministic') return 'Показатель текстового поиска, не оценка DeepSeek. Он не означает подтверждённого выполнения требования.'
   return 'Метод оценки не указан; показатель нельзя интерпретировать как уверенность ИИ.'
@@ -279,13 +291,13 @@ export function AnalysisConfidence({method, score, scope = 'requirement'}: {
   const isLLM = method === 'llm'
   const isSearch = method === 'deterministic'
   const label = isLLM
-    ? scope === 'link' ? 'Оценка связи ИИ' : 'Оценка ИИ'
+    ? scope === 'link' ? 'Оценка сопоставления моделью' : 'Оценка ИИ'
     : isSearch ? 'Сходство текста' : 'Оценка проверки'
   const valid = typeof score === 'number' && Number.isFinite(score)
   const percent = valid ? Math.round(Math.min(1,Math.max(0,score))*100) : null
   return <div className="workspace-analysis-metrics">
     <span className={'workspace-analysis-method '+(isLLM ? 'llm' : 'local')}>
-      {isLLM ? 'ИИ-агент' : isSearch ? 'Поиск и проверка правил' : 'Метод не указан'}
+      {isLLM ? 'Проверка моделью' : isSearch ? 'Поиск и проверка алгоритмом' : 'Метод не указан'}
     </span>
     <div className="workspace-score" title={scoreHint(method, scope)}>
       <span>{label}</span>
@@ -306,8 +318,8 @@ export function AnalysisScoreExplanation() {
       для конкретной пары положений. Сервер отдельно проверяет цитаты, объекты и
       параметры; поэтому даже высокая оценка может сопровождаться статусом
       «частичное соответствие». Это не вероятность правильности.</p>
-    <p><strong>Оценка ИИ (ТУ)</strong> — итоговый показатель подтверждённого требования.
-      Если проверка покрытия не завершена, вместо ложных 0% показываем отсутствие
+    <p><strong>Оценка моделью требования ТУ</strong> — итоговый показатель подтверждённого требования.
+      Если подтверждение всех условий не завершено, вместо ложных 0% показываем отсутствие
       данных. Оценка одной связи и итог по всему требованию — разные показатели.</p>
     <p><strong>Сходство текста</strong> — показатель поиска пунктов ЗнП по требованию ТУ.
       Даже высокий процент не доказывает смыслового соответствия.

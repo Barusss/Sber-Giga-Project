@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from starlette.datastructures import Headers
 
 from app.core.config import settings
+from app.ai import diagnostics
 from app.core.db import SessionLocal, get_db
 from app.core.models import (
     ComparisonPair, ComparisonRun, ComparisonAtomReview, ComparisonLLMCheckpoint,
@@ -121,6 +122,8 @@ def _update(db: Session, job_id: str, *, status: str | None = None,
         job.completed_at = now()
     job.updated_at = now()
     db.commit()
+    diagnostics.record("operation.progress", job_id=job_id, status=status,
+                       stage=stage, current=current, total=total)
 
 
 def _cancelled(db: Session, job_id: str) -> bool:
@@ -136,6 +139,9 @@ def _run_upload(db: Session, job: OperationJob) -> dict:
             message="Извлечение текста и распознавание сканированных страниц")
     data = path.read_bytes()
     blocks = extract_blocks(data, params["suffix"])
+    diagnostics.record("document.parsed", blocks=len(blocks),
+                       pages=max((block.page for block in blocks), default=0),
+                       ocr_blocks=sum(block.extraction_method == "ocr" for block in blocks))
     if _cancelled(db, job.id):
         raise _JobCancelled()
     _update(db, job.id, stage="indexing",
@@ -204,8 +210,8 @@ COMPARISON_STAGES = {
     "preparing": "Формирование перечня требований ТУ",
     "embedding": "Подготовка поиска соответствий ЗнП → ТУ",
     "verifying": "Сопоставление положений ЗнП с требованиями ТУ",
-    "coverage": "Проверка покрытия требований ТУ и дополнительный поиск",
-    "audit": "Аудит противоречий ТУ и ЗнП",
+    "coverage": "Подтверждение условий ТУ и дополнительный поиск",
+    "audit": "Проверка возможных противоречий ТУ и ЗнП",
     "persisting": "Формирование и сохранение замечаний",
     "snapshot": "Сохранение результата в историю",
 }
@@ -254,6 +260,8 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
                 "current_clause": clause_number,
                 "remaining_seconds": estimate,
             }
+            diagnostics.record("comparison.progress", pair_id=pair_id, stage=stage,
+                               current=current, total=total, clause_number=clause_number)
             message = COMPARISON_STAGES[stage]
             with SessionLocal() as control_db:
                 control = control_db.get(OperationJob, job.id)
@@ -264,9 +272,9 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
             if stage == "verifying" and clause_number:
                 message = f"Анализ положения ЗнП {clause_number}"
             elif stage == "coverage" and clause_number:
-                message = f"Покрытие и обратный поиск ТУ {clause_number}"
+                message = f"Проверка условий ТУ {clause_number}"
             elif stage == "audit" and clause_number:
-                message = f"Аудит требования ТУ {clause_number}"
+                message = f"Проверка противоречий по ТУ {clause_number}"
             # Independent short transaction: the analysis session may hold a
             # project lock and uncommitted findings. Never commit that session
             # just to publish progress or silently persist partial analysis.
@@ -369,42 +377,56 @@ def _worker(job_id: str):
         if not claimed.rowcount:
             return
         job = db.get(OperationJob, job_id)
-        try:
-            if job.kind == "upload":
-                result = _run_upload(db, job)
-            elif job.kind == "normative_extract":
-                result = _run_extract(db, job)
-            elif job.kind == "normative_check":
-                result = _run_check(db, job)
-            elif job.kind == "comparison_atom_recheck":
-                result = _run_atom_recheck(db, job)
-            else:
-                result = _run_comparisons(db, job)
-            _update(db, job_id, status="completed", stage="complete",
-                    message="Операция завершена", result=result)
-        except _JobCancelled:
-            db.rollback()
-            _update(db, job_id, status="cancelled", stage="cancelled",
-                    message="Операция остановлена")
-        except ComparisonCancelled:
-            db.rollback()
-            _update(db, job_id, status="cancelled", stage="cancelled",
-                    message="Операция остановлена, чекпоинты сохранены")
-        except ComparisonPause as exc:
-            db.rollback()
-            label = str(exc) or "Операция приостановлена"
-            stage = "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused"
-            _update(db, job_id, status="paused", stage=stage,
-                    message="Прогресс сохранён. Можно продолжить.", error=label)
-        except Exception as exc:
-            logger.exception("Background operation failed: %s", job_id)
-            db.rollback()
-            message = exc.detail if isinstance(exc, HTTPException) else str(exc)
-            _update(db, job_id, status="failed", stage="error",
-                    message="Операция завершилась с ошибкой", error=str(message))
-        finally:
-            if job.kind == "upload":
-                Path(job.params["upload_path"]).unlink(missing_ok=True)
+        with diagnostics.operation_trace(
+            job.project_id, job.kind, job_id=job.id,
+            document_id=job.params.get("document_id"),
+        ):
+            diagnostics.capture("operation", "request", {
+                "kind": job.kind,
+                **{key: job.params[key] for key in (
+                    "document_id", "pair_ids", "filename", "kind", "refresh",
+                    "test_mode", "run_id", "atom_id", "allow_incomplete_sources",
+                ) if key in job.params},
+            })
+            diagnostics.record("operation.progress", status="running", stage="starting")
+            try:
+                if job.kind == "upload":
+                    result = _run_upload(db, job)
+                elif job.kind == "normative_extract":
+                    result = _run_extract(db, job)
+                elif job.kind == "normative_check":
+                    result = _run_check(db, job)
+                elif job.kind == "comparison_atom_recheck":
+                    result = _run_atom_recheck(db, job)
+                else:
+                    result = _run_comparisons(db, job)
+                diagnostics.capture("operation", "response", result)
+                _update(db, job_id, status="completed", stage="complete",
+                        message="Операция завершена", result=result)
+            except _JobCancelled:
+                db.rollback()
+                _update(db, job_id, status="cancelled", stage="cancelled",
+                        message="Операция остановлена")
+            except ComparisonCancelled:
+                db.rollback()
+                _update(db, job_id, status="cancelled", stage="cancelled",
+                        message="Операция остановлена, полученные ответы сохранены")
+            except ComparisonPause as exc:
+                db.rollback()
+                label = str(exc) or "Операция приостановлена"
+                stage = "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused"
+                _update(db, job_id, status="paused", stage=stage,
+                        message="Прогресс сохранён. Можно продолжить.", error=label)
+            except Exception as exc:
+                diagnostics.record("operation.error", error_type=type(exc).__name__)
+                logger.exception("Background operation failed: %s", job_id)
+                db.rollback()
+                message = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                _update(db, job_id, status="failed", stage="error",
+                        message="Операция завершилась с ошибкой", error=str(message))
+            finally:
+                if job.kind == "upload":
+                    Path(job.params["upload_path"]).unlink(missing_ok=True)
 
 
 def _enqueue(db: Session, project_id: str, kind: str, params: dict) -> OperationJob:
@@ -546,7 +568,7 @@ def cancel_operation(project_id: str, job_id: str, db: Session = Depends(get_db)
         job.status = "cancelled"
         job.pause_requested = False
         job.cancel_requested = True
-        job.message = "Операция остановлена, чекпоинты сохранены"
+        job.message = "Операция остановлена, полученные ответы сохранены"
         job.completed_at = now()
         db.commit()
     elif job.status in ACTIVE and not job.cancel_requested:

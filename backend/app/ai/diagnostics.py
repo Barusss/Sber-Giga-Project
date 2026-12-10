@@ -17,10 +17,12 @@ from dataclasses import dataclass
 from functools import wraps
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, Iterator
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+_append_lock = Lock()
 
 
 @dataclass(frozen=True)
@@ -59,9 +61,11 @@ def _append_json(path: Path, data: dict[str, Any]) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
-    fd = os.open(str(path), flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
+    # All request workers share the same run file; serialize complete lines.
+    with _append_lock:
+        fd = os.open(str(path), flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(data, ensure_ascii=False, default=str) + "\n")
 
 
 def _context() -> TraceContext | None:
@@ -126,14 +130,17 @@ def capture(call_id: str, kind: str, content: Any) -> None:
     if kind not in {"request", "response"}:
         raise ValueError("Invalid capture kind")
     safe_id = "".join(ch for ch in call_id if ch.isalnum() or ch == "-")[:64]
-    directory = _secure_directory(ctx.directory / "private")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
     try:
+        directory = _secure_directory(ctx.directory / "private")
         fd = os.open(str(directory / f"{safe_id}-{kind}.json"), flags, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(content, handle, ensure_ascii=False, default=str, indent=2)
+    except FileExistsError:
+        if ctx.strict:
+            raise
     except OSError:
         if ctx.strict:
             raise
@@ -157,6 +164,7 @@ def diagnostic_run(
     *,
     capture_payloads: bool = False,
     strict: bool = False,
+    metadata: dict[str, Any] | None = None,
 ) -> Iterator[str | None]:
     """Start a run with isolated output; no files or overhead when disabled."""
     base = directory or os.environ.get("DEEPSEEK_TRACE_DIR", "").strip()
@@ -164,12 +172,19 @@ def diagnostic_run(
         yield None
         return
     run_id = uuid4().hex
-    path = _secure_directory(Path(base) / run_id)
+    try:
+        path = _secure_directory(Path(base) / run_id)
+    except OSError:
+        if strict:
+            raise
+        logger.exception("Unable to create diagnostic run directory")
+        yield None
+        return
     ctx = TraceContext(run_id, path, capture_payloads, strict)
     token = _run.set(ctx)
     started = time.monotonic()
     try:
-        record("run.start", capture_payloads=capture_payloads)
+        record("run.start", capture_payloads=capture_payloads, **(metadata or {}))
         yield run_id
     except BaseException as exc:
         record(
@@ -183,6 +198,42 @@ def diagnostic_run(
         _run.reset(token)
 
 
+@contextmanager
+def operation_trace(project_id: str, kind: str, *, job_id: str | None = None,
+                    document_id: str | None = None) -> Iterator[str | None]:
+    """Reuse the operation context for nested steps and parallel model calls."""
+    active = _run.get()
+    if active is not None:
+        yield active.run_id
+        return
+    from app.core.config import settings
+    base = settings.expertise_log_dir
+    if base is None:
+        # Keep the existing opt-in forensic trace available for CLI tools.
+        with diagnostic_run(
+            capture_payloads=os.environ.get("DEEPSEEK_TRACE_CAPTURE_PAYLOADS") == "1",
+        ) as run_id:
+            yield run_id
+        return
+    import re
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", project_id):
+        yield None
+        return
+    with diagnostic_run(
+        Path(base) / project_id,
+        capture_payloads=settings.expertise_log_capture_payloads,
+        metadata={"project_id": project_id, "operation_kind": kind,
+                  "job_id": job_id, "document_id": document_id},
+    ) as run_id:
+        with phase_scope(kind):
+            yield run_id
+
+
+def captures_payloads() -> bool:
+    ctx = _context()
+    return bool(ctx and ctx.capture_payloads)
+
+
 def trace_directory() -> str | None:
     ctx = _context()
     return str(ctx.directory) if ctx is not None else None
@@ -192,15 +243,25 @@ def trace_comparison(func):
     """Opt-in trace root for background/API comparisons on their worker thread."""
     @wraps(func)
     def wrapped(*args, **kwargs):
-        with diagnostic_run(
-            capture_payloads=os.environ.get("DEEPSEEK_TRACE_CAPTURE_PAYLOADS") == "1",
-        ):
-            payload = args[0] if args else kwargs.get("payload")
+        payload = args[0] if args else kwargs.get("payload")
+        owns_trace = _run.get() is None
+        with operation_trace(str(getattr(payload, "project_id", "") or "unassigned"),
+                             "comparison_direct"):
             record(
                 "comparison.entry",
                 test_mode=bool(getattr(payload, "test_mode", False)),
                 tu_document_sha=sha(str(getattr(payload, "tu_document_id", ""))),
                 znp_document_sha=sha(str(getattr(payload, "znp_document_id", ""))),
             )
-            return func(*args, **kwargs)
+            if owns_trace:
+                capture("operation", "request", {
+                    key: getattr(payload, key, None) for key in (
+                        "project_id", "tu_document_id", "znp_document_id", "test_mode",
+                        "preview_znp_source_id", "allow_incomplete_sources",
+                    )
+                })
+            result = func(*args, **kwargs)
+            if owns_trace:
+                capture("operation", "response", {"stats": getattr(result, "stats", None)})
+            return result
     return wrapped
