@@ -1,6 +1,7 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
 import {requirementProblem} from './requirementProblem'
+import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceOpen} from './SourceViewer'
 import './requirement-outcomes.css'
 
@@ -181,6 +182,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           <small>{m.review_reason==='structural_metadata_not_obligation'?'Автоматическая проверка предполагает служебный контекст.':'Автоматическая проверка сочла доказательства недостаточными.'}</small>
         </div>)}
       </section>}
+      <ManualCandidates item={item} znpId={znpId}/>
       <section className="workspace-engineer pilot-decision" id={'decision-'+item.requirement.id}>
         <h4>Решение инженера</h4>
         {editable ? <>
