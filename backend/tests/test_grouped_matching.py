@@ -7,7 +7,7 @@ import pytest
 from app.ai.deepseek import DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.core.config import settings
-from app.requirements.grouped_matching import build_payload, fit_reason, section_groups, split_reply
+from app.requirements.grouped_matching import build_payload, fit_reason, section_groups, split_reply, technical_content
 from app.requirements.llm_tracking import TrackedRequirementsLLM
 from app.requirements.znp_first import ZnPFirstAgent
 from test_znp_first import PositiveAI, atom, requirement
@@ -185,11 +185,39 @@ def test_truncated_batch_splits_without_repeating_successful_atoms():
 
 def test_metadata_remains_in_atom_diagnostics():
     ai = GroupAI(metadata=True)
-    result = run(ai)
+    signature = atom(2, "Подпись представителя заказчика")
+    signature.section_path = "2. Оборудование"
+    result = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True).verify_all(
+                               [requirement()], [scoped(1), signature])
     item = result.trace_info["znp_atom_results"][1]
     assert item["model_role"] == "metadata"
-    assert item["text"] == scoped(2).text
+    assert item["text"] == signature.text
     assert item["model_checked"]
+
+
+def test_technical_metadata_is_retried_only_for_affected_atom():
+    ai = GroupAI(metadata=True)
+    result = run(ai)
+    assert [[a["id"] for a in g["znp_atoms"]] for g in ai.groups] == [
+        ["znp-1", "znp-2"], ["znp-2"]]
+    assert result.trace_info["znp_atom_results"][1]["model_role"] == "technical"
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
+
+
+@pytest.mark.parametrize("text", [
+    "Состав оборудования: газовая турбина 174,4 МВт; котел-утилизатор 280 т/ч",
+    "Частота генератора | Гц | 55",
+    "АРВ должен быть сильного действия",
+    "КПД нетто | % | ≥ 51,0",
+])
+def test_technical_role_guard(text):
+    # Table rows may put the unit before the value.
+    assert technical_content(text)
+
+
+def test_service_role_guard_allows_signature_and_date():
+    assert not technical_content("Подпись представителя заказчика. 07.12.2026")
 
 
 def test_twenty_atoms_one_primary_request(monkeypatch):
