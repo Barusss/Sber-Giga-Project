@@ -181,3 +181,29 @@ def test_grouped_source_roles_reuse_neighbors_and_leave_missing_for_review(monke
     assert roles == {"technical": "uncertain", "signature": "metadata"}
     assert ai.calls == 1
     assert ledger.attempted["source_recovery"] == 1
+
+
+def test_grouped_pipeline_keeps_search_leads_when_model_finds_no_match():
+    req = requirement("Предусмотреть мощность 150 кВт.")
+    zn = atom(1, "Предусмотрена мощность 150 кВт.")
+
+    class NoMatch:
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "znp_atoms" in payload:
+                return {"links": [{"atom_id": a["id"], "role": "technical",
+                                  "role_reason": "Технический текст",
+                                  "search_more": False, "links": []}
+                                 for a in payload["znp_atoms"]]}
+            return {"links": []}
+
+    result = ZnPFirstAgent(ai_client=NoMatch(), embedder=EmbeddingService(enabled=False),
+                           grouped_matching=True, targeted_enabled=False).verify_all([req], [zn])
+    item = result.checked_requirements[0]
+    assert item.status.value == "needs_review"
+    assert item.validation_details["matches"] == []
+    leads = item.validation_details["manual_candidates"]
+    assert len(leads) == 1
+    assert leads[0]["atom_id"] == zn.id
+    assert leads[0]["text"] == zn.text
+    assert leads[0]["fragment_id"] == zn.fragment_id
