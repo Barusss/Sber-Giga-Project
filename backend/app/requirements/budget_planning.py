@@ -26,12 +26,15 @@ class FullRunBudgetPlan:
     source_recovery_planned: int = 0
     recovered_znp_max: int = 0
     recovered_tu_max: int = 0
+    grouped_matching_baseline: int | None = None
 
     @property
     def initial_matching_baseline(self) -> int:
         # Assumption: each original ZnP atom has at least one TU candidate,
         # requiring one mandatory matching call. Splitting can increase this.
-        return self.znp_source_atoms + self.recovered_znp_max
+        original = (self.grouped_matching_baseline if self.grouped_matching_baseline is not None
+                    else self.znp_source_atoms)
+        return original + self.recovered_znp_max
 
     @property
     def first_pass_baseline(self) -> int:
@@ -75,8 +78,9 @@ class FullRunBudgetPlan:
             "blockers": self.blockers,
             "warnings": self.warnings,
             "assumptions": (
-                "Baseline assumes one matching request per unsplit source atom "
-                "and all eligible atomization attempts, planned source reviews, and possible extra matching. Actual calls vary with "
+                "Baseline uses planned section groups when grouped matching is enabled, "
+                "otherwise one request per source atom. It includes planned source reviews "
+                "and eligible atomization attempts. Actual calls vary with context splits, "
                 "retrieval candidates, splitting, coverage, targeted and retries."
             ),
         }
@@ -100,6 +104,7 @@ def plan_full_run(
     matching_batches: int, targeted_enabled: bool = True,
     source_recovery_planned: int = 0, recovered_znp_max: int = 0,
     recovered_tu_max: int = 0,
+    grouped_matching_baseline: int | None = None,
 ) -> FullRunBudgetPlan:
     obligations = 0
     for index, clause in enumerate(tu_clauses, start=1):
@@ -123,4 +128,5 @@ def plan_full_run(
         source_recovery_planned=source_recovery_planned,
         recovered_znp_max=recovered_znp_max,
         recovered_tu_max=recovered_tu_max,
+        grouped_matching_baseline=grouped_matching_baseline,
     )
