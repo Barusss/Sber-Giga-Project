@@ -2,6 +2,8 @@ import {useEffect,useState} from 'react'
 import {useSearchParams} from 'react-router-dom'
 import {Document,Finding,Project,request,json} from '../api/client'
 import type {RequirementCheckItem,RequirementStats} from '../api/client'
+import {RequirementOutcome} from '../components/RequirementOutcome'
+import {requirementProblem, requirementPriority} from '../components/requirementProblem'
 
 type Quote={fragment_id:string;page:number|null;pagination_kind?:string;quote:string;context:string|null}
 type Review={id:string;review_status:'pending'|'accepted'|'rejected';severity:string;explanation:string;suggested_action:string|null}
@@ -82,6 +84,9 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
  const [state,setState]=useState('draft')
+ const [requirementFilter,setRequirementFilter]=useState<'all'|'problem'|'fulfilled'>('problem')
+ const [requirementSearch,setRequirementSearch]=useState('')
+ const [printing,setPrinting]=useState(false)
  const [expandedQuotes,setExpandedQuotes]=useState<Record<string,boolean>>({})
 
  useEffect(()=>{
@@ -107,7 +112,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  useEffect(()=>{
   let folded: HTMLDetailsElement[] = []
   const before=()=>{
-   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open])'))
+   folded=Array.from(document.querySelectorAll<HTMLDetailsElement>('.pilot-report-entry:not([open]), .outcome-more:not([open])'))
    folded.forEach(entry=>{entry.open=true})
   }
   const after=()=>{folded.forEach(entry=>{entry.open=false});folded=[]}
@@ -205,6 +210,26 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
   (!activeDocumentId||f.evidence.some(e=>e.document_id===activeDocumentId))
  )
  const pending=findings.some(f=>f.review_status==='pending')
+ const requirementItems=[...(requirements?.items||[])].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
+ const visibleRequirements=requirementItems.filter(item=>{
+  if(printing)return true
+  if(requirementFilter==='problem'&&item.status==='fulfilled')return false
+  if(requirementFilter==='fulfilled'&&item.status!=='fulfilled')return false
+  const p=requirementProblem(item)
+  return [item.requirement.clause_number,item.requirement.text,p.title,p.reason].some(value=>
+   value.toLocaleLowerCase('ru').includes(requirementSearch.trim().toLocaleLowerCase('ru')))
+ })
+ const tuPhysical=documents.find(d=>d.id===requirements?.pair?.tu_document_id)?.pagination_kind==='physical'
+ const znpPhysical=documents.find(d=>d.id===requirements?.pair?.znp_document_id)?.pagination_kind==='physical'
+ function printReport(){
+  // Print all requirements, even when the screen shows only problems.
+  setPrinting(true)
+ }
+ useEffect(()=>{
+  if(!printing)return
+  const id=window.setTimeout(()=>{window.print();setPrinting(false)},100)
+  return ()=>window.clearTimeout(id)
+ },[printing])
  return <div className="expert-report">
   <header className="report-header">
    <h1>Экспертный отчёт</h1>
@@ -235,7 +260,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
        <button className="secondary" onClick={downloadExpert} disabled={!report||loading}>Экспертный JSON (выбор)</button>
        <button className="secondary" onClick={downloadTechnical} disabled={loading}>Технический JSON (весь проект)</button>
      </details>
-     <button className="secondary" onClick={()=>window.print()} disabled={!report||loading}>Печать / Сохранить PDF</button>
+     <button className="secondary" onClick={printReport} disabled={!report||loading}>Печать / Сохранить PDF</button>
      <button onClick={approve} disabled={busy||loading||state==='approved'||pending||!report}>Утвердить проект</button>
     </div>
     {pending&&<p className="muted">Утверждение возможно только после рассмотрения всех замечаний проекта, даже если в отчёте выбран один документ.</p>}
@@ -259,28 +284,21 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
      <p><b>ТУ:</b> {requirements.pair.tu_filename} · <b>ЗнП:</b> {requirements.pair.znp_filename}</p>
      <p>Проверка завершена: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
      <div className="pilot-layer-metrics pilot-report-metrics">
-      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Требований соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
+      <div><strong>{requirements.stats.fulfilled}/{requirements.stats.total}</strong><span>Соответствуют</span><small>Статус «Соответствует» в сохранённой сверке.</small></div>
       <div><strong>{requirements.stats.needs_review}</strong><span>Требуют решения</span><small>Не подтверждены автоматически или инженером.</small></div>
-      <div><strong>{requirements.stats.missing}</strong><span>Не соответствуют</span></div>
+      <div><strong>{requirements.stats.missing}</strong><span>Зафиксированы несоответствия</span></div>
       <div><strong>{requirements.items.filter(item=>item.is_confirmed_by_human&&item.status!=='needs_review').length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span></div>
      </div>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
-     {requirements.items.map(item=><details className="report-entry pilot-report-entry" key={item.id}>
-      <summary><strong>ТУ {item.requirement.clause_number}</strong> · {item.status==='fulfilled'?'Соответствует':item.status==='missing'?'Не соответствует':'Требует решения'} · {item.requirement.text.replace(/\s+/g,' ').slice(0,120)}</summary>
-      <p>Автоматический результат: {item.automatic_status==='fulfilled'?'отражено':item.automatic_status==='missing'?'не найдено':'требует проверки'}</p>
-      <p>{item.requirement.text}</p>
-      {item.tu_quote&&<blockquote>ТУ: «{item.tu_quote}» {item.tu_page!=null?`(стр. ${item.tu_page})`:'(физическая страница не определена)'}</blockquote>}
-      {item.validation_details?.items?.map(part=><div key={part.item_id}><b>{part.text}</b> — {part.status==='fulfilled'?'подтверждено':'требует проверки'}
-       {part.evidence.map((e,index)=><blockquote key={index}>ЗнП {e.clause_number}: «{e.quote}» {e.page!=null?`(стр. ${e.page})`:'(физическая страница не определена)'} {e.fragment_id&&`· фрагмент ${e.fragment_id.slice(0,8)}`}</blockquote>)}
-      </div>)}
-      {!item.validation_details?.items&&item.znp_quote&&<blockquote>ЗнП {item.matched_clause?.clause_number}: «{item.znp_quote}» {item.znp_page!=null?`(стр. ${item.znp_page})`:'(физическая страница не определена)'}</blockquote>}
-      <p>{item.reasoning}</p>
-      {item.historical_reasoning&&<><details className="no-print"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>
-       <p className="print-only"><b>Исходное пояснение прежней проверки:</b> {item.historical_reasoning}</p></>}
-      {item.validation_details?.model_reasoning&&<><details className="no-print"><summary>Предварительный вывод модели</summary><p>{item.validation_details.model_reasoning}</p></details>
-       <p className="print-only"><b>Предварительный вывод модели:</b> {item.validation_details.model_reasoning}</p></>}
-      <p>Решение инженера: {item.is_confirmed_by_human?(item.status==='fulfilled'?'подтверждено':item.status==='missing'?'зафиксирован пропуск':'на уточнение'):'ожидается'}{item.human_comment&&` · ${item.human_comment}`}</p>
-     </details>)}
+     <div className="outcome-filter no-print" aria-label="Фильтр требований">
+      <button className={requirementFilter==='problem'?'':'secondary'} onClick={()=>setRequirementFilter('problem')}>Проблемные ({requirements.items.filter(i=>i.status!=='fulfilled').length})</button>
+      <button className={requirementFilter==='fulfilled'?'':'secondary'} onClick={()=>setRequirementFilter('fulfilled')}>Соответствуют ({requirements.stats.fulfilled})</button>
+      <button className={requirementFilter==='all'?'':'secondary'} onClick={()=>setRequirementFilter('all')}>Все ({requirements.stats.total})</button>
+      <input type="search" value={requirementSearch} onChange={e=>setRequirementSearch(e.target.value)} placeholder="Номер или текст требования" aria-label="Поиск требований"/>
+     </div>
+     <p className="muted no-print">Показано {visibleRequirements.length} из {requirementItems.length}. Сначала возможные противоречия и несоответствия, затем непроверенные условия.</p>
+     {visibleRequirements.length===0&&<p className="muted">По выбранному фильтру требований нет.</p>}
+     {visibleRequirements.map(item=><RequirementOutcome key={item.id} item={item} tuPhysical={tuPhysical} znpPhysical={znpPhysical}/> )}
     </>}
    </section>}
    <section className="report-cover panel">
