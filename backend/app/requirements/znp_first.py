@@ -377,6 +377,7 @@ class ZnPFirstAgent:
         proposal: dict[str, Any], similarity: float,
         rejection_counts: Counter[str] | None = None,
         *, fragments_by_id=None, znp_document_id: str | None = None,
+        review_only: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         relation = proposal.get("relation")
         if relation not in {"supports", "conflicts", "partial"}:
@@ -432,9 +433,32 @@ class ZnPFirstAgent:
                     else "znp_quote_not_in_source"
                 ] += 1
             return None
+        def source_field(source, name):
+            if isinstance(source, dict):
+                return source.get(name)
+            return getattr(source, name, None)
+
+        def keep_for_review(reason):
+            # The quotes passed provenance checks. A semantic heuristic may
+            # block automatic approval, but must not hide a real source pair.
+            if review_only is not None:
+                review_only.append({
+                    "link_id": f"{requirement.id}:{atom.id}",
+                    "atom_id": atom.id, "clause_number": atom.clause_number,
+                    "atom_text": atom.text, "tu_quote": tu_quote, "quote": znp_quote,
+                    "fragment_id": source_field(znp_source, "fragment_id"),
+                    "page": source_field(znp_source, "page"),
+                    "tu_fragment_id": source_field(tu_source, "fragment_id"),
+                    "tu_page": source_field(tu_source, "page"),
+                    "relation": "partial", "proposed_relation": proposal["relation"],
+                    "reasoning": str(proposal.get("reasoning") or ""),
+                    "review_reason": reason, "review_only": True,
+                })
+
         if is_table_metadata(requirement.text) or is_table_metadata(znp_quote):
             if rejection_counts is not None:
                 rejection_counts["structural_metadata_not_obligation"] += 1
+            keep_for_review("structural_metadata_not_obligation")
             return None
         # A reference to a table is not evidence of any particular function.
         # Do not enumerate the four abbreviations from the demo.
@@ -454,6 +478,7 @@ class ZnPFirstAgent:
                     and not _EQUIPMENT_DESIGNATION_RE.search(znp_quote))):
             if rejection_counts is not None:
                 rejection_counts['insufficient_obligation_evidence'] += 1
+            keep_for_review("insufficient_obligation_evidence")
             return None
         if _identity_names_only(znp_quote):
             # Identification can prove identification itself, not an address,
@@ -466,11 +491,8 @@ class ZnPFirstAgent:
             if not _identity_names_only(identification):
                 if rejection_counts is not None:
                     rejection_counts["insufficient_obligation_evidence"] += 1
+                keep_for_review("insufficient_obligation_evidence")
                 return None
-        def source_field(source, name):
-            if isinstance(source, dict):
-                return source.get(name)
-            return getattr(source, name, None)
         raw_confidence = proposal.get("confidence")
         model_confidence_available = False
         try:
@@ -540,10 +562,13 @@ class ZnPFirstAgent:
         search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
         validation_ms = 0.0
+        manual_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
         def validate_link(*args, **kwargs):
             nonlocal validation_ms
             started = time.perf_counter()
             try:
+                if self.grouped_matching:
+                    kwargs["review_only"] = manual_evidence[args[1].id]
                 return self._validated_link(*args, **kwargs)
             finally:
                 validation_ms += (time.perf_counter()-started)*1000
@@ -845,7 +870,10 @@ class ZnPFirstAgent:
                     batch=batches, accepted=added, total_rejected=sum(rejected.values()),
                     rejection_reasons=dict(rejected),
                 )
-                if sum(rejected.values()) >= 12 and accepted_total == 0:
+                structural_rejections = sum(count for key, count in rejected.items()
+                                            if key not in {"structural_metadata_not_obligation",
+                                                           "insufficient_obligation_evidence"})
+                if (structural_rejections if self.grouped_matching else sum(rejected.values())) >= 12 and accepted_total == 0:
                     stopped_due_to_invalid_evidence = True
                     model_available = False
                     model_error = (
@@ -1360,9 +1388,25 @@ class ZnPFirstAgent:
                     "search_score": link.get("search_score"),
                     "tu_quote": link["tu_quote"],
                     "znp_quote": link["quote"],
+                    "fragment_id": link.get("fragment_id"),
+                    "tu_fragment_id": link.get("tu_fragment_id"),
                     "reasoning": link.get("reasoning", ""),
                 })
             audit_link_counts.update(link["atom_id"] for link in audits[requirement.id]["confirmed"])
+
+        # Separate manual leads from accepted evidence. Duplicated proposals
+        # are collapsed, and a later valid match supersedes the earlier lead.
+        manual_by_atom = defaultdict(list)
+        for requirement in tu_requirements:
+            unique = {entry["link_id"]: entry for entry in manual_evidence[requirement.id]
+                      if (entry["atom_id"], requirement.id) not in seen}
+            manual_evidence[requirement.id] = list(unique.values())
+            for entry in unique.values():
+                manual_by_atom[entry["atom_id"]].append({
+                    **entry, "tu_requirement_id": requirement.id,
+                    "tu_clause_number": requirement.clause_number,
+                    "tu_text": requirement.text,
+                })
 
         obligation_rows = [
             row
@@ -1425,6 +1469,7 @@ class ZnPFirstAgent:
                 # Rechecking the concatenated text of different objects as one
                 # parameter set incorrectly rejects valid compound requirements.
                 and not conflicts
+                and not manual_evidence[requirement.id]
                 and audit["complete"]
                 and all(row.get("checked", False) for row in obligation_checks)
                 # Only selected evidence can establish coverage. Warnings on
@@ -1448,6 +1493,8 @@ class ZnPFirstAgent:
             elif audit["uncertain_atom_ids"] or audit["unreviewed_count"]:
                 remaining_audit = len(audit["uncertain_atom_ids"]) + audit["unreviewed_count"]
                 reason = f"Контроль противоречий не завершён ({remaining_audit} кандидатов)."
+            elif manual_evidence[requirement.id]:
+                reason = "Есть дословные цитаты, смысл которых автоматическая проверка не подтвердила; требуется решение инженера."
             elif complete:
                 reason = f"Все {len(obligation_checks)} обязательных условия ТУ подтверждены и проверены."
             elif requirement.id in incomplete_targeted_requirements:
@@ -1459,6 +1506,7 @@ class ZnPFirstAgent:
                 "version": 3,
                 "pipeline": "znp_first_conservative",
                 "matches": matches + audit["confirmed"],
+                "review_only_matches": manual_evidence[requirement.id],
                 "obligations": [row.as_dict() for row in obligations[requirement.id]],
                 "obligation_coverage": obligation_checks,
                 "local_obligations_covered": all_obligations_covered(obligation_checks),
@@ -1558,6 +1606,7 @@ class ZnPFirstAgent:
                         if trace["steps"] else 0
                     ),
                     "links": atom_links.get(atom.id, []),
+                    "review_only_matches": manual_by_atom.get(atom.id, []),
                 } for atom, trace in zip(search_clauses, traces)],
                 "matching_limit_reached": matching_limited,
                 "primary_matching_mode": "grouped" if self.grouped_matching else "atomic",
