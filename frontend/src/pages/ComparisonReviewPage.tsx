@@ -9,6 +9,7 @@ import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
 import {compact} from '../components/requirementProblem'
+import {SourceText,SourceOpen} from '../components/SourceViewer'
 
 type AnalysisResult = {
   checked_requirements: VerificationItem[]
@@ -613,6 +614,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {filteredAtoms.map(atom => <details className="panel workspace-requirement pilot-fold pilot-atom" key={atom.atom_id}>
               <summary><AtomResultSummary atom={atom}/></summary>
+              <div className="source-card-action"><SourceOpen target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></div>
               <div className="workspace-requirement-head">
                 <h3>Положение ЗнП {atom.clause_number}</h3>
                 <span className="workspace-status queued">
@@ -645,16 +647,16 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     <div className="workspace-znp-link"
                       key={link.tu_requirement_id + '-' + index}>
                       <strong>ТУ {link.tu_clause_number} · {link.relation}</strong>
-                      <p>{link.tu_text}</p>
-                      <blockquote>ТУ: {link.tu_quote}</blockquote>
-                      <blockquote>ЗнП: {link.znp_quote}</blockquote>
+                      <p><SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_text}}/></p>
+                      <blockquote>ТУ: <SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
+                      <blockquote>ЗнП: <SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
                       <p>{link.reasoning}</p>
                       {!!link.warnings.length && <small>
                         Предупреждения контекста: {link.warnings.join(', ')}
                       </small>}
                     </div>)}
                 </details>)}
-              <p className="pilot-full-text">{atom.text}</p>
+              <p className="pilot-full-text"><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></p>
               {atom.model_role_reason && <p className="muted">Классификация ИИ: {atom.model_role_reason}</p>}
               <details className="workspace-evidence-details"><summary>Диагностика поиска положения</summary>
               <p className="muted">
@@ -713,13 +715,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                   <div className="workspace-evidence-grid">
                     <section>
                       <h4>Задание на проектирование</h4>
-                      <p>{atom.text}</p>
-                      <blockquote>{link.znp_quote}</blockquote>
+                      <p><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:atom.text}}/></p>
+                      <blockquote><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
                     </section>
                     <section>
                       <h4>Технические условия</h4>
                       <p>{link.tu_text}</p>
-                      <blockquote>{link.tu_quote}</blockquote>
+                      <blockquote><SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
                     </section>
                   </div>
                   {(() => {
@@ -770,7 +772,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Без окончательного решения инженера</label>
           </div>
           <p className="workspace-help">Показано {filtered.length} из {items.length} требований. Раскройте одно требование для просмотра условий, доказательств и решения.</p>
-          {filtered.map(item => <RequirementReviewCard key={item.id} item={item}
+          {filtered.map(item => <RequirementReviewCard key={item.id} item={item} tuId={pair?.tu_document_id} znpId={pair?.znp_document_id}
             expanded={expandedRequirement === item.requirement.id}
             onToggle={() => setExpandedRequirement(previous => previous === item.requirement.id ? '' : item.requirement.id)}
             editable={detail.run.is_current && !approved && !detail.run.test_mode}
