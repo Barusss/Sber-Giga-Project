@@ -658,3 +658,44 @@ def test_manual_replacement_edit_invalidates_confirmation_without_network(client
     assert edited.json()["checked_at"] is None
     assert edited.json()["registry_status"] is None
     assert not calls
+
+
+def test_document_reference_preview_and_official_check_ignore_unrelated_registry_entries(client, monkeypatch):
+    _, document_id = make_document(client, monkeypatch)
+    unrelated = "ГОСТ 32144-2013"
+    replacement = "ГОСТ 29322-2014"
+    for code in (unrelated, replacement):
+        result = client.post("/api/v1/normatives", json={
+            "code": code, "title": code, "status": "active",
+        })
+        assert result.status_code == 201, result.text
+    calls = []
+
+    def official(self, code, source_url=None):
+        calls.append(code)
+        return RegistryResult(code=code, status="active", registry_status="Действует",
+                              source_url=CARD_URL, checked_at=datetime.now(timezone.utc))
+
+    monkeypatch.setattr("app.normatives.registry.RosstandartClient.lookup", official)
+    base = f"/api/v1/documents/{document_id}"
+    before = {item["code"]: item for item in client.get("/api/v1/normatives").json()}
+    preview = client.get(base + "/normative-references")
+    assert preview.status_code == 200, preview.text
+    expected = ["ГОСТ 29322-92", "ГОСТ 30804.4.30-2013"]
+    assert preview.json() == {
+        "document_id": document_id, "codes": expected, "official_codes": expected,
+    }
+    assert calls == []
+    assert client.get("/api/v1/documents/unknown/normative-references").status_code == 404
+
+    # Exercise bounded document batches, not a bulk refresh of the registry.
+    for offset in range(2):
+        report = client.post(base + "/check-normatives",
+                             params={"refresh": True, "limit": 1, "offset": offset})
+        assert report.status_code == 200, report.text
+        assert report.json()["document_total"] == len(expected)
+        assert [row["code"] for row in report.json()["checked"]] == expected[offset:offset+1]
+    assert calls == expected
+    after = {item["code"]: item for item in client.get("/api/v1/normatives").json()}
+    assert after[unrelated] == before[unrelated]
+    assert after[replacement] == before[replacement]
