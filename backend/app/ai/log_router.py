@@ -138,7 +138,7 @@ def summarize_calls(events):
             call["status"] = "success" if event.get("status_code") == 200 else "error"
         elif name in {"provider.http.error", "provider.network.error",
                       "provider.response.rejected", "provider.response.malformed",
-                      "provider.json.invalid", "registry.http.error"}:
+                      "provider.json.invalid", "provider.json.invalid_type", "registry.http.error"}:
             call["status"] = "error"
     return list(calls.values())
 
@@ -146,11 +146,14 @@ def summarize_calls(events):
 @router.get("/expertise-logs/{project_id}/{run_id}/calls")
 def list_calls(project_id: str, run_id: str, response: Response,
                offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=200),
+               status: str | None = Query(None, max_length=32),
+               service: str | None = Query(None, max_length=32),
                db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = "no-store"
     path = _run_dir(project_id, run_id, db)
     calls = summarize_calls(_events(path))
-    return _page(calls, offset, limit)
+    return _page((c for c in calls if (not status or c["status"] == status)
+                  and (not service or c["service"] == service)), offset, limit)
 
 
 @router.get("/expertise-logs/{project_id}/{run_id}/events")
