@@ -37,9 +37,11 @@ class PointContext:
         for r in requirements:
             self.members[point_key(r)].append(r)
         self.sources = {}
+        self.contexts = {}
         fragments = fragments or {}
         # The supplied fragment map can contain both documents. Limit raw
         # context to the document of an actual source anchor.
+        ordered_fragments = sorted(fragments.values(), key=lambda f: (f.page or 0, f.position or 0))
         for key, members in self.members.items():
             anchor = next((fragments.get(s.get("fragment_id"))
                            for r in members for s in r.sources
@@ -47,7 +49,7 @@ class PointContext:
             raw = {}
             if key[0] == "heading" and anchor is not None:
                 prefix = " / ".join(key[1:])
-                for f in sorted(fragments.values(), key=lambda f: (f.page or 0, f.position or 0)):
+                for f in ordered_fragments:
                     path = getattr(f, "section_path", None) or ""
                     if f.document_id == anchor.document_id and (path == prefix or path.startswith(prefix + " / ")):
                         raw[f.id] = {"fragment_id": f.id, "text": f.text, "page": f.page}
@@ -56,15 +58,16 @@ class PointContext:
                     if s.get("fragment_id"):
                         raw.setdefault(s["fragment_id"], s)
             self.sources[key] = list(raw.values())
+            self.contexts[key] = {
+                "point": list(key),
+                "requirements": [{"id": r.id, "clause_number": r.clause_number, "text": r.text}
+                                 for r in members],
+                "source_fragments": self.sources[key],
+            }
 
     def context(self, requirement):
         key = point_key(requirement)
-        return {
-            "point": list(key),
-            "requirements": [{"id": r.id, "clause_number": r.clause_number, "text": r.text}
-                             for r in self.members.get(key, [requirement])],
-            "source_fragments": self.sources.get(key, []),
-        }
+        return self.contexts[key]
 
 
 @dataclass
