@@ -55,8 +55,14 @@ class PointContext:
                         raw[f.id] = {"fragment_id": f.id, "text": f.text, "page": f.page}
             for r in members:
                 for s in [*r.context_sources, *r.sources]:
-                    if s.get("fragment_id"):
-                        raw.setdefault(s["fragment_id"], s)
+                    fid = s.get("fragment_id")
+                    if not fid:
+                        continue
+                    f = fragments.get(fid)
+                    if f is not None and anchor is not None and f.document_id == anchor.document_id:
+                        raw.setdefault(fid, {"fragment_id": fid, "page": f.page, "text": f.text})
+                    else:
+                        raw.setdefault(fid, s)
             self.sources[key] = list(raw.values())
             self.contexts[key] = {
                 "point": list(key),
