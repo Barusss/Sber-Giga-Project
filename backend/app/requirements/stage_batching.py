@@ -79,17 +79,18 @@ def encode_jobs(phase, jobs, points):
     # Store every long literal string only once. This works across TU,
     # candidate evidence and source excerpts, with no truncation.
     texts, ids = {}, {}
-    def pack(value):
-        if isinstance(value, str) and len(value) >= 40:
+    def pack(value, key=''):
+        if (isinstance(value, str) and len(value) >= 40
+                and not (key == 'id' or key.endswith('_id') or key.endswith('_ids'))):
             if value not in ids:
                 ref = f"t{len(ids)+1}"
                 ids[value] = ref
                 texts[ref] = value
             return {"text_ref": ids[value]}
         if isinstance(value, dict):
-            return {k: pack(v) for k, v in value.items()}
+            return {k: pack(v, k) for k, v in value.items()}
         if isinstance(value, (tuple, list)):
-            return [pack(v) for v in value]
+            return [pack(v, key) for v in value]
         return value
 
     point_pool = {}
