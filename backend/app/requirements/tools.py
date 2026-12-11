@@ -1,5 +1,6 @@
 """Инструменты ИИ-агента для сверки требований ТУ и пунктов ЗнП."""
 import math
+from functools import lru_cache
 import re
 from decimal import Decimal
 from typing import Any
@@ -960,6 +961,14 @@ def _strip_clause_number(text: str) -> str:
     return _LEADING_CLAUSE_NUMBER_RE.sub("", text, count=1)
 
 
+@lru_cache(maxsize=4096)
+def _search_features(text: str):
+    """Read-only lexical features shared by forward and reverse retrieval."""
+    stripped = _strip_clause_number(text)
+    normalized = stripped.lower().replace("ё", "е")
+    return _search_tokens(normalized), _extract_search_parameters(stripped)
+
+
 def tool_search_znp_clauses(
     query: str,
     znp_clauses: list[ZNPClause],
@@ -976,8 +985,7 @@ def tool_search_znp_clauses(
     lexical normalization leaves no search terms. An empty query is never
     positive evidence.
     """
-    norm_query = _strip_clause_number(query).lower().replace("ё", "е")
-    query_tokens = _search_tokens(norm_query)
+    query_tokens, query_constraints = _search_features(query)
     semantic_available = bool(
         query_embedding
         and clause_embeddings is not None
@@ -986,17 +994,10 @@ def tool_search_znp_clauses(
     if not query_tokens and not semantic_available and not allow_empty_query:
         return []
 
-    query_constraints = _extract_search_parameters(_strip_clause_number(query))
-
     scored: list[dict[str, Any]] = []
     for idx, clause in enumerate(znp_clauses):
-        norm_clause = _strip_clause_number(clause.text).lower().replace("ё", "е")
-        clause_tokens = _search_tokens(norm_clause)
+        clause_tokens, clause_constraints = _search_features(clause.text)
         overlap = query_tokens & clause_tokens
-
-        clause_constraints = _extract_search_parameters(
-            _strip_clause_number(clause.text)
-        )
         constraint_support = False
         constraint_conflict = False
         for required in query_constraints:
