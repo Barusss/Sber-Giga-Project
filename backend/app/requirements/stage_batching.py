@@ -157,7 +157,7 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1):
     only when the provider returned no usable JSON. Pause signals propagate.
     """
     prompt = batch_prompt(single_prompt)
-    def evaluate(batch, allowed):
+    def evaluate(batch, allowed, retry_missing=True):
         if not allowed:
             return {j.id: None for j in batch}
         diagnostics.record("stage_batch.request", stage=phase, jobs=len(batch))
@@ -167,7 +167,8 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1):
         except DeepSeekResponseError as exc:
             if "truncated" in str(exc).casefold() and len(batch) > 1:
                 mid = len(batch)//2
-                return {**evaluate(batch[:mid], True), **evaluate(batch[mid:], True)}
+                return {**evaluate(batch[:mid], True, retry_missing),
+                        **evaluate(batch[mid:], True, retry_missing)}
             return {j.id: None for j in batch}
         except DeepSeekError:
             return {j.id: None for j in batch}
@@ -176,7 +177,13 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1):
         counts = Counter(r["job_id"] for r in rows)
         answers = {r["job_id"]: r.get("response") for r in rows
                    if counts[r["job_id"]] == 1 and isinstance(r.get("response"), dict)}
-        return {j.id: answers.get(j.id) for j in batch}
+        result = {j.id: answers.get(j.id) for j in batch}
+        missing = [j for j in batch if result[j.id] is None]
+        if retry_missing and 0 < len(missing) < len(batch):
+            # Never pay again for already returned decisions. A second missing
+            # row stays unresolved for the engineer.
+            result.update(evaluate(missing, True, False))
+        return result
 
     result = {}
     batches = iter(stage_batches(phase, jobs, points, prompt))
