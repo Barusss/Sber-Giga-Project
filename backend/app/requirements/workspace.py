@@ -222,6 +222,7 @@ def run_comparison(
     preview_znp_source_id: str | None = None,
     checkpoint_job_id: str | None = None,
     checkpoint_session_factory=None,
+    stage_batching: bool | None = None,
 ):
     pair = _pair(db, project_id, pair_id, edit=True)
     if checkpoint_job_id:
@@ -236,7 +237,11 @@ def run_comparison(
         model = CheckpointedDeepSeek(
             checkpoint_job_id, model, session_factory=checkpoint_session_factory,
         )
-    agent = ZnPFirstAgent(ai_client=model)
+    # Old durable jobs must recreate their original request fingerprints.
+    # New jobs store their selected batching mode when enqueued.
+    agent = ZnPFirstAgent(ai_client=model, batch_stages=(
+        False if checkpoint_job_id and stage_batching is None else stage_batching
+    ))
     published_run: ComparisonRun | None = None
 
     def publish(response, session):
