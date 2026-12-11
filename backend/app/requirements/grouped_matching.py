@@ -53,6 +53,20 @@ partial — доказана конкретная часть той же обя�
 о полноте покрытия ТУ из ограниченного списка кандидатов.
 """
 
+POINT_PROMPT = """
+point_source_ids у кандидата ТУ указывают на полный доступный исходный пункт
+и его контекст. Сначала прочитай его для определения оборудования и режима.
+Не цитируй соседний текст как доказательство данного requirement_id.
+Каждая связь по-прежнему требует цитату из собственного текста и source_ids.
+"""
+
+
+def group_prompt(rows):
+    return GROUP_PROMPT + (POINT_PROMPT if any(
+        item.get("point_sources") for _, candidates, context in rows
+        for item in [*candidates, *context]) else "")
+
+
 ROLES = {"technical", "context", "metadata", "uncertain"}
 
 
@@ -179,6 +193,7 @@ def build_payload(rows, fragments_by_id=None):
                     "source_ids": refs(item.get("sources")),
                     "context_source_ids": refs(item.get("context_sources")),
                     "warnings": item.get("warnings", []),
+                    **({"point_source_ids": refs(item["point_sources"])} if item.get("point_sources") else {}),
                 }
     return {"phase": "matching", "znp_atoms": atoms,
             "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
@@ -196,7 +211,7 @@ def fit_reason(rows, fragments_by_id=None):
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
     payload = encode_payload(rows, fragments_by_id)
-    reserved = (len(GROUP_PROMPT.encode("utf-8")) + len(payload.encode("utf-8"))
+    reserved = (len(group_prompt(rows).encode("utf-8")) + len(payload.encode("utf-8"))
                 + 256 + settings.deepseek_max_tokens)
     if reserved > settings.requirements_grouped_context_tokens:
         return "context_budget"
