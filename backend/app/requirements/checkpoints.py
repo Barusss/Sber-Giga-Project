@@ -25,7 +25,7 @@ CHECKPOINT_SCHEMA = "comparison-llm-v1"
 
 def validate_phase_reply(phase: str, reply: dict, *, grouped: bool = False) -> None:
     """Do not persist malformed model output as a reusable checkpoint."""
-    if grouped and phase in {"coverage", "source_recovery"}:
+    if grouped and phase in {"coverage", "source_recovery", "targeted", "contradictions"}:
         if not isinstance(reply.get("results"), list):
             raise ValueError(f"DeepSeek returned invalid grouped {phase} payload: missing results")
         # Per-ID completeness and individual decision validation happen in
@@ -79,7 +79,8 @@ def grouped_phase(phase: str, user_prompt: str) -> bool:
     except (TypeError, ValueError):
         return False
     return isinstance(payload, dict) and (
-        (phase == "matching" and "znp_atoms" in payload)
+        (phase in {"coverage", "targeted", "contradictions"} and "stage_jobs" in payload)
+        or (phase == "matching" and "znp_atoms" in payload)
         or (phase == "coverage" and "obligations" in payload)
         or (phase == "source_recovery" and "targets" in payload)
     )
