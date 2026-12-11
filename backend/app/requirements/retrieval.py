@@ -109,13 +109,29 @@ class RequirementRetriever:
                 "embedding_status": status, "embedding_current_status": self.embedder.status(),
                 "ranking_channels": channels}
 
-    def matching_context(self, candidates):
+    def matching_context(self, candidates, point_context=None):
         """Return neighbouring evidence and the allowed IDs for a matching request."""
         by_id = {item["requirement_id"]: item for item in candidates}
         context = self.context(
             [item["requirement_id"] for item in candidates[:2]],
             known_ids=by_id.keys(),
         ) if candidates else []
+        if point_context is not None:
+            # Include all extracted requirements of each selected original point.
+            # Full source text is separate context, not a quote permission.
+            seen = set(by_id) | {item["requirement_id"] for item in context}
+            for candidate in candidates:
+                requirement = point_context.by_id[candidate["requirement_id"]]
+                point = point_context.context(requirement)
+                candidate["point_sources"] = point["source_fragments"]
+                for member in point["requirements"]:
+                    rid = member["id"]
+                    if rid not in seen:
+                        other = point_context.by_id[rid]
+                        context.append({"requirement_id": rid, "clause_number": other.clause_number,
+                                        "text": other.text, **_source_metadata(other),
+                                        "point_sources": point["source_fragments"]})
+                        seen.add(rid)
         for item in context:
             rid = item["requirement_id"]
             if rid not in by_id:
