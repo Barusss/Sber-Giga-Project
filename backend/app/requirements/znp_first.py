@@ -11,7 +11,7 @@ import re
 import time
 from math import isfinite
 from collections import Counter, defaultdict
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from typing import Any, Callable
 from uuid import uuid4
@@ -21,8 +21,9 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
-    GROUP_PROMPT, AtomReply, encode_payload, fit_reason, section_groups, split_reply, technical_content,
+    group_prompt, AtomReply, encode_payload, fit_reason, section_groups, split_reply, technical_content,
 )
+from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
     _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison,
@@ -30,6 +31,7 @@ from app.requirements.tools import (
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
+    COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict,
 )
@@ -130,6 +132,7 @@ class ZnPFirstAgent:
         targeted_enabled: bool = True,
         parallelism: int = 1,
         grouped_matching: bool = False,
+        batch_stages: bool | None = None,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -142,6 +145,7 @@ class ZnPFirstAgent:
             raise ValueError("parallelism must be between 1 and 100")
         self.parallelism = parallelism
         self.grouped_matching = grouped_matching
+        self.batch_stages = batch_stages
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -174,7 +178,7 @@ class ZnPFirstAgent:
                 "text": item["text"],
                 "source_fragments": [
                     {"fragment_id": source.get("fragment_id"),
-                     "text": str(source.get("text", ""))[:1600]}
+                     "text": str(source.get("text", "")) if self.batch_stages else str(source.get("text", ""))[:1600]}
                     for source in (item.get("sources") or [])[:3]
                     if isinstance(source, dict)
                 ],
@@ -190,7 +194,7 @@ class ZnPFirstAgent:
     def _judge_group(self, rows):
         try:
             reply = self.ai.complete_json(
-                system_prompt=GROUP_PROMPT,
+                system_prompt=group_prompt(rows),
                 user_prompt=encode_payload(rows, self._fragments_by_id),
             )
         except DeepSeekResponseError as exc:
@@ -237,11 +241,11 @@ class ZnPFirstAgent:
                 del result[atom.id]
         return result
 
-    def _judge_targeted(
+    def _targeted_payload(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
         znp_by_id: dict[str, ZNPClause],
     ) -> dict[str, Any]:
-        payload = {
+        return {
             "phase": "targeted",
             "tu_requirement": {
                 "id": requirement.id,
@@ -251,7 +255,7 @@ class ZnPFirstAgent:
                 "source_fragments": [
                     {"fragment_id": source.get("fragment_id"),
                      "text": str(source.get("text", ""))[:1600]}
-                    for source in (requirement.sources or [])[:3]
+                    for source in (requirement.sources if self.batch_stages else (requirement.sources or [])[:3])
                     if isinstance(source, dict)
                 ],
             },
@@ -262,15 +266,16 @@ class ZnPFirstAgent:
                 "context_sources": znp_by_id[item["clause_id"]].context_sources,
                 "source_fragments": [
                     {"fragment_id": source.get("fragment_id"),
-                     "text": str(source.get("text", ""))[:1200]}
-                    for source in (znp_by_id[item["clause_id"]].sources or [])[:3]
+                     "text": str(source.get("text", "")) if self.batch_stages else str(source.get("text", ""))[:1200]}
+                    for source in (znp_by_id[item["clause_id"]].sources if self.batch_stages else (znp_by_id[item["clause_id"]].sources or [])[:3])
                     if isinstance(source, dict)
                 ],
             } for item in candidates],
         }
+    def _judge_targeted(self, requirement, candidates, znp_by_id):
         return self.ai.complete_json(
             system_prompt=TARGETED_PROMPT,
-            user_prompt=json.dumps(payload, ensure_ascii=False),
+            user_prompt=json.dumps(self._targeted_payload(requirement, candidates, znp_by_id), ensure_ascii=False),
         )
 
     def _judge_targeted_adaptive(
@@ -610,6 +615,7 @@ class ZnPFirstAgent:
         if progress_callback:
             progress_callback("verifying", 0, len(znp_clauses), None)
 
+        points = PointContext(tu_requirements, self._fragments_by_id) if self.batch_stages else None
         group_stats = {"requests_planned": 0, "atoms_batched": 0,
                        "candidate_entries": 0, "unique_candidates": 0,
                        "atomic_retries": 0, "sections": 0,
@@ -627,7 +633,7 @@ class ZnPFirstAgent:
                     for atom in section:
                         page, ranking = retriever.prepare(atom)
                         candidates = page["candidates"]
-                        context, _ = retriever.matching_context(candidates)
+                        context, _ = retriever.matching_context(candidates, points)
                         row = (atom, candidates, context)
                         reason = fit_reason([*rows, row], self._fragments_by_id)
                         if rows and reason:
@@ -700,7 +706,7 @@ class ZnPFirstAgent:
                         if candidates and len(atom.text) <= 10000 and all(
                             len(item["text"]) <= 10000 for item in candidates
                         ):
-                            context, _ = retriever.matching_context(candidates)
+                            context, _ = retriever.matching_context(candidates, points)
                             future = pool.submit(
                                 copy_context().run, self._judge, atom, candidates, context,
                             )
@@ -773,7 +779,7 @@ class ZnPFirstAgent:
                     break
                 # Expand around the highest-ranked TU clauses while preserving
                 # distinct IDs; neighboring requirements are evidence candidates too.
-                context, candidate_by_id = retriever.matching_context(candidates)
+                context, candidate_by_id = retriever.matching_context(candidates, points)
                 for rid, candidate in candidate_by_id.items():
                     remember_candidate(rid, atom.id, candidate.get("similarity_score", 0.0))
                 if self.grouped_matching and prefetched is None and fit_reason(
@@ -1014,7 +1020,80 @@ class ZnPFirstAgent:
             )[:max(8, self.batch_size * 2)]
             return selected, len(candidate_by_id)
 
+        def batched_coverage(rows):
+            jobs = []
+            result = {}
+            for requirement, evidence in rows:
+                if not evidence:
+                    result[requirement.id] = coverage_for(requirement, evidence)
+                    continue
+                for obligation in obligations[requirement.id]:
+                    jobs.append(StageJob(obligation.id, requirement,
+                                         coverage_payload(requirement, obligation, evidence), 220))
+            replies = run_stage_jobs("coverage", jobs, points, COVERAGE_PROMPT,
+                                     self.ai, self.parallelism)
+            for requirement, evidence in rows:
+                if requirement.id in result:
+                    continue
+                checks = []
+                for obligation in obligations[requirement.id]:
+                    reply = replies.get(obligation.id)
+                    if (not isinstance(reply, dict)
+                            or not isinstance(reply.get("covered"), bool)
+                            or not isinstance(reply.get("object_consistent"), bool)
+                            or not isinstance(reply.get("reasoning"), str)):
+                        checks.append({"obligation_id": obligation.id, "text": obligation.text,
+                                       "status": "needs_review", "evidence_ids": [],
+                                       "reasoning": "Модель не завершила проверку этого условия.",
+                                       "checked": False})
+                    else:
+                        checks.append(validate_coverage_response(requirement, obligation, evidence, reply))
+                result[requirement.id] = checks
+            return result
+
+        def batched_coverage_inputs():
+            if not model_available:
+                for requirement in tu_requirements:
+                    yield requirement, None, None, None
+                return
+            initial_by_id = batched_coverage([(r, evidence_for(r)) for r in tu_requirements])
+            jobs = []
+            prepared = []
+            for requirement in tu_requirements:
+                initial = initial_by_id[requirement.id]
+                target = None
+                if (self.targeted_enabled and gaps_for(requirement, initial)
+                        and not getattr(self.ai, "exhausted", False)
+                        and not (hasattr(self.ai, "phase_exhausted") and self.ai.phase_exhausted("targeted"))):
+                    target = select_targeted(requirement, gaps_for(requirement, initial))
+                    if target[0]:
+                        jobs.append(StageJob(requirement.id, requirement,
+                                             self._targeted_payload(requirement, target[0], znp_by_id),
+                                             100 + 180 * len(target[0])))
+                prepared.append((requirement, initial, target))
+            replies = run_stage_jobs("targeted", jobs, points, TARGETED_PROMPT,
+                                     self.ai, self.parallelism)
+            for requirement, initial, target in prepared:
+                future = None
+                if target and target[0]:
+                    selected = target[0]
+                    ids = {row["clause_id"] for row in selected}
+                    reply = replies.get(requirement.id)
+                    valid = isinstance(reply, dict) and isinstance(reply.get("links"), list)
+                    future = Future()
+                    future.set_result({
+                        "answers": [(selected, reply)] if valid else [],
+                        "checked_ids": ids if valid else set(),
+                        "failed_ids": set() if valid else ids,
+                        "requests": 1, "truncated": 0,
+                        "invalid_response": not valid, "limit_reached": False,
+                    })
+                yield requirement, initial, target, future
+
         def coverage_inputs():
+            if self.batch_stages:
+                yield from batched_coverage_inputs()
+                return
             if self.parallelism == 1:
                 for requirement in tu_requirements:
                     yield requirement, None, None, None
@@ -1234,7 +1313,7 @@ class ZnPFirstAgent:
             if initial and initial_evidence == json.dumps(evidence, ensure_ascii=False, sort_keys=True):
                 coverage_results[requirement.id] = initial
             elif model_available:
-                if self.parallelism > 1:
+                if self.parallelism > 1 or self.batch_stages:
                     deferred_coverage.append((requirement, evidence))
                 else:
                     coverage_results[requirement.id] = coverage_for(requirement, evidence)
@@ -1256,6 +1335,9 @@ class ZnPFirstAgent:
 
         # Targeted evidence has been merged in source order. Recheck only
         # changed evidence, with the same shared cap and bounded concurrency.
+        if deferred_coverage and self.batch_stages and model_available:
+            coverage_results.update(batched_coverage(deferred_coverage))
+            deferred_coverage = []
         if deferred_coverage:
             with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
                 for offset in range(0, len(deferred_coverage), self.parallelism):
@@ -1306,7 +1388,43 @@ class ZnPFirstAgent:
             return (conflict_candidates(requirement, search_clauses)
                     if covered and links.get(requirement.id) else [])
 
+        def batched_audit_inputs():
+            prepared = [(r, audit_candidates(r)) for r in tu_requirements]
+            jobs = []
+            for requirement, candidates in prepared:
+                if not model_available or (hasattr(self.ai, "phase_exhausted")
+                                           and self.ai.phase_exhausted("contradictions")):
+                    continue
+                selected = candidates[:10]
+                for offset in range(0, len(selected), 8):
+                    batch = selected[offset:offset+8]
+                    jobs.append(StageJob(f"{requirement.id}:{offset}", requirement,
+                                         {"requirement": {"id": requirement.id, "text": requirement.text,
+                                                          "context_sources": requirement.context_sources},
+                                          "candidates": batch}, 100 + 180 * len(batch)))
+            replies = run_stage_jobs("contradictions", jobs, points, CONFLICT_PROMPT,
+                                     self.ai, self.parallelism)
+            scheduled = {j.id for j in jobs}
+            for requirement, candidates in prepared:
+                future = None
+                if f"{requirement.id}:0" in scheduled:
+                    # Reuse the established per-candidate provenance validator
+                    # with the already received replies, not a second API call.
+                    class SavedReplies:
+                        def __init__(self, rows):
+                            self.rows = iter(rows)
+                        def complete_json(self, **kwargs):
+                            return next(self.rows)
+                    saved = SavedReplies([replies.get(f"{requirement.id}:{i}")
+                                          for i in range(0, len(candidates[:10]), 8)])
+                    future = Future()
+                    future.set_result(assess_conflicts(requirement, candidates[:10], saved))
+                yield requirement, candidates, future
+
         def audit_inputs():
+            if self.batch_stages:
+                yield from batched_audit_inputs()
+                return
             if self.parallelism == 1:
                 for requirement in tu_requirements:
                     yield requirement, audit_candidates(requirement), None
@@ -1441,6 +1559,8 @@ class ZnPFirstAgent:
             "validated_links": primary_links_total,
             "limited": matching_limited,
         }
+        if self.batch_stages and hasattr(self.ai, "attempted"):
+            targeted_calls = self.ai.attempted["targeted"]
         targeted_summary = {
             "enabled": self.targeted_enabled,
             "attempted": targeted_calls if self.targeted_enabled else 0,
@@ -1640,6 +1760,7 @@ class ZnPFirstAgent:
                 } for atom, trace in zip(search_clauses, traces)],
                 "matching_limit_reached": matching_limited,
                 "primary_matching_mode": "grouped" if self.grouped_matching else "atomic",
+                "stage_batching": bool(self.batch_stages),
                 "grouped_matching": group_stats if self.grouped_matching else None,
                 "primary_parallelism": self.parallelism,
                 "coverage_parallelism": self.parallelism,
