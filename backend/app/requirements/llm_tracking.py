@@ -82,6 +82,8 @@ class TrackedRequirementsLLM:
             return "other"
         if not isinstance(payload, dict):
             return "other"
+        if "stage_jobs" in payload and payload.get("phase") in {"coverage", "targeted", "contradictions"}:
+            return payload["phase"]
         if payload.get("phase") == "source_recovery":
             return "source_recovery"
         if "clause_text" in payload:
