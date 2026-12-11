@@ -193,3 +193,36 @@ def test_embeddings_reused_after_service_recreation_and_changed_text_invalidates
     other=EmbeddingService(provider=provider,model="e5-other",cache_dir=tmp_path)
     other.embed_documents(["один"])
     assert len(calls)==5
+
+
+def test_source_recovery_groups_by_section_without_mixing_documents(monkeypatch):
+    from app.requirements.source_recovery import grouped_recovery_batches
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512000)
+    def candidate(i, side, section):
+        return SimpleNamespace(side=side, atom=SimpleNamespace(section_path=section),
+                               payload={"fragment_id":str(i),"text":"Технический текст",
+                                        "neighbors":[],"side":side})
+    candidates = [candidate(i,"tu","2.1") for i in range(15)]
+    candidates += [candidate(16,"tu","2.2"),candidate(17,"znp","2.1")]
+    assert [len(batch) for batch in grouped_recovery_batches(candidates, by_section=True)] == [15,1,1]
+    assert [len(batch) for batch in grouped_recovery_batches(candidates)] == [12,5]
+
+
+def test_retrieval_reuses_exact_lexical_features(monkeypatch):
+    from app.requirements import tools
+    original = tools._extract_search_parameters
+    calls = []
+    def extract(text):
+        calls.append(text)
+        return original(text)
+    tools._search_features.cache_clear()
+    monkeypatch.setattr(tools, "_extract_search_parameters", extract)
+    try:
+        candidates = [atom(1, "Мощность 150 кВт"),atom(2, "Мощность 200 кВт")]
+        first = tools.tool_search_znp_clauses("Мощность 150 кВт", candidates)
+        second = tools.tool_search_znp_clauses("Мощность 150 кВт", candidates)
+        assert first == second
+        assert len(calls) == 2
+    finally:
+        tools._search_features.cache_clear()
