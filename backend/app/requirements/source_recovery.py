@@ -144,7 +144,7 @@ def grouped_recovery_payload(batch):
     return {"phase": "source_recovery", "targets": targets, "neighbor_pool": neighbors}
 
 
-def grouped_recovery_batches(candidates):
+def grouped_recovery_batches(candidates, *, by_section=False):
     from app.core.config import settings
 
     def fits(batch):
@@ -153,19 +153,27 @@ def grouped_recovery_batches(candidates):
                 + settings.deepseek_max_tokens + 256 <= settings.requirements_grouped_context_tokens
                 and 100 + 100 * len(batch) <= settings.deepseek_max_tokens)
 
-    batches = []
-    batch = []
-    for candidate in candidates:
-        # Keep each group small enough for a role decision, not a second
-        # semantic document parser. No increase to the number of selected targets.
-        if batch and (len(batch) >= 12 or not fits([*batch, candidate])):
+    def pack(group):
+        batches = []
+        batch = []
+        for candidate in group:
+            if batch and ((not by_section and len(batch) >= 12) or not fits([*batch, candidate])):
+                batches.append(batch)
+                batch = []
+            if fits([candidate]):
+                batch.append(candidate)
+        if batch:
             batches.append(batch)
-            batch = []
-        if fits([candidate]):
-            batch.append(candidate)
-    if batch:
-        batches.append(batch)
-    return batches
+        return batches
+
+    if not by_section:
+        # Legacy in-progress jobs must reproduce their existing request IDs.
+        return pack(candidates)
+    groups = {}
+    for candidate in candidates:
+        key = (candidate.side, candidate.atom.section_path)
+        groups.setdefault(key, []).append(candidate)
+    return [batch for group in groups.values() for batch in pack(group)]
 
 
 def review_grouped_candidates(batches, model, *, parallelism):
