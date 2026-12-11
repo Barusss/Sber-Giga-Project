@@ -20,9 +20,11 @@ services:
     env_file: ${SBER_ENV_FILE:-.env}
     environment:
       EXPERTISE_LOG_DIR: /data/diagnostics/expertise
+      EMBEDDING_CACHE_DIR: /data/embedding-cache
     volumes:
       - uploads:/data/uploads
       - ocr_models:/root/.paddlex
+      - embedding_cache:/data/embedding-cache
       - ./diagnostics:/data/diagnostics
     ports:
       - "8000:8000"
@@ -45,3 +47,4 @@ volumes:
   postgres_data:
   uploads:
   ocr_models:
+  embedding_cache:
