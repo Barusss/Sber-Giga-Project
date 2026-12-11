@@ -433,6 +433,9 @@ def _analyze_test_subset(
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
     agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    agent.batch_stages = agent.grouped_matching and (
+        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+    )
     agent.batch_size = 6 if agent.grouped_matching else 10
     agent.max_batches = 1
     # Preview tests the primary ZnP -> TU route and TU coverage only.
