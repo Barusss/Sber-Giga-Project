@@ -673,9 +673,13 @@ def analyze_project_requirements(
     ]
     recovery_limit = (settings.requirements_llm_source_recovery_calls
                       if settings.requirements_source_recovery_enabled else 0)
+    agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    agent.batch_stages = agent.grouped_matching and (
+        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+    )
     recovery_plan = planned_candidates(candidates, recovery_limit)
-    recovery_batches = (grouped_recovery_batches(recovery_plan)
-                        if settings.requirements_grouped_matching_enabled else None)
+    recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages)
+                        if agent.grouped_matching else None)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
         max_calls=settings.requirements_llm_max_calls,
