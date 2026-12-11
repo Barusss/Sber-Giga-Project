@@ -43,6 +43,8 @@ class Settings(BaseSettings):
     requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
     requirements_llm_parallelism: int = Field(default=1, ge=1, le=100)
     requirements_grouped_matching_enabled: bool = False
+    # New full comparisons use independent TU stage packages when grouped mode is enabled.
+    requirements_stage_batching_enabled: bool = True
     # Conservative estimated full context reservation for grouped matching.
     requirements_grouped_context_tokens: int = Field(default=512_000, ge=8_000, le=900_000)
     # Resumable per-operation token budget (not a provider billing guarantee).
