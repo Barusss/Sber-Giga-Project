@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     embedding_enabled: bool = True
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     embedding_batch_size: int = 32
+    embedding_cache_dir: Path | None = None
 
     model_config = SettingsConfigDict(
         env_file=(REPO_ROOT / ".env", Path(".env")),
