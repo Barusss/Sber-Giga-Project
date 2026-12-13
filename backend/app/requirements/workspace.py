@@ -223,6 +223,8 @@ def run_comparison(
     checkpoint_job_id: str | None = None,
     checkpoint_session_factory=None,
     stage_batching: bool | None = None,
+    promote_points: bool | None = None,
+    compact_format: bool | None = None,
 ):
     pair = _pair(db, project_id, pair_id, edit=True)
     if checkpoint_job_id:
@@ -239,9 +241,14 @@ def run_comparison(
         )
     # Old durable jobs must recreate their original request fingerprints.
     # New jobs store their selected batching mode when enqueued.
-    agent = ZnPFirstAgent(ai_client=model, batch_stages=(
-        False if checkpoint_job_id and stage_batching is None else stage_batching
-    ))
+    # Missing version flags identify older jobs, not newly configured jobs.
+    new_run = not checkpoint_job_id and not test_mode
+    agent = ZnPFirstAgent(
+        ai_client=model,
+        batch_stages=(False if checkpoint_job_id and stage_batching is None else stage_batching),
+        promote_points=new_run if promote_points is None else promote_points,
+        compact_format=new_run if compact_format is None else compact_format,
+    )
     published_run: ComparisonRun | None = None
 
     def publish(response, session):
