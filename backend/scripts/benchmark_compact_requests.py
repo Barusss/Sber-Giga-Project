@@ -37,7 +37,8 @@ def request_parts(data):
         return None
     phase = payload.get("phase")
     if not ((phase == "matching" and "znp_atoms" in payload)
-            or (phase in {"coverage", "targeted", "contradictions"} and "stage_jobs" in payload)):
+            or (phase in {"coverage", "targeted", "contradictions"} and "stage_jobs" in payload)
+            or (phase == "source_recovery" and "targets" in payload)):
         return None
     return phase, system, user, payload
 
@@ -76,12 +77,16 @@ def main():
             continue
         phase, system, user, payload = parts
         started = perf_counter()
-        encoded, _ = compact_request(payload, records=True)
+        if phase == "source_recovery":
+            # Production recovery intentionally uses its own unchanged format.
+            encoded, new_system = user, system
+        else:
+            encoded, _ = compact_request(payload, records=True)
+            new_system = system + ID_PROMPT + POOL_PROMPT
         elapsed = (perf_counter() - started) * 1000
-        new_system = system + ID_PROMPT + POOL_PROMPT
         row = stats[phase]
         row["packets"] += 1
-        row["jobs"] += len(payload.get("stage_jobs", payload.get("znp_atoms", [])))
+        row["jobs"] += len(payload.get("stage_jobs", payload.get("znp_atoms", payload.get("targets", []))))
         row["old_bytes"] += len(system.encode("utf-8")) + len(user.encode("utf-8"))
         row["new_bytes"] += len(new_system.encode("utf-8")) + len(encoded.encode("utf-8"))
         row["encode_ms"] += elapsed
@@ -92,7 +97,8 @@ def main():
                                      for t in (new_system, encoded))
     if not stats:
         parser.error("No supported legacy grouped requests. Supply v1 saved requests, not v2 outputs.")
-    for row in stats.values():
+    for phase, row in stats.items():
+        row["format_changed"] = phase != "source_recovery"
         row["bytes_delta_pct"] = round(100 * (row["new_bytes"] / row["old_bytes"] - 1), 2)
         row["encode_ms"] = round(row["encode_ms"], 2)
         if tokenizer is None:
