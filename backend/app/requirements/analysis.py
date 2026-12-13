@@ -432,7 +432,9 @@ def _analyze_test_subset(
     # One candidate batch per ZnP atom. Coverage budget reflects the ACTUAL
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
-    agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    override = getattr(agent, "grouped_matching_override", None)
+    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+                              if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
         settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
@@ -675,7 +677,9 @@ def analyze_project_requirements(
     ]
     recovery_limit = (settings.requirements_llm_source_recovery_calls
                       if settings.requirements_source_recovery_enabled else 0)
-    agent.grouped_matching = settings.requirements_grouped_matching_enabled
+    override = getattr(agent, "grouped_matching_override", None)
+    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+                              if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
         settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
@@ -695,7 +699,6 @@ def analyze_project_requirements(
     )
     agent.ai = llm_ledger
     agent.parallelism = settings.requirements_llm_parallelism
-    agent.grouped_matching = settings.requirements_grouped_matching_enabled
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
