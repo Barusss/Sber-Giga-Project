@@ -73,6 +73,8 @@ export type AnalysisTrace = {
     context_sources?: Array<{fragment_id:string; text:string; page?:number|null}>
     warnings?: string[]
     model_checked: boolean
+    condition_review?: Array<{part:number;text:string;status:'linked'|'not_found'|'uncertain'|'context'|'unreviewed'}>
+    condition_review_incomplete?: boolean
     model_role?: 'technical'|'context'|'metadata'|'uncertain'|null
     model_role_reason?: string|null
     outcome?: string
@@ -96,6 +98,7 @@ export type AnalysisTrace = {
       tu_clause_number: string
       tu_text: string
       relation: string
+      proposed_relation?: string
       source_phase?: 'matching'|'targeted'|'audit'|'unknown'
       confidence?: number|null
       search_score?: number|null
