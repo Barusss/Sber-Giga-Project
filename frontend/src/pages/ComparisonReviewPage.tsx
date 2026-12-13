@@ -90,10 +90,11 @@ type AtomResult = NonNullable<AnalysisTrace['znp_atom_results']>[number]
 // These are evidence relations, not a verdict on the whole ZnP provision or TU requirement.
 function AtomResultSummary({atom}: {atom:AtomResult}) {
   const conflict = atom.links.find(link=>link.relation==='conflicts')
+  const suspected = atom.links.find(link=>link.relation!=='conflicts' && link.proposed_relation==='conflicts')
   const partial = atom.links.find(link=>link.relation==='partial')
   const support = atom.links.find(link=>link.relation==='supports')
-  const explanation = conflict || partial || support
-  const outcome = conflict ? 'Возможное противоречие' : partial ? 'Есть неподтверждённые условия' :
+  const explanation = conflict || suspected || partial || support
+  const outcome = conflict ? 'Возможное противоречие' : suspected ? 'Возможное расхождение — нужна проверка' : partial ? 'Есть неподтверждённые условия' :
     support ? 'Есть подтверждение условия ТУ' : ''
   const failed = Boolean(atom.error) || ['model_error','targeted_error','audit_error','audit_uncertain',
     'model_skipped','request_limit','invalid_response','context_limit','not_checked'].includes(atom.outcome || '')
@@ -103,7 +104,7 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
       <span className="pilot-atom-open"><span className="pilot-atom-open-label">Открыть подробности</span><span className="pilot-atom-close-label">Свернуть подробности</span><span aria-hidden="true" className="pilot-atom-chevron">›</span></span>
     </span>
     <span className="pilot-atom-preview">{atom.text.replace(/\s+/g,' ')}</span>
-    {explanation ? <span className={'outcome-inline '+(conflict?'danger':partial?'warn':'ok')}>
+    {explanation ? <span className={'outcome-inline '+(conflict?'danger':suspected||partial?'warn':'ok')}>
       <strong>{outcome} · ТУ {explanation.tu_clause_number}</strong>
       {explanation.reasoning?.trim() && <span> — {compact(explanation.reasoning,180)}</span>}
     </span> : <span className="pilot-atom-empty">
@@ -114,6 +115,8 @@ function AtomResultSummary({atom}: {atom:AtomResult}) {
       <small>{atom.outcome === 'nontechnical_reviewed' ? 'Исходный текст сохранён.' : 'Это не доказывает несоответствие.'}</small>
     </span>}
     {!!atom.review_only_matches?.length&&<span className="outcome-inline warn"><strong>Нужна ручная проверка:</strong> модель нашла цитаты, смысловая связь не подтверждена.</span>}
+    {atom.condition_review_incomplete && <span className="outcome-inline warn"><strong>Не все части положения проверены.</strong> Найденные доказательства сохранены.</span>}
+    {!!atom.condition_review?.some(part=>part.status==='not_found') && <span className="pilot-atom-warning">По отдельным частям связь не найдена. Это не доказывает несоответствие.</span>}
     {failed && <span className="pilot-atom-warning">{atomOutcomes[atom.outcome || ''] || 'Есть ограничения проверки'}. Подробнее в диагностике.</span>}
   </>
 }
@@ -675,6 +678,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               {atom.search_channels?.length === 1 && atom.search_channels[0] === 'lexical' &&
                 <p className="workspace-analysis-note">Семантический поиск недоступен; использован лексический поиск.</p>}
               {atom.error && <p className="workspace-analysis-note">Ошибка: {atom.error}</p>}
+              {!!atom.condition_review?.length && <details className="workspace-evidence-details">
+                <summary>Проверка частей положения ({atom.condition_review.length})</summary>
+                {atom.condition_review.map(part=><div key={part.part} className="outcome-condition">
+                  <strong>{({linked:"Найдена связь (не итоговый вывод)",not_found:"Связь не найдена",uncertain:"Нужна проверка инженера",context:"Поясняющий контекст",unreviewed:"Проверка не завершена"})[part.status]}</strong>
+                  <p><SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:part.text}}/></p>
+                </div>)}
+              </details>}
               {(atom.proposed_links ?? 0) > 0 && <p className="muted">
                 Основной и дополнительный поиск предложили: {atom.proposed_links}.
                 Прошло проверку: {atom.validated_links ?? 0}.
