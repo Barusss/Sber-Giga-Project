@@ -84,9 +84,15 @@ def pool_records(payload):
     and no technical text, order, candidate or permission is removed.
     """
     counts = Counter()
+    # Objects stay alive and immutable throughout this call. Reuse signatures
+    # between counting and packing instead of serializing each subtree twice.
+    signatures = {}
 
     def signature(value):
-        return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        key = id(value)
+        if key not in signatures:
+            signatures[key] = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+        return signatures[key]
 
     def collect(value, eligible=False):
         if eligible and isinstance(value, (dict, list)) and value:
@@ -127,6 +133,18 @@ def pool_records(payload):
     if records:
         result["record_pool"] = records
     return result
+
+
+def compact_fits(payload, max_bytes):
+    """Exact fit decision; skip record pooling when the plain encoding fits.
+
+    compact_request always chooses the smaller of plain and pooled encodings.
+    The fast path therefore preserves all batch boundaries and fingerprints.
+    """
+    encoded = LocalIds().encode(payload)
+    if len(encode_json(encoded).encode("utf-8")) <= max_bytes:
+        return True
+    return len(encode_json(pool_records(encoded)).encode("utf-8")) <= max_bytes
 
 
 def compact_request(payload, *, records=False):
