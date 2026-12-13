@@ -85,7 +85,7 @@ class StageJob:
     output_estimate: int
 
 
-def encode_jobs(phase, jobs, points):
+def build_stage_payload(phase, jobs, points):
     # Store every long literal string only once. This works across TU,
     # candidate evidence and source excerpts, with no truncation.
     texts, ids = {}, {}
@@ -114,15 +114,19 @@ def encode_jobs(phase, jobs, points):
             point_pool[pid] = pack(points.context(job.requirement))
         tasks.append({"job_id": job.id, "point_id": point_ids[key],
                       "data": pack(job.payload)})
-    return json.dumps({"phase": phase, "stage_jobs": tasks, "tu_points": point_pool,
-                       "text_pool": texts}, ensure_ascii=False, separators=(",", ":"))
+    return {"phase": phase, "stage_jobs": tasks, "tu_points": point_pool,
+            "text_pool": texts}
+
+
+def encode_jobs(phase, jobs, points):
+    return json.dumps(build_stage_payload(phase, jobs, points),
+                      ensure_ascii=False, separators=(",", ":"))
 
 
 def prepare_stage_request(phase, jobs, points, *, compact_format=False):
-    legacy = encode_jobs(phase, jobs, points)
     if not compact_format:
-        return legacy, None
-    return compact_request(json.loads(legacy), records=True)
+        return encode_jobs(phase, jobs, points), None
+    return compact_request(build_stage_payload(phase, jobs, points), records=True)
 
 
 def batch_prompt(single_prompt):
@@ -155,7 +159,10 @@ def stage_batches(phase, jobs, points, prompt, *, compact_format=False):
     batch = []
     for group in grouped.values():
         for job in group:
-            if batch and not fits([*batch, job]):
+            if batch:
+                if fits([*batch, job]):
+                    batch.append(job)
+                    continue
                 yield batch, True
                 batch = []
             if not fits([job]):
