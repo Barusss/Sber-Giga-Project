@@ -21,7 +21,7 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
-    group_prompt, AtomReply, encode_payload, fit_reason, section_groups, split_reply, technical_content,
+    prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
 )
 from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
 from app.requirements.extraction import is_table_metadata
@@ -133,6 +133,8 @@ class ZnPFirstAgent:
         parallelism: int = 1,
         grouped_matching: bool = False,
         batch_stages: bool | None = None,
+        promote_points: bool = False,
+        compact_format: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -146,6 +148,8 @@ class ZnPFirstAgent:
         self.parallelism = parallelism
         self.grouped_matching = grouped_matching
         self.batch_stages = batch_stages
+        self.promote_points = promote_points
+        self.compact_format = compact_format
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -191,12 +195,19 @@ class ZnPFirstAgent:
             user_prompt=json.dumps(payload, ensure_ascii=False),
         )
 
+    def _group_fit_reason(self, rows):
+        return fit_reason(rows, self._fragments_by_id,
+                          promote_points=self.promote_points, compact_format=self.compact_format)
+
     def _judge_group(self, rows):
         try:
-            reply = self.ai.complete_json(
-                system_prompt=group_prompt(rows),
-                user_prompt=encode_payload(rows, self._fragments_by_id),
+            prompt, encoded, ids = prepare_group_request(
+                rows, self._fragments_by_id, promote_points=self.promote_points,
+                compact_format=self.compact_format,
             )
+            reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+            if ids is not None:
+                reply = ids.decode(reply)
         except DeepSeekResponseError as exc:
             if "truncated" not in str(exc).casefold():
                 raise
@@ -635,13 +646,13 @@ class ZnPFirstAgent:
                         candidates = page["candidates"]
                         context, _ = retriever.matching_context(candidates, points)
                         row = (atom, candidates, context)
-                        reason = fit_reason([*rows, row], self._fragments_by_id)
+                        reason = self._group_fit_reason([*rows, row])
                         if rows and reason:
                             group_stats["context_splits" if reason == "context_budget"
                                         else "output_splits"] += 1
                             yield pending, rows
                             pending, rows = [], []
-                            reason = fit_reason([row], self._fragments_by_id)
+                            reason = self._group_fit_reason([row])
                         if reason:
                             group_stats["oversized_atoms"] += 1
                             yield [(atom, page, ranking)], []
@@ -782,8 +793,8 @@ class ZnPFirstAgent:
                 context, candidate_by_id = retriever.matching_context(candidates, points)
                 for rid, candidate in candidate_by_id.items():
                     remember_candidate(rid, atom.id, candidate.get("similarity_score", 0.0))
-                if self.grouped_matching and prefetched is None and fit_reason(
-                    [(atom, candidates, context)], self._fragments_by_id,
+                if self.grouped_matching and prefetched is None and self._group_fit_reason(
+                    [(atom, candidates, context)],
                 ):
                     atom_trace["steps"].append({
                         "tool": "context_limit",
@@ -1031,7 +1042,7 @@ class ZnPFirstAgent:
                     jobs.append(StageJob(obligation.id, requirement,
                                          coverage_payload(requirement, obligation, evidence), 220))
             replies = run_stage_jobs("coverage", jobs, points, COVERAGE_PROMPT,
-                                     self.ai, self.parallelism)
+                                     self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, evidence in rows:
                 if requirement.id in result:
                     continue
@@ -1072,7 +1083,7 @@ class ZnPFirstAgent:
                                              100 + 180 * len(target[0])))
                 prepared.append((requirement, initial, target))
             replies = run_stage_jobs("targeted", jobs, points, TARGETED_PROMPT,
-                                     self.ai, self.parallelism)
+                                     self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, initial, target in prepared:
                 future = None
                 if target and target[0]:
@@ -1403,7 +1414,7 @@ class ZnPFirstAgent:
                                                           "context_sources": requirement.context_sources},
                                           "candidates": batch}, 100 + 180 * len(batch)))
             replies = run_stage_jobs("contradictions", jobs, points, CONFLICT_PROMPT,
-                                     self.ai, self.parallelism)
+                                     self.ai, self.parallelism, compact_format=self.compact_format)
             scheduled = {j.id for j in jobs}
             for requirement, candidates in prepared:
                 future = None
@@ -1761,6 +1772,8 @@ class ZnPFirstAgent:
                 "matching_limit_reached": matching_limited,
                 "primary_matching_mode": "grouped" if self.grouped_matching else "atomic",
                 "stage_batching": bool(self.batch_stages),
+                "compact_format": self.compact_format,
+                "promote_points": self.promote_points,
                 "grouped_matching": group_stats if self.grouped_matching else None,
                 "primary_parallelism": self.parallelism,
                 "coverage_parallelism": self.parallelism,
