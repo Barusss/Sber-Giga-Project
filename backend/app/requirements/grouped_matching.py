@@ -6,6 +6,7 @@ import re
 from collections import Counter
 
 from app.core.config import settings
+from app.requirements.compact_payload import ID_PROMPT, compact_request
 
 GROUP_PROMPT = """Проверь положения одного раздела ЗнП на соответствие ТУ.
 Каждый атом ЗнП имеет собственный ID, список ранжированных candidate_ids
@@ -143,7 +144,7 @@ def section_groups(atoms, fragments_by_id=None):
         yield group
 
 
-def build_payload(rows, fragments_by_id=None):
+def build_payload(rows, fragments_by_id=None, *, promote_points=False):
     """rows: (atom, ranked candidates, neighboring candidates)."""
     source_pool = {}
     source_keys = {}
@@ -195,23 +196,37 @@ def build_payload(rows, fragments_by_id=None):
                     "warnings": item.get("warnings", []),
                     **({"point_source_ids": refs(item["point_sources"])} if item.get("point_sources") else {}),
                 }
+            elif promote_points and item.get("point_sources") and not tu[rid].get("point_source_ids"):
+                # The same requirement may first appear as neighbouring context.
+                # Upgrade only its context; original evidence permissions stay intact.
+                tu[rid]["point_source_ids"] = refs(item["point_sources"])
     return {"phase": "matching", "znp_atoms": atoms,
             "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
 
 
-def encode_payload(rows, fragments_by_id=None):
-    return json.dumps(build_payload(rows, fragments_by_id), ensure_ascii=False,
-                      separators=(",", ":"))
+def encode_payload(rows, fragments_by_id=None, *, promote_points=False):
+    return json.dumps(build_payload(rows, fragments_by_id, promote_points=promote_points),
+                      ensure_ascii=False, separators=(",", ":"))
 
 
-def fit_reason(rows, fragments_by_id=None):
+def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, compact_format=False):
+    prompt = group_prompt(rows)
+    if not compact_format:
+        return prompt, encode_payload(rows, fragments_by_id, promote_points=promote_points), None
+    payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
+    encoded, ids = compact_request(payload)
+    return prompt + ID_PROMPT, encoded, ids
+
+
+def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False):
     """Conservative context reservation and estimated answer size, not atom caps.
 
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
-    payload = encode_payload(rows, fragments_by_id)
-    reserved = (len(group_prompt(rows).encode("utf-8")) + len(payload.encode("utf-8"))
+    prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
+                                               compact_format=compact_format)
+    reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
                 + 256 + settings.deepseek_max_tokens)
     if reserved > settings.requirements_grouped_context_tokens:
         return "context_budget"
