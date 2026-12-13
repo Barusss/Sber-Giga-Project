@@ -25,7 +25,7 @@ export function requirementProblem(item:Item) {
   const conflict=conflicts[0] || matches.find(m=>m.atom_id===auditConflict?.atom_id)
   const partial=matches.filter(m=>m.relation==='partial')
   const incomplete=Boolean(d?.partial_result?.matching_unreviewed || d?.model_error || d?.candidate_limit_reached ||
-    d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete ||
+    d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete || d?.condition_review_incomplete ||
     (d?.targeted_diagnostics && (d.targeted_diagnostics.unchecked_candidates??0)>0) ||
     audit?.complete===false)
   const human=item.is_confirmed_by_human && item.status!=='needs_review'
@@ -59,6 +59,9 @@ export function requirementProblem(item:Item) {
   }else if(d?.review_only_matches?.length){
     title='Нужна проверка цитат инженером'
     reason='Модель нашла исходные цитаты, но автоматические правила не подтвердили их смысловую связь.'
+  }else if(d?.condition_review_incomplete){
+    title='Не завершена проверка составного положения ЗнП'
+    reason='Модель проверила не все части связанного положения. Найденные цитаты сохранены; остальные условия требуют проверки инженера.'
   }else if(gaps.length){
     const checkedGap=gaps.find(c=>c.checked!==false && c.status==='uncovered')
     title=checkedGap ? 'Не найдено подтверждение условия ТУ' : 'Нужна проверка условий инженером'
