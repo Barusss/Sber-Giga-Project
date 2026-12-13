@@ -200,3 +200,38 @@ def test_full_compact_pipeline_retains_source_validation(monkeypatch):
         assert item.validation_details["matches"]
         assert item.validation_details["matches"][0]["atom_id"].startswith("znp-")
     assert all(r.status.value == "needs_review" for r in result.checked_requirements[2:])
+
+
+def test_fast_fit_exact_with_and_without_pooling(monkeypatch):
+    from app.requirements import compact_payload as cp
+    record = {"link_id": str(UUID(int=999)), "text": "Полное доказательство " * 50}
+    payload = {"phase": "coverage", "stage_jobs": [
+        {"job_id": str(i), "data": {"evidence": [record]}} for i in range(10)]}
+    encoded, _ = cp.compact_request(payload, records=True)
+    actual_size = len(encoded.encode("utf-8"))
+    plain, _ = cp.compact_request(payload, records=False)
+    plain_size = len(plain.encode("utf-8"))
+    assert actual_size < plain_size
+    original = cp.pool_records
+    calls = []
+    def measured(value):
+        calls.append(True)
+        return original(value)
+    monkeypatch.setattr(cp, "pool_records", measured)
+    assert cp.compact_fits(payload, plain_size)
+    assert calls == []
+    assert cp.compact_fits(payload, actual_size)
+    assert len(calls) == 1
+    assert not cp.compact_fits(payload, actual_size - 1)
+    assert len(calls) == 2
+    assert cp.compact_request(payload, records=True)[0] == encoded
+
+
+def test_new_grouped_default_respects_explicit_opt_out(monkeypatch):
+    from app.core.config import Settings
+    monkeypatch.delenv("REQUIREMENTS_GROUPED_MATCHING_ENABLED", raising=False)
+    default = Settings(_env_file=None)
+    assert default.requirements_grouped_matching_enabled is False
+    assert default.new_comparison_grouped_matching is True
+    assert Settings(_env_file=None, requirements_grouped_matching_enabled=False).new_comparison_grouped_matching is False
+    assert Settings(_env_file=None, requirements_grouped_matching_enabled=True).new_comparison_grouped_matching is True
