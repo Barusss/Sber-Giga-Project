@@ -11,6 +11,7 @@ from app.ai import diagnostics
 from app.ai.deepseek import DeepSeekError, DeepSeekResponseError
 from app.core.config import settings
 from app.requirements.grouped_matching import _number
+from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
 
 
 def point_key(requirement):
@@ -117,6 +118,13 @@ def encode_jobs(phase, jobs, points):
                        "text_pool": texts}, ensure_ascii=False, separators=(",", ":"))
 
 
+def prepare_stage_request(phase, jobs, points, *, compact_format=False):
+    legacy = encode_jobs(phase, jobs, points)
+    if not compact_format:
+        return legacy, None
+    return compact_request(json.loads(legacy), records=True)
+
+
 def batch_prompt(single_prompt):
     return single_prompt + """
 Пакет независимых проверок ОДНОГО этапа. Предыдущие инструкции применяй к
@@ -132,16 +140,18 @@ def batch_prompt(single_prompt):
 """
 
 
-def stage_batches(phase, jobs, points, prompt):
+def stage_batches(phase, jobs, points, prompt, *, compact_format=False):
     # Keep related requirements contiguous; different points may share the
     # same request, but retain distinct context IDs.
     grouped = defaultdict(list)
     for job in jobs:
         grouped[point_key(job.requirement)].append(job)
     def fits(batch):
-        return (len(prompt.encode("utf-8")) + len(encode_jobs(phase, batch, points).encode("utf-8"))
-                + 256 + settings.deepseek_max_tokens <= settings.requirements_grouped_context_tokens
-                and 100 + sum(j.output_estimate for j in batch) <= settings.deepseek_max_tokens)
+        if 100 + sum(j.output_estimate for j in batch) > settings.deepseek_max_tokens:
+            return False
+        encoded, _ = prepare_stage_request(phase, batch, points, compact_format=compact_format)
+        return (len(prompt.encode("utf-8")) + len(encoded.encode("utf-8"))
+                + 256 + settings.deepseek_max_tokens <= settings.requirements_grouped_context_tokens)
     batch = []
     for group in grouped.values():
         for job in group:
@@ -157,19 +167,23 @@ def stage_batches(phase, jobs, points, prompt):
         yield batch, True
 
 
-def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1):
+def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1, *, compact_format=False):
     """Return one reply (or None) per job. Paid calls counted by the ledger.
     Missing/duplicate rows are explicitly unresolved; truncated groups split
     only when the provider returned no usable JSON. Pause signals propagate.
     """
     prompt = batch_prompt(single_prompt)
+    if compact_format:
+        prompt += ID_PROMPT + POOL_PROMPT
     def evaluate(batch, allowed, retry_missing=True):
         if not allowed:
             return {j.id: None for j in batch}
         diagnostics.record("stage_batch.request", stage=phase, jobs=len(batch))
         try:
-            response = ai.complete_json(system_prompt=prompt,
-                                        user_prompt=encode_jobs(phase, batch, points))
+            encoded, ids = prepare_stage_request(phase, batch, points, compact_format=compact_format)
+            response = ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+            if ids is not None:
+                response = ids.decode(response)
         except DeepSeekResponseError as exc:
             if "truncated" in str(exc).casefold() and len(batch) > 1:
                 mid = len(batch)//2
@@ -192,7 +206,7 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1):
         return result
 
     result = {}
-    batches = iter(stage_batches(phase, jobs, points, prompt))
+    batches = iter(stage_batches(phase, jobs, points, prompt, compact_format=compact_format))
     with ThreadPoolExecutor(max_workers=parallelism) as pool:
         while True:
             wave = []
