@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     embedding_batch_size: int = 32
     embedding_cache_dir: Path | None = None
 
+    @property
+    def new_comparison_grouped_matching(self) -> bool:
+        # Keep the historical default for existing jobs without a pinned
+        # grouping flag. New full background comparisons default to grouping.
+        if "requirements_grouped_matching_enabled" in self.model_fields_set:
+            return self.requirements_grouped_matching_enabled
+        return True
+
     model_config = SettingsConfigDict(
         env_file=(REPO_ROOT / ".env", Path(".env")),
         extra="ignore",
