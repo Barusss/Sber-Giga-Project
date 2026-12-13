@@ -288,7 +288,7 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
         kwargs["allow_incomplete_sources"] = bool(
             job.params.get("allow_incomplete_sources", False)
         )
-        for flag in ("stage_batching", "promote_points", "compact_format"):
+        for flag in ("grouped_matching", "stage_batching", "promote_points", "compact_format"):
             if flag in job.params:
                 kwargs[flag] = job.params[flag]
         kwargs["checkpoint_job_id"] = job.id
@@ -512,12 +512,15 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
         )).all()
         if len(pairs) != len(set(payload.pair_ids)):
             raise HTTPException(422, "All pairs must belong to this project")
+        grouped = (settings.requirements_grouped_matching_enabled if payload.test_mode
+                   else settings.new_comparison_grouped_matching)
         params = {
             "pair_ids": list(dict.fromkeys(payload.pair_ids)),
             "test_mode": payload.test_mode,
             "allow_incomplete_sources": payload.allow_incomplete_sources,
             "llm_token_budget": settings.requirements_llm_token_budget,
-            "stage_batching": settings.requirements_stage_batching_enabled and settings.requirements_grouped_matching_enabled,
+            "grouped_matching": grouped,
+            "stage_batching": settings.requirements_stage_batching_enabled and grouped,
             "promote_points": True,
             "compact_format": True,
         }
