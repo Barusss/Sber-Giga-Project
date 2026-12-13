@@ -440,6 +440,7 @@ def _analyze_test_subset(
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
+    agent.review_conditions = bool(agent.grouped_matching and agent.review_conditions)
     agent.batch_size = 6 if agent.grouped_matching else 10
     agent.max_batches = 1
     # Preview tests the primary ZnP -> TU route and TU coverage only.
@@ -685,6 +686,7 @@ def analyze_project_requirements(
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
+    agent.review_conditions = bool(agent.grouped_matching and agent.review_conditions)
     recovery_plan = planned_candidates(candidates, recovery_limit)
     recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages)
                         if agent.grouped_matching else None)
