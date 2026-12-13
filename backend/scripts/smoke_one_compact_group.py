@@ -19,7 +19,10 @@ import httpx
 from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient
 from app.core.config import settings
 from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
-from app.requirements.grouped_matching import GROUP_PROMPT, POINT_PROMPT, split_reply, technical_content
+from app.requirements.grouped_matching import (
+    GROUP_PROMPT, POINT_PROMPT, CONDITION_PROMPT, add_review_parts,
+    validate_part_checks, split_reply, technical_content,
+)
 from scripts.benchmark_compact_requests import request_parts
 
 SUFFIX = "\nReturn exactly one valid JSON object. Do not use Markdown fences."
@@ -84,7 +87,8 @@ def prepare_packet(payload, clause, max_bytes, tokenizer=None):
             return None
     if clause == "10.5" and not focus_control_available(payload, focus[0]):
         return None
-    prompt = GROUP_PROMPT + POINT_PROMPT + ID_PROMPT + POOL_PROMPT
+    payload = add_review_parts(json.loads(json.dumps(payload, ensure_ascii=False)))
+    prompt = GROUP_PROMPT + POINT_PROMPT + CONDITION_PROMPT + ID_PROMPT + POOL_PROMPT
     encoded, ids = compact_request(payload, records=True)
     if ids.decode(expand_records(json.loads(encoded))) != payload:
         raise ValueError("Compact roundtrip mismatch; no request permitted")
@@ -172,6 +176,8 @@ def summarize(packet, answer):
                "context_complaint_clauses": [], "focus_clause": packet["focus"]["clause_number"],
                "focus_links": [], "search_more_rows": 0}
     frequency = avr = False
+    summary["condition_review_incomplete_clauses"] = []
+    summary["focus_condition_checks"] = []
     for aid, reply in replies.items():
         atom = atoms[aid]
         if reply["role"] in {"metadata", "context"} and technical_content(text_of(payload, atom)):
@@ -179,6 +185,7 @@ def summarize(packet, answer):
         if reply["search_more"]:
             summary["search_more_rows"] += 1
         reasons = [reply["role_reason"]]
+        exact_links = []
         allowed = set(atom["candidate_ids"] + atom["context_candidate_ids"])
         for link in reply["links"]:
             summary["proposed_links"] += 1
@@ -196,6 +203,7 @@ def summarize(packet, answer):
                      and quote_ok(payload, target, tq))
             if exact:
                 summary["exact_source_links"] += 1
+                exact_links.append({"quote": zq})
             if aid == packet["focus"]["id"]:
                 summary["focus_links"].append({"tu_clause": target["clause_number"],
                     "relation": link.get("relation"), "exact": exact,
@@ -205,6 +213,11 @@ def summarize(packet, answer):
                     frequency |= bool(re.search(r"\b50\s*±\s*0[,.]8\s*гц", t)
                                       and re.search(r"\b55\s*гц", z))
                     avr |= ("сильного действия" in t or "арв сд" in t) and "слабого действия" in z
+        checks = validate_part_checks(text_of(payload, atom), reply, exact_links)
+        if any(row["status"] in {"unreviewed", "uncertain"} for row in checks):
+            summary["condition_review_incomplete_clauses"].append(atom["clause_number"])
+        if aid == packet["focus"]["id"]:
+            summary["focus_condition_checks"] = checks
         if any(CONTEXT_COMPLAINT.search(reason) for reason in reasons):
             summary["context_complaint_clauses"].append(atom["clause_number"])
     summary["focus_role"] = replies.get(packet["focus"]["id"], {}).get("role")
@@ -216,6 +229,7 @@ def summarize(packet, answer):
         summary["missing_or_invalid_rows"] == 0
         and summary["proposed_links"] == summary["allowed_candidate_links"] == summary["exact_source_links"]
         and summary["technical_role_errors"] == 0 and summary["exact_source_links"] > 0
+        and not summary["condition_review_incomplete_clauses"]
     )
     # No complaint regex is not proof of correct semantic understanding.
     summary["semantic_controls_pass"] = (frequency and avr) if summary["focus_clause"] == "10.5" else None
