@@ -899,7 +899,9 @@ class ZnPFirstAgent:
                         rejected["unknown_candidate"] += 1
                         continue
                     proposal_id = _proposal_id(rid, atom.id, proposal, self.review_conditions)
-                    if proposal_id in seen_evidence if self.review_conditions else (atom.id, rid) in seen:
+                    duplicate = (proposal_id in seen_evidence if self.review_conditions
+                                 else (atom.id, rid) in seen)
+                    if duplicate:
                         rejected["duplicate_link"] += 1
                         continue
                     manual_before = len(manual_evidence[rid])
@@ -1312,7 +1314,9 @@ class ZnPFirstAgent:
                                         rejected["unknown_candidate"] += 1
                                         continue
                                     proposal_id = _proposal_id(requirement.id, aid, proposal, self.review_conditions)
-                                    if proposal_id in seen_evidence if self.review_conditions else (aid, requirement.id) in seen:
+                                    duplicate = (proposal_id in seen_evidence if self.review_conditions
+                                                 else (aid, requirement.id) in seen)
+                                    if duplicate:
                                         continue
                                     atom = znp_by_id[aid]
                                     trace = traces_by_atom[aid]
@@ -1570,6 +1574,7 @@ class ZnPFirstAgent:
                     "tu_clause_number": requirement.clause_number,
                     "tu_text": requirement.text[:1000],
                     "relation": link["relation"],
+                    "proposed_relation": link.get("proposed_relation", link["relation"]),
                     "source_phase": link.get("source_phase", "audit"),
                     "confidence": (
                         link.get("confidence")
