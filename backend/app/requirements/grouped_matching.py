@@ -62,6 +62,87 @@ point_source_ids у кандидата ТУ указывают на полный
 """
 
 
+CONDITION_PROMPT = """
+Проверка составного положения: сначала прочитай весь атом и исходный пункт ТУ,
+затем последовательно проверь каждую самостоятельную характеристику, а не только
+первое совпадение. Отдельно сопоставь тип оборудования, состав, режим, каждое
+число с единицей и допуском, обязательные функции, запреты и исключения.
+Проверь также кандидатов из context_candidate_ids: они самостоятельные требования,
+а не только справочный текст. Найденное совпадение по типу или комплектности
+не отменяет проверку других характеристик. Если одна характеристика совпадает,
+а другая противоречит ТУ, верни ОБЕ отдельные связи с точными парными цитатами,
+даже если requirement_id одинаков. Не смешивай разные объекты или режимы.
+Поля review_parts — дословные части атома для контроля чтения, НЕ новые
+самостоятельные требования. Учитывай общий контекст и зависимые условия.
+Для technical/uncertain атома с review_parts добавь в его объект ответа
+"part_checks":[{"part":1,"status":"linked|not_found|uncertain|context"}, ...].
+Верни ровно одну отметку на каждый номер part. linked означает, что есть
+хотя бы одна конкретная связь с цитатой из этой части, не полное соответствие.
+not_found — проверены доступные кандидаты, сопоставимая связь не найдена;
+uncertain — часть не удалось уверенно проверить; context — только пояснение
+без самостоятельного технического условия. Не помечай технический параметр
+как context. Не выдумывай цитаты ради заполнения списка. Даже без review_parts
+проверяй все характеристики. search_more=true, если для оставшегося технического
+условия нужны другие кандидаты ТУ; одно найденное совпадение не причина
+остановиться. Не запрашивай новый поиск, если он заведомо не поможет.
+"""
+
+
+def review_parts(text):
+    # Reading anchors only. No classification or verdict is made by this split.
+    # Preserve the complete atom, including punctuation and all dependencies.
+    parts = [part.strip() for part in re.split(
+        r"[;•\\r\\n]+|(?<=[.!?])\\s+(?=[А-ЯЁA-Z])", text) if part.strip()]
+    return parts if len(parts) > 1 else []
+
+
+def add_review_parts(payload):
+    pool = payload["text_pool"]
+    ids = {value: key for key, value in pool.items()}
+    for atom in payload["znp_atoms"]:
+        parts = review_parts(pool[atom["text_id"]])
+        if parts:
+            rows = []
+            for index, part in enumerate(parts, 1):
+                if part not in ids:
+                    ref = f"t{len(pool)+1}"
+                    ids[part] = ref
+                    pool[ref] = part
+                rows.append({"part": index, "text_id": ids[part]})
+            atom["review_parts"] = rows
+    return payload
+
+
+def validate_part_checks(text, decision, source_links):
+    """Check only response completeness and quote anchoring, never semantics."""
+    parts = review_parts(text)
+    if not parts or decision.get("role") in {"metadata", "context"}:
+        return []
+    raw = decision.get("part_checks")
+    rows = [r for r in raw if isinstance(r, dict) and type(r.get("part")) is int] if isinstance(raw, list) else []
+    counts = Counter(r["part"] for r in rows)
+    by_part = {r["part"]: r.get("status") for r in rows if counts[r["part"]] == 1}
+
+    def normalize(value):
+        return " ".join(value.split()).casefold()
+
+    quotes = [normalize(link["quote"]) for link in source_links
+              if isinstance(link.get("quote"), str) and link["quote"].strip()]
+    result = []
+    for index, part in enumerate(parts, 1):
+        status = by_part.get(index)
+        if status not in {"linked", "not_found", "uncertain", "context"}:
+            status = "unreviewed"
+        if status == "linked":
+            normalized = normalize(part)
+            if not any(q in normalized or normalized in q for q in quotes):
+                status = "unreviewed"
+        elif status == "context" and technical_content(part):
+            status = "uncertain"
+        result.append({"part": index, "text": part, "status": status})
+    return result
+
+
 def group_prompt(rows):
     return GROUP_PROMPT + (POINT_PROMPT if any(
         item.get("point_sources") for _, candidates, context in rows
@@ -209,29 +290,39 @@ def encode_payload(rows, fragments_by_id=None, *, promote_points=False):
                       ensure_ascii=False, separators=(",", ":"))
 
 
-def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, compact_format=False):
+def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
+                          review_conditions=False):
     prompt = group_prompt(rows)
-    if not compact_format:
-        return prompt, encode_payload(rows, fragments_by_id, promote_points=promote_points), None
+    if review_conditions:
+        prompt += CONDITION_PROMPT
     payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
+    if review_conditions:
+        add_review_parts(payload)
+    if not compact_format:
+        return prompt, json.dumps(payload, ensure_ascii=False, separators=(",", ":")), None
     encoded, ids = compact_request(payload, records=True)
     return prompt + ID_PROMPT + POOL_PROMPT, encoded, ids
 
 
-def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False):
+def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
+               review_conditions=False):
     """Conservative context reservation and estimated answer size, not atom caps.
 
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
     if compact_format:
-        prompt = group_prompt(rows) + ID_PROMPT + POOL_PROMPT
+        prompt = group_prompt(rows) + (CONDITION_PROMPT if review_conditions else "") + ID_PROMPT + POOL_PROMPT
         max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
                      - 256 - settings.deepseek_max_tokens)
-        if not compact_fits(build_payload(rows, fragments_by_id, promote_points=promote_points), max_bytes):
+        payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
+        if review_conditions:
+            add_review_parts(payload)
+        if not compact_fits(payload, max_bytes):
             return "context_budget"
     else:
-        prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points)
+        prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
+                                                   review_conditions=review_conditions)
         reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
                     + 256 + settings.deepseek_max_tokens)
         if reserved > settings.requirements_grouped_context_tokens:
@@ -240,6 +331,10 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
     # are handled by the existing truncation/checkpoint path.
     expected_output = 100 + sum(80 + 120 * min(1, len(candidates))
                                 for _, candidates, _ in rows)
+    if review_conditions:
+        # Reserve checklist entries and possible additional evidence relations.
+        expected_output += sum(100 * max(0, len(review_parts(atom.text))-1)
+                               for atom, _, _ in rows)
     if len(rows) > 1 and expected_output > settings.deepseek_max_tokens:
         return "output_budget"
     return None
