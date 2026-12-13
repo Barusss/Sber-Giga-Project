@@ -424,6 +424,9 @@ def test_comparison_details_are_persisted_while_running(ops_client, monkeypatch)
 
 @pytest.mark.parametrize("allow_incomplete", [False, True])
 def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch, allow_incomplete):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "__pydantic_fields_set__", set(settings.model_fields_set) - {"requirements_grouped_matching_enabled"})
+    monkeypatch.setattr(settings, "requirements_stage_batching_enabled", True)
     project = create_project(ops_client)
     tu = create_document(ops_client, project, "tu", monkeypatch)
     znp = create_document(ops_client, project, "znp", monkeypatch)
@@ -440,7 +443,7 @@ def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch,
     def worker(pid, comparison_id, db, progress_callback=None, **kwargs):
         attempts.append(kwargs.get("checkpoint_job_id"))
         permissions.append(kwargs.get("allow_incomplete_sources"))
-        formats.append(tuple(kwargs.get(key) for key in ("stage_batching", "promote_points", "compact_format")))
+        formats.append(tuple(kwargs.get(key) for key in ("grouped_matching", "stage_batching", "promote_points", "compact_format")))
         progress_callback("verifying", 1, 2, "1.1")
         if len(attempts) == 1:
             started.set()
@@ -474,6 +477,8 @@ def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch,
     assert paused["status"] == "paused", paused
     assert paused["result"]["comparison_progress"]["requirements_current"] == 1
 
+    # Changing the deployment config must not change this saved job format.
+    monkeypatch.setattr(settings, "requirements_grouped_matching_enabled", False)
     resumed = ops_client.post(
         f"/api/v1/projects/{project}/operations/{job_id}/resume",
         json={"accept_replay_risk": False},
@@ -487,4 +492,4 @@ def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch,
     assert attempts == [job_id, job_id]
     assert permissions == [allow_incomplete, allow_incomplete]
     assert formats[0] == formats[1]
-    assert formats[0][1:] == (True, True)
+    assert formats[0] == (True, True, True, True)
