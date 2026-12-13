@@ -20,7 +20,7 @@ from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient
 from app.core.config import settings
 from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
 from app.requirements.grouped_matching import GROUP_PROMPT, POINT_PROMPT, split_reply, technical_content
-from benchmark_compact_requests import request_parts
+from scripts.benchmark_compact_requests import request_parts
 
 SUFFIX = "\nReturn exactly one valid JSON object. Do not use Markdown fences."
 
