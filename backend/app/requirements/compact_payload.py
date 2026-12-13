@@ -12,7 +12,7 @@ ID_FIELDS = frozenset({
 SHARED_FIELDS = frozenset({
     "tu_requirement", "requirement", "obligation", "evidence", "znp_candidates",
     "candidates", "source_fragments", "context_sources", "requirements",
-    "conditions", "mismatches",
+    "conditions", "mismatches", "point_source_ids", "context_source_ids", "source_ids",
 })
 
 ID_PROMPT = """
