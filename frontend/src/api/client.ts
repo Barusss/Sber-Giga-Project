@@ -71,6 +71,7 @@ export type RequirementCheckItem = {
   method?: string | null
   validation_details?: {
     partial_result?: {matching_unreviewed:number;coverage_unreviewed:number}
+    condition_review_incomplete?: boolean
     version?: number
     pipeline?: string
     matches?: Array<{
