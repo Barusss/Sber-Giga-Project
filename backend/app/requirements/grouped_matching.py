@@ -92,7 +92,7 @@ def review_parts(text):
     # Reading anchors only. No classification or verdict is made by this split.
     # Preserve the complete atom, including punctuation and all dependencies.
     parts = [part.strip() for part in re.split(
-        r"[;•\\r\\n]+|(?<=[.!?])\\s+(?=[А-ЯЁA-Z])", text) if part.strip()]
+        r"[;•\r\n]+|(?<=[.!?])\s+(?=[А-ЯЁA-Z])", text) if part.strip()]
     return parts if len(parts) > 1 else []
 
 
@@ -131,7 +131,7 @@ def validate_part_checks(text, decision, source_links):
     result = []
     for index, part in enumerate(parts, 1):
         status = by_part.get(index)
-        if status not in {"linked", "not_found", "uncertain", "context"}:
+        if not isinstance(status, str) or status not in {"linked", "not_found", "uncertain", "context"}:
             status = "unreviewed"
         if status == "linked":
             normalized = normalize(part)
