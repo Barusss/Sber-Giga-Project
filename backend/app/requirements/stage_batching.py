@@ -11,7 +11,7 @@ from app.ai import diagnostics
 from app.ai.deepseek import DeepSeekError, DeepSeekResponseError
 from app.core.config import settings
 from app.requirements.grouped_matching import _number
-from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
+from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_fits, compact_request
 
 
 def point_key(requirement):
@@ -153,9 +153,11 @@ def stage_batches(phase, jobs, points, prompt, *, compact_format=False):
     def fits(batch):
         if 100 + sum(j.output_estimate for j in batch) > settings.deepseek_max_tokens:
             return False
-        encoded, _ = prepare_stage_request(phase, batch, points, compact_format=compact_format)
-        return (len(prompt.encode("utf-8")) + len(encoded.encode("utf-8"))
-                + 256 + settings.deepseek_max_tokens <= settings.requirements_grouped_context_tokens)
+        max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
+                     - 256 - settings.deepseek_max_tokens)
+        if compact_format:
+            return compact_fits(build_stage_payload(phase, batch, points), max_bytes)
+        return len(encode_jobs(phase, batch, points).encode("utf-8")) <= max_bytes
     batch = []
     for group in grouped.values():
         for job in group:
