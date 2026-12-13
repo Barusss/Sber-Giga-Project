@@ -6,7 +6,7 @@ import re
 from collections import Counter
 
 from app.core.config import settings
-from app.requirements.compact_payload import ID_PROMPT, compact_request
+from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
 
 GROUP_PROMPT = """Проверь положения одного раздела ЗнП на соответствие ТУ.
 Каждый атом ЗнП имеет собственный ID, список ранжированных candidate_ids
@@ -214,8 +214,8 @@ def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, c
     if not compact_format:
         return prompt, encode_payload(rows, fragments_by_id, promote_points=promote_points), None
     payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
-    encoded, ids = compact_request(payload)
-    return prompt + ID_PROMPT, encoded, ids
+    encoded, ids = compact_request(payload, records=True)
+    return prompt + ID_PROMPT + POOL_PROMPT, encoded, ids
 
 
 def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False):
