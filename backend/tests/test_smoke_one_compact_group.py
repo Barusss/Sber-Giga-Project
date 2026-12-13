@@ -39,6 +39,7 @@ def test_requires_point_context_and_checks_both_conflicts():
     packet = prepare_packet(payload, "10.5", 220000)
     assert packet is not None
     row = {"atom_id": "znp-1", "role": "technical", "role_reason": "Проверено", "search_more": False,
+           "part_checks": [{"part": 1, "status": "linked"}, {"part": 2, "status": "linked"}],
            "links": [{"requirement_id": "tu-1", "relation": "conflicts", "tu_quote": tu,
                       "znp_quote": znp, "reasoning": "Разные параметры"}]}
     another = {"atom_id": "znp-2", "role": "technical", "role_reason": "Проверено",
