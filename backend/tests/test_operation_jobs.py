@@ -443,7 +443,7 @@ def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch,
     def worker(pid, comparison_id, db, progress_callback=None, **kwargs):
         attempts.append(kwargs.get("checkpoint_job_id"))
         permissions.append(kwargs.get("allow_incomplete_sources"))
-        formats.append(tuple(kwargs.get(key) for key in ("grouped_matching", "stage_batching", "promote_points", "compact_format")))
+        formats.append(tuple(kwargs.get(key) for key in ("grouped_matching", "stage_batching", "promote_points", "compact_format", "review_conditions")))
         progress_callback("verifying", 1, 2, "1.1")
         if len(attempts) == 1:
             started.set()
@@ -492,4 +492,4 @@ def test_comparison_can_pause_and_resume_same_operation(ops_client, monkeypatch,
     assert attempts == [job_id, job_id]
     assert permissions == [allow_incomplete, allow_incomplete]
     assert formats[0] == formats[1]
-    assert formats[0] == (True, True, True, True)
+    assert formats[0] == (True, True, True, True, True)
