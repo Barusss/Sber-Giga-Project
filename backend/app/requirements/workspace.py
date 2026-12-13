@@ -223,6 +223,7 @@ def run_comparison(
     checkpoint_job_id: str | None = None,
     checkpoint_session_factory=None,
     stage_batching: bool | None = None,
+    grouped_matching: bool | None = None,
     promote_points: bool | None = None,
     compact_format: bool | None = None,
 ):
@@ -249,6 +250,10 @@ def run_comparison(
         promote_points=new_run if promote_points is None else promote_points,
         compact_format=new_run if compact_format is None else compact_format,
     )
+    # A previous stage-batched job necessarily used grouped matching.
+    # Other legacy jobs retain the original environment-driven behaviour.
+    agent.grouped_matching_override = (True if grouped_matching is None and stage_batching is True
+                                       else grouped_matching)
     published_run: ComparisonRun | None = None
 
     def publish(response, session):
