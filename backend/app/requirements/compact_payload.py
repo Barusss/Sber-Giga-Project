@@ -132,6 +132,9 @@ def pool_records(payload):
 def compact_request(payload, *, records=False):
     ids = LocalIds()
     encoded = ids.encode(payload)
+    plain = encode_json(encoded)
     if records:
-        encoded = pool_records(encoded)
-    return encode_json(encoded), ids
+        pooled = encode_json(pool_records(encoded))
+        if len(pooled.encode("utf-8")) < len(plain.encode("utf-8")):
+            return pooled, ids
+    return plain, ids
