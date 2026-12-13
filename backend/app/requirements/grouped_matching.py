@@ -6,7 +6,7 @@ import re
 from collections import Counter
 
 from app.core.config import settings
-from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
+from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_fits, compact_request
 
 GROUP_PROMPT = """Проверь положения одного раздела ЗнП на соответствие ТУ.
 Каждый атом ЗнП имеет собственный ID, список ранжированных candidate_ids
@@ -224,12 +224,18 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
-    prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
-                                               compact_format=compact_format)
-    reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
-                + 256 + settings.deepseek_max_tokens)
-    if reserved > settings.requirements_grouped_context_tokens:
-        return "context_budget"
+    if compact_format:
+        prompt = group_prompt(rows) + ID_PROMPT + POOL_PROMPT
+        max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
+                     - 256 - settings.deepseek_max_tokens)
+        if not compact_fits(build_payload(rows, fragments_by_id, promote_points=promote_points), max_bytes):
+            return "context_budget"
+    else:
+        prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points)
+        reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
+                    + 256 + settings.deepseek_max_tokens)
+        if reserved > settings.requirements_grouped_context_tokens:
+            return "context_budget"
     # Allow a singleton to attempt the normal output limit. Longer responses
     # are handled by the existing truncation/checkpoint path.
     expected_output = 100 + sum(80 + 120 * min(1, len(candidates))
