@@ -24,6 +24,7 @@ from app.requirements.grouped_matching import (
     validate_part_checks, split_reply, technical_content,
 )
 from scripts.benchmark_compact_requests import request_parts
+from scripts.numeric_evidence import HINT_PROMPT, augment_packet, audit_quote_pairs
 
 SUFFIX = "\nReturn exactly one valid JSON object. Do not use Markdown fences."
 
@@ -255,6 +256,8 @@ def main():
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--legacy-checklist", action="store_true")
+    parser.add_argument("--numeric-evidence-hints", action="store_true",
+                        help="Experimental source-bound numeric index; no extra HTTP calls.")
     args = parser.parse_args()
     if not 1 <= args.max_input_bytes <= 500000:
         parser.error("--max-input-bytes must be between 1 and 500000")
@@ -264,6 +267,27 @@ def main():
         tokenizer = Tokenizer.from_file(str(args.tokenizer))
     path, packet = select_packet(args.requests, args.clause, args.max_input_bytes, tokenizer,
                                  focused=not args.legacy_checklist)
+    original_encoded = packet["encoded"]
+    hint_bytes = 0
+    if args.numeric_evidence_hints:
+        if args.legacy_checklist:
+            parser.error("--numeric-evidence-hints requires the focused prompt")
+        try:
+            packet["encoded"], _, hint_bytes = augment_packet(original_encoded)
+        except ValueError as exc:
+            raise SystemExit(str(exc) + " HTTP=0.") from exc
+        packet["prompt"] += HINT_PROMPT
+        texts = (packet["prompt"].rstrip() + SUFFIX, packet["encoded"])
+        packet["input_bytes"] = sum(len(t.encode("utf-8")) for t in texts)
+        if (packet["input_bytes"] > args.max_input_bytes
+                or packet["input_bytes"] + 6256 > settings.requirements_grouped_context_tokens):
+            raise SystemExit(
+                f"Augmented packet exceeds input budget ({packet['input_bytes']} bytes). HTTP=0."
+            )
+        if tokenizer is not None:
+            packet["input_tokens_estimate"] = sum(
+                len(tokenizer.encode(t, add_special_tokens=False).ids) for t in texts
+            )
     config = settings.model_copy(update={
         "deepseek_max_tokens": 6000,
         "deepseek_thinking": "disabled",
@@ -274,7 +298,8 @@ def main():
             "input_bytes": packet["input_bytes"], "estimated_input_tokens": packet["input_tokens_estimate"],
             "max_output_tokens": 6000, "model": config.deepseek_model,
             "request_sha256": hashlib.sha256((packet["prompt"] + "\0" + packet["encoded"]).encode()).hexdigest(),
-            "max_http_attempts": 1}
+            "max_http_attempts": 1,
+            "numeric_evidence_hints": args.numeric_evidence_hints, "hint_bytes": hint_bytes}
     print(json.dumps({"plan": plan, "executing": args.execute}, ensure_ascii=False), flush=True)
     if not args.execute:
         return
@@ -294,6 +319,10 @@ def main():
             answer = client.complete_json(system_prompt=packet["prompt"], user_prompt=packet["encoded"])
             decoded = packet["ids"].decode(answer)
             summary = summarize(packet, decoded)
+            if args.numeric_evidence_hints:
+                findings = audit_quote_pairs(json.loads(original_encoded), answer)
+                save(args.out / "numeric_evidence_audit.json", findings)
+                summary["numeric_evidence_flagged_links"] = sum(bool(f["issues"]) for f in findings)
             save(args.out / "decoded_answer.json", decoded)
         except Exception as exc:
             summary = {"error_type": type(exc).__name__, "error": str(exc)[:300],
