@@ -149,6 +149,7 @@ class ZnPFirstAgent:
         promote_points: bool = False,
         compact_format: bool = False,
         review_conditions: bool = False,
+        conflict_first: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -165,6 +166,7 @@ class ZnPFirstAgent:
         self.promote_points = promote_points
         self.compact_format = compact_format
         self.review_conditions = review_conditions
+        self.conflict_first = conflict_first
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -213,13 +215,14 @@ class ZnPFirstAgent:
     def _group_fit_reason(self, rows):
         return fit_reason(rows, self._fragments_by_id,
                           promote_points=self.promote_points, compact_format=self.compact_format,
-                          review_conditions=self.review_conditions)
+                          review_conditions=self.review_conditions, conflict_first=self.conflict_first)
 
     def _judge_group(self, rows):
         try:
             prompt, encoded, ids = prepare_group_request(
                 rows, self._fragments_by_id, promote_points=self.promote_points,
                 compact_format=self.compact_format, review_conditions=self.review_conditions,
+                conflict_first=self.conflict_first,
             )
             reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
             if ids is not None:
@@ -597,6 +600,7 @@ class ZnPFirstAgent:
         search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
         validation_ms = 0.0
+        distinct_evidence = self.review_conditions or self.conflict_first
         manual_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
         manual_rankings: dict[str, dict[str, float]] = defaultdict(dict)
 
@@ -610,7 +614,7 @@ class ZnPFirstAgent:
             try:
                 if self.grouped_matching:
                     kwargs["review_only"] = manual_evidence[args[1].id]
-                if self.review_conditions:
+                if distinct_evidence:
                     kwargs["distinct_evidence"] = True
                 return self._validated_link(*args, **kwargs)
             finally:
@@ -898,8 +902,8 @@ class ZnPFirstAgent:
                     if candidate is None:
                         rejected["unknown_candidate"] += 1
                         continue
-                    proposal_id = _proposal_id(rid, atom.id, proposal, self.review_conditions)
-                    duplicate = (proposal_id in seen_evidence if self.review_conditions
+                    proposal_id = _proposal_id(rid, atom.id, proposal, distinct_evidence)
+                    duplicate = (proposal_id in seen_evidence if distinct_evidence
                                  else (atom.id, rid) in seen)
                     if duplicate:
                         rejected["duplicate_link"] += 1
@@ -1313,8 +1317,8 @@ class ZnPFirstAgent:
                                     if suggestion is None:
                                         rejected["unknown_candidate"] += 1
                                         continue
-                                    proposal_id = _proposal_id(requirement.id, aid, proposal, self.review_conditions)
-                                    duplicate = (proposal_id in seen_evidence if self.review_conditions
+                                    proposal_id = _proposal_id(requirement.id, aid, proposal, distinct_evidence)
+                                    duplicate = (proposal_id in seen_evidence if distinct_evidence
                                                  else (aid, requirement.id) in seen)
                                     if duplicate:
                                         continue
@@ -1594,7 +1598,7 @@ class ZnPFirstAgent:
         manual_by_atom = defaultdict(list)
         for requirement in tu_requirements:
             unique = {entry["link_id"]: entry for entry in manual_evidence[requirement.id]
-                      if (entry["link_id"] not in seen_evidence if self.review_conditions
+                      if (entry["link_id"] not in seen_evidence if distinct_evidence
                           else (entry["atom_id"], requirement.id) not in seen)}
             manual_evidence[requirement.id] = list(unique.values())
             for entry in unique.values():
@@ -1837,6 +1841,7 @@ class ZnPFirstAgent:
                 "compact_format": self.compact_format,
                 "promote_points": self.promote_points,
                 "review_conditions": self.review_conditions,
+                "conflict_first": self.conflict_first,
                 "condition_review_incomplete_atoms": sum(bool(t.get("condition_review_incomplete")) for t in traces),
                 "grouped_matching": group_stats if self.grouped_matching else None,
                 "primary_parallelism": self.parallelism,
