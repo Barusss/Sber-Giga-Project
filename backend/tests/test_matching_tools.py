@@ -9,7 +9,7 @@ from app.core.config import Settings
 from app.requirements.compact_payload import compact_request
 from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, CONDITION_PROMPT, prepare_group_request
 from app.requirements.matching_tools import MATCHING_TOOLS, MatchingTools
-from scripts.benchmark_matching_tools import BoundedHTTP, run_tool_round, tool_metrics
+from scripts.benchmark_matching_tools import BoundedHTTP, run_tool_round, tool_metrics, load_saved_first_round, wire
 from scripts.smoke_one_compact_group import prepare_packet, summarize
 from test_znp_first import atom
 
@@ -54,8 +54,16 @@ def test_tools_return_original_context_and_existing_numeric_analysis(packet):
     assert context["tu"][0]["text"] == packet["payload"]["text_pool"]["t1"]
     assert context["tu"][0]["source_ids"] == ["s1"]
     assert context["tu"][0]["point_source_ids"] == ["s1", "s4"]
-    assert context["source_pool"]["s4"]["text"] == "Контекст пункта"
-    assert set(context["source_pool"]) == {"s1", "s2", "s4"}
+    assert "source_pool" not in context
+    assert "source_pool" in context["note"]
+    # Every reference still resolves to its exact full source in the initial
+    # compact request. Context is not removed or converted into quote permission.
+    for row in [context["znp"], *context["tu"]]:
+        for key in ("source_ids", "context_source_ids", "point_source_ids"):
+            for sid in row.get(key, []):
+                assert tools.text(tools.sources[sid]) == packet["payload"]["text_pool"][
+                    packet["payload"]["source_pool"][sid]["text_id"]]
+    assert tools.text(tools.sources["s4"]) == "Контекст пункта"
     result, report = tools.execute("verify_params", tool_args(packet))
     assert report["success"]
     analysis = result["comparisons"][0]["analysis"]
@@ -150,3 +158,71 @@ def test_legacy_and_focused_prompts_have_distinct_fingerprints_and_same_payload(
     assert old[1] == new[1]
     assert old[0] != new[0]
     assert CONFLICT_FIRST_PROMPT in new[0]
+
+
+def test_parent_source_pool_never_retransmitted(packet):
+    payload = packet["payload"]
+    parent = payload["tu_candidates"]["tu-1"]
+    for i in range(300):
+        tid, sid = f"extra-text-{i}", f"extra-source-{i}"
+        payload["text_pool"][tid] = "Полный родительский контекст " * 50 + str(i)
+        payload["source_pool"][sid] = {"text_id": tid}
+        parent["point_source_ids"].append(sid)
+    encoded, aliases = compact_request(payload, records=True)
+    tools = MatchingTools(json.loads(encoded))
+    args = json.dumps({"atom_id": aliases.forward["znp-1"],
+                       "requirement_ids": [aliases.forward["tu-1"]]})
+    outputs = [tools.execute("get_candidate_context", args) for _ in range(2)]
+    assert all(report["success"] for _, report in outputs)
+    assert sum(len(wire(output).encode("utf-8")) for output, _ in outputs) < 100_000
+    for output, _ in outputs:
+        assert output["tu"][0]["point_source_ids"] == parent["point_source_ids"]
+        assert "Полный родительский контекст" not in wire(output)
+        assert tools.text(tools.sources["extra-source-299"]).endswith("299")
+
+
+def test_saved_first_round_dry_run_and_continuation_use_no_extra_initial_call(packet, tmp_path):
+    plan = {"request_sha256": "same", "model": "deepseek-flash", "thinking": "disabled",
+            "clause": "10.5", "atoms": 2, "initial_bytes": 1000}
+    first = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call-original", "type": "function",
+         "function": {"name": "get_candidate_context", "arguments": tool_args(packet)}}]}
+    response = {"status": 200, "body": {"choices": [{"finish_reason": "tool_calls", "message": first}],
+                                       "usage": {"total_tokens": 20}}}
+    for name, value in {
+        "plan.json": plan,
+        "summary.json": {"http_attempts": 1, "error":
+                         "Tool outputs exceed benchmark byte budget; no follow-up sent."},
+        "provider_responses.json": [response],
+    }.items():
+        (tmp_path / name).write_text(json.dumps(value), encoding="utf-8")
+    saved, message = load_saved_first_round(tmp_path, plan)
+    assert saved == response and message == first
+    with pytest.raises(ValueError, match="differs"):
+        load_saved_first_round(tmp_path, {**plan, "request_sha256": "different"})
+    offline = {}
+    assert run_tool_round(packet, None, context_bytes=512000, trace=offline,
+                          first_message=message, dry_run=True) is None
+    assert 0 < offline["tool_bytes"] < 100000
+    assert offline["followup_input_bytes"] > offline["tool_bytes"]
+    calls = []
+    def handler(request):
+        body = json.loads(request.content)
+        calls.append(body)
+        assert body["tool_choice"] == "none"
+        assert body["messages"][2]["tool_calls"] == first["tool_calls"]
+        assert body["messages"][3]["tool_call_id"] == "call-original"
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": '{"links":[]}'}}]})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        bounded = BoundedHTTP(http, max_attempts=1)
+        cfg = Settings(_env_file=None, deepseek_api_key="test-key")
+        result = run_tool_round(packet, DeepSeekClient(config=cfg, http_client=bounded),
+                                context_bytes=512000, first_message=message)
+        assert result == {"links": []}
+        assert bounded.attempts == len(calls) == 1
+        with pytest.raises(DeepSeekAPIError, match="budget exhausted"):
+            bounded.post("https://example.test")
+    (tmp_path / "summary.json").write_text(json.dumps({"http_attempts": 2}), encoding="utf-8")
+    with pytest.raises(ValueError, match="Not a verified"):
+        load_saved_first_round(tmp_path, plan)
