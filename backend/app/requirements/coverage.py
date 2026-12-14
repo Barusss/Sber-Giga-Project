@@ -537,6 +537,8 @@ def assess_conflicts(
     batch_size: int = 8,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
+    from app.requirements.tools import tool_verify_engineering_params
+
     confirmed = []
     uncertain = []
     errors: list[dict[str, str]] = []
@@ -608,13 +610,31 @@ def assess_conflicts(
                 fragment_id, page = resolved.get("fragment_id"), resolved.get("page")
             else:
                 fragment_id, page = resolved.fragment_id, resolved.page
+            # The independent semantic audit must not attach a whole-clause
+            # mismatch to an unrelated pair of quotes either. For numeric
+            # evidence, require a mismatch in the cited values themselves.
+            quote_params = tool_verify_engineering_params(tu_quote, znp_quote)
+            numeric_keys = ("power", "voltage", "category", "accuracy",
+                            "constraints", "ranges", "quantities", "tolerances",
+                            "lifetimes", "protection_codes")
+            numeric_evidence = any(
+                values.get(field)
+                for values in quote_params["extracted"].values()
+                for field in numeric_keys
+            )
+            if (parameter_scope_disjoint(tu_quote, znp_quote)
+                    or operating_mode_conflict(tu_quote, znp_quote)
+                    or (numeric_evidence and quote_params["comparison_status"] != "mismatch")):
+                uncertain.append(key)
+                continue
             confirmed.append({
                 "atom_id": key, "clause_number": candidate["clause_number"],
                 "fragment_id": fragment_id, "page": page,
                 "tu_quote": tu_quote, "quote": znp_quote,
                 "relation": "conflicts",
                 "reasoning": str(suggestion.get("reasoning") or "")[:500],
-                "param_check": {"mismatches": candidate["mismatches"]},
+                "param_check": {"mismatches": quote_params["mismatches"],
+                                "comparison_status": quote_params["comparison_status"]},
             })
         for key in response["uncertain_ids"]:
             if key in by_id and key not in seen:
