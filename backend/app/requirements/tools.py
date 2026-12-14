@@ -1216,7 +1216,9 @@ _EQUIPMENT_ID_RE = re.compile(
 
 def _equipment_ids(text):
     result = {}
-    for match in _EQUIPMENT_ID_RE.finditer(text):
+    # Normalize DOCX horizontal spaces before matching; keep line boundaries.
+    # Do not normalize the actual source text or the quoted evidence.
+    for match in _EQUIPMENT_ID_RE.finditer(_normalize_typography(text)):
         identifier = match.group("number") or match.group("letter")
         result.setdefault(match.group("kind").casefold().replace("ё", "е"), set()).add(
             identifier.casefold().replace("ё", "е")
