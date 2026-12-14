@@ -83,7 +83,10 @@ class DeepSeekClient:
         system_prompt: str,
         user_prompt: str,
         json_mode: bool = False,
-    ) -> str:
+        conversation: list[dict[str, Any]] | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str = "auto",
+    ) -> str | dict[str, Any]:
         """Return model text; json_mode asks DeepSeek for one JSON object."""
         self._request_usage.total = None
         self._request_usage.call_id = None
@@ -112,6 +115,11 @@ class DeepSeekClient:
             body["temperature"] = 0
         if json_mode:
             body["response_format"] = {"type": "json_object"}
+        if conversation is not None:
+            body["messages"] = conversation
+        if tools is not None:
+            body["tools"] = tools
+            body["tool_choice"] = tool_choice
 
         url = self._config.deepseek_base_url.rstrip("/") + "/chat/completions"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
@@ -252,7 +260,8 @@ class DeepSeekClient:
                                 and type(completion) is int and completion >= 0):
                             self._request_usage.total = prompt + completion
             choice = result["choices"][0]
-            content = choice["message"]["content"]
+            content = (choice["message"].get("content") if tools is not None
+                       else choice["message"]["content"])
             finish_reason = choice.get("finish_reason")
         except (ValueError, TypeError, KeyError, IndexError) as exc:
             diagnostics.record(
@@ -296,11 +305,26 @@ class DeepSeekClient:
                 code="finish_reason_incomplete", finish_reason=finish_reason,
             )
             raise DeepSeekResponseError("DeepSeek did not finish the response.")
+        if tools is not None and message.get("tool_calls"):
+            calls = message["tool_calls"]
+            if tool_choice == "none" or not isinstance(calls, list) or finish_reason != "tool_calls":
+                raise DeepSeekResponseError("DeepSeek returned unexpected tool calls.")
+            diagnostics.record("provider.response.accepted", call_id=call_id, tool_calls=len(calls))
+            return message
         if not isinstance(content, str) or not content.strip():
             diagnostics.record("provider.response.rejected", call_id=call_id, code="empty_content")
             raise DeepSeekResponseError("DeepSeek returned empty content.")
         diagnostics.record("provider.response.accepted", call_id=call_id)
-        return content
+        return message if tools is not None else content
+
+    def complete_tool_turn(self, *, messages, tools, tool_choice="auto") -> dict[str, Any]:
+        """One native Chat Completions tool turn; caller owns dispatch and round limit.
+
+        Keep the returned assistant message (including reasoning_content when
+        present) in the next turn. No implicit tool execution or extra requests.
+        """
+        return self.complete(system_prompt="", user_prompt="", conversation=messages,
+                             tools=tools, tool_choice=tool_choice)
 
     def complete_json(
         self,
