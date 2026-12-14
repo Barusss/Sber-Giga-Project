@@ -1203,27 +1203,30 @@ _PARAMETER_OBJECT_RE = re.compile(
 )
 
 
-# Preserve standalone equipment identifiers that the lexical tokenizer drops.
-# Do not treat ordinary lowercase prepositions as object IDs.
-_EQUIPMENT_LETTER_ID_RE = re.compile(
+# Preserve explicit equipment identifiers, including numbers after №.
+# Bare numbers after a noun can be physical quantities, not equipment IDs.
+# Do not treat ordinary lowercase prepositions as letter IDs.
+_EQUIPMENT_ID_RE = re.compile(
     r"\b(?P<kind>(?i:генератор|трансформатор|турбин|кот[её]л|насос|агрегат|"
-    r"компрессор|двигател|реактор))(?i:\w*)\s+(?:№\s*)?"
-    r"(?P<identifier>[А-ЯЁA-Z])(?!\w)"
+    r"компрессор|двигател|реактор))(?i:\w*)"
+    r"(?:[ \t]*№[ \t]*(?P<number>\d+(?:[./-]\d+)*[А-ЯЁа-яёA-Za-z]?)"
+    r"|[ \t]+(?:№[ \t]*)?(?P<letter>[А-ЯЁA-Z]))(?!\w)"
 )
 
 
-def _equipment_letter_ids(text):
+def _equipment_ids(text):
     result = {}
-    for match in _EQUIPMENT_LETTER_ID_RE.finditer(text):
-        result.setdefault(match.group("kind").casefold(), set()).add(
-            match.group("identifier").casefold()
+    for match in _EQUIPMENT_ID_RE.finditer(text):
+        identifier = match.group("number") or match.group("letter")
+        result.setdefault(match.group("kind").casefold().replace("ё", "е"), set()).add(
+            identifier.casefold().replace("ё", "е")
         )
     return result
 
 
 def explicit_equipment_scope_conflict(left: str, right: str) -> bool:
-    """Different explicit letter IDs of the same equipment kind are not comparable."""
-    a, b = _equipment_letter_ids(left), _equipment_letter_ids(right)
+    """Disjoint explicit equipment IDs cannot establish the same object."""
+    a, b = _equipment_ids(left), _equipment_ids(right)
     return any(ids.isdisjoint(b[kind]) for kind, ids in a.items() if kind in b)
 
 
@@ -1239,7 +1242,7 @@ def _local_parameter_context(text, start):
         prefix = context[:boundary.start()]
         if not (_TOLERANCE_RE.search(prefix) or _VERIFICATION_QUANTITY_RE.search(prefix)):
             continue
-        if _equipment_letter_ids(prefix) or re.search(
+        if _equipment_ids(prefix) or re.search(
             r"№\s*[\w-]+|(?<!\w)[а-яa-z]{1,8}-\d+", prefix, re.I
         ):
             return context
@@ -1366,7 +1369,7 @@ def _parameter_context_key(context: str) -> tuple[frozenset[str], frozenset[str]
         r"(?<!\w)[а-яa-z]{1,8}-\d+(?:[-/]\d+[а-яa-z]?\d*)*(?!\w)"
         r"|(?<!\w)\d+(?!\w)", normalized
     )) | frozenset(f"{kind}:{identifier}"
-                   for kind, ids in _equipment_letter_ids(context).items()
+                   for kind, ids in _equipment_ids(context).items()
                    for identifier in ids)
     words = frozenset(t for t in _content_tokens(context)
                       if not t.isdigit() and t not in {
