@@ -227,6 +227,7 @@ def run_comparison(
     promote_points: bool | None = None,
     compact_format: bool | None = None,
     review_conditions: bool | None = None,
+    conflict_first: bool | None = None,
 ):
     pair = _pair(db, project_id, pair_id, edit=True)
     if checkpoint_job_id:
@@ -250,7 +251,8 @@ def run_comparison(
         batch_stages=(False if checkpoint_job_id and stage_batching is None else stage_batching),
         promote_points=new_run if promote_points is None else promote_points,
         compact_format=new_run if compact_format is None else compact_format,
-        review_conditions=new_run if review_conditions is None else review_conditions,
+        review_conditions=False if review_conditions is None else review_conditions,
+        conflict_first=new_run if conflict_first is None else conflict_first,
     )
     # A previous stage-batched job necessarily used grouped matching.
     # Other legacy jobs retain the original environment-driven behaviour.
