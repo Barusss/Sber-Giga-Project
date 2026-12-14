@@ -96,25 +96,22 @@ class MatchingTools:
         return atom, [(rid, self.requirements[rid]) for rid in rids]
 
     def get_candidate_context(self, atom, pairs):
-        # Keep each original fragment only once in the tool result, while
-        # separating quote sources from contextual sources.
-        source_pool = {}
+        # The initial request already contains every source record and its
+        # complete text. Re-send only the selected clause texts in readable
+        # form, with unchanged source references. Never expand hundreds of
+        # parent fragments again for each tool invocation.
         def read(row):
             result = {"clause_number": row["clause_number"], "text": self.text(row)}
             for key in ("section_path", "warnings", "source_ids", "context_source_ids", "point_source_ids"):
                 if key in row:
                     result[key] = row[key]
-            for key in ("source_ids", "context_source_ids", "point_source_ids"):
-                for sid in row.get(key, []):
-                    if sid not in source_pool:
-                        source = self.sources[sid]
-                        source_pool[sid] = {**{k: v for k, v in source.items() if k != "text_id"},
-                                            "text": self.text(source)}
             return result
         return {"atom_id": atom["id"], "znp": read(atom),
                 "tu": [{"requirement_id": rid, **read(req)} for rid, req in pairs],
-                "source_pool": source_pool,
-                "note": "point_source_ids и context_source_ids поясняют контекст; цитаты должны относиться к собственному тексту и source_ids."}
+                "note": "Собственные тексты приведены дословно. Все source_ids, context_source_ids "
+                        "и point_source_ids относятся к source_pool и text_pool первоначального "
+                        "сообщения user; исходные фрагменты там сохранены целиком. Родительский "
+                        "контекст не является самостоятельным разрешением на цитирование."}
 
     def verify_params(self, atom, pairs):
         return {"atom_id": atom["id"], "comparisons": [
