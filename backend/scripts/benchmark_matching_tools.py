@@ -39,7 +39,12 @@ class BoundedHTTP:
         if self.attempts >= 2:
             raise DeepSeekAPIError("Tool benchmark HTTP attempt budget exhausted.")
         self.attempts += 1
-        response = self.http.post(*args, **kwargs)
+        try:
+            response = self.http.post(*args, **kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            # The production client normally retries safe connection setup.
+            # This controlled experiment must never retry even a failed setup.
+            raise DeepSeekAPIError("Tool benchmark connection failed; not retried.") from exc
         try:
             body = response.json()
         except ValueError:
