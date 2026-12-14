@@ -421,3 +421,58 @@ def test_raw_secondary_source_participates_in_independent_contradiction_audit():
     secondary = result.trace_info["znp_atom_results"][1]
     assert secondary["atom_id"] == raw.id and not secondary["model_checked"]
     assert secondary["audit_checked"]
+
+
+
+def test_conflict_cannot_borrow_numeric_mismatch_from_other_clause_text():
+    tu = requirement("Турбогенератор с воздушным охлаждением;\nмощность 200 МВт.")
+    zn = atom(1, "мощность 236 МВт;\nчастота — 55 Гц.")
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "conflicts",
+                 "tu_quote": "Турбогенератор с воздушным охлаждением;",
+                 "znp_quote": "частота — 55 Гц.", "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["param_check"]["comparison_status"] == "mismatch"
+    assert link["quote_comparison_status"] != "mismatch"
+    assert link["relation"] == "partial"
+    assert link["proposed_relation"] == "conflicts"
+    assert "conflict_not_supported_by_quote_pair" in link["warnings"]
+
+
+def test_conflict_with_actual_frequency_tolerance_evidence():
+    tu = requirement("частота 50 ± 0,8 Гц;")
+    zn = atom(1, "частота — 55 Гц.")
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "conflicts", "tu_quote": tu.text,
+                 "znp_quote": zn.text, "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["quote_comparison_status"] == "mismatch"
+    assert link["relation"] == "conflicts"
+
+
+def test_qualitative_conflict_keeps_exact_quotes_for_review_without_borrowed_mismatch():
+    tu = requirement("система возбуждения с АРВ сильного действия;\nмощность 200 МВт.")
+    zn = atom(1, "система возбуждения с АРВ слабого действия;\nмощность 236 МВт.")
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "conflicts",
+                 "tu_quote": "система возбуждения с АРВ сильного действия;",
+                 "znp_quote": "система возбуждения с АРВ слабого действия;",
+                 "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["relation"] == "partial"
+    assert link["proposed_relation"] == "conflicts"
+    assert "сильного действия" in link["tu_quote"]
+    assert "слабого действия" in link["quote"]
+    assert "conflict_not_supported_by_quote_pair" in link["warnings"]
+
+
+def test_scalar_tolerance_check_does_not_certify_in_range_or_different_parameter():
+    from app.requirements.tools import tool_verify_engineering_params
+
+    required = "частота 50 ± 0,8 Гц;"
+    for stated in ("частота — 50 Гц;", "частота генератора Б — 55 Гц;",
+                   "частота не более 55 Гц;", "частота около 55 Гц;"):
+        assert tool_verify_engineering_params(required, stated)["comparison_status"] != "mismatch"
