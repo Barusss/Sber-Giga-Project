@@ -556,6 +556,7 @@ class ZnPFirstAgent:
         )
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
+                    or "object_scope_unknown" in quote_params["mismatch_types"]
                     or (required_type and type_status != "match")
                     or not scope_consistent):
                 relation = "partial"
