@@ -670,3 +670,80 @@ def test_bare_pressure_label_cannot_establish_medium_identity():
     params = tool_verify_engineering_params("давление 4,2 МПа", "давление 4,2 МПа")
     assert params["comparison_status"] == "unknown"
     assert not params["supports_safe"]
+
+
+
+@pytest.mark.parametrize("left,right,disjoint", [
+    ("Генератор №1", "генератора № 2", True),
+    ("Генератор №1", "генератора № 1", False),
+    ("Генератор №1", "Генератор №10", True),
+    ("Генератор №1А", "Генератор №1Б", True),
+    ("Генератор №1.2", "Генератор №1.3", True),
+    ("Трансформатор№1", "Трансформатор №2", True),
+    ("Генератор А", "Генератор Б", True),
+    ("Генератор А", "Генератор А", False),
+    ("Генератор 150 МВт", "Генератор 200 МВт", False),
+    ("Пункт №1", "Пункт №2", False),
+])
+def test_explicit_equipment_identifier_scope(left, right, disjoint):
+    from app.requirements.tools import explicit_equipment_scope_conflict
+
+    assert explicit_equipment_scope_conflict(left, right) is disjoint
+
+
+@pytest.mark.parametrize("location", ["inline", "separate_line", "parent"])
+@pytest.mark.parametrize("same_object", [False, True])
+@pytest.mark.parametrize("parameter,tu_value,znp_value,proposed", [
+    ("мощность", "150 МВт", "150 МВт", "supports"),
+    ("мощность", "150 МВт", "200 МВт", "conflicts"),
+    ("частота", "50 ± 0,8 Гц", "55 Гц", "conflicts"),
+])
+def test_numbered_equipment_scope_in_primary_validator_and_audit(
+        location, same_object, parameter, tu_value, znp_value, proposed):
+    from app.requirements.coverage import assess_conflicts
+
+    other = "1" if same_object else "2"
+    tu_quote = f"{parameter} {tu_value}"
+    znp_quote = f"{parameter} {znp_value}"
+    if location == "inline":
+        tu_quote = f"{parameter} генератора №1 {tu_value}"
+        znp_quote = f"{parameter} генератора № {other} {znp_value}"
+    if location == "separate_line":
+        tu = requirement(f"Генератор №1.\n{tu_quote}")
+        zn = atom(1, f"Генератор № {other}.\n{znp_quote}")
+    else:
+        tu = requirement(tu_quote)
+        zn = atom(1, znp_quote)
+    if location == "parent":
+        tu.context_sources = [{"text": "Генератор №1"}]
+        zn.context_sources = [{"text": f"Генератор № {other}"}]
+
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": proposed, "tu_quote": tu_quote,
+                 "znp_quote": znp_quote, "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["relation"] == (proposed if same_object else "partial")
+    assert link["proposed_relation"] == proposed
+    assert link["tu_quote"] == tu_quote
+    assert link["quote"] == znp_quote
+
+    # An audit proposing a conflict must not confirm different equipment.
+    if proposed == "conflicts":
+        class AuditAI:
+            def complete_json(self, **kwargs):
+                return {"conflicts": [{
+                    "atom_id": zn.id, "tu_quote": tu_quote,
+                    "znp_quote": znp_quote, "reasoning": "Различие параметра",
+                }], "uncertain_ids": []}
+        candidate = {
+            "atom_id": zn.id, "text": zn.text, "clause_number": zn.clause_number,
+            "sources": zn.sources, "fragment_id": zn.fragment_id, "page": zn.page,
+            "context_sources": zn.context_sources, "mismatches": ["Различие параметра"],
+        }
+        confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], AuditAI())
+        assert errors == []
+        if same_object:
+            assert len(confirmed) == 1 and uncertain == []
+        else:
+            assert confirmed == [] and uncertain == [zn.id]
