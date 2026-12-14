@@ -288,7 +288,7 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
         kwargs["allow_incomplete_sources"] = bool(
             job.params.get("allow_incomplete_sources", False)
         )
-        for flag in ("grouped_matching", "stage_batching", "promote_points", "compact_format", "review_conditions"):
+        for flag in ("grouped_matching", "stage_batching", "promote_points", "compact_format", "review_conditions", "conflict_first"):
             if flag in job.params:
                 kwargs[flag] = job.params[flag]
         kwargs["checkpoint_job_id"] = job.id
@@ -523,7 +523,8 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
             "stage_batching": settings.requirements_stage_batching_enabled and grouped,
             "promote_points": True,
             "compact_format": True,
-            "review_conditions": grouped,
+            "review_conditions": False,
+            "conflict_first": grouped,
         }
         if payload.kind == "comparison_atom_recheck":
             if len(params["pair_ids"]) != 1:
