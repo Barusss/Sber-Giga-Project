@@ -97,24 +97,31 @@ def build_numeric_hints(compact_payload):
     cached = {}
     tu_rows = {}
     atoms = []
+    pairs_seen = 0
+    pairs_with_shared_units = 0
     for atom in payload["znp_atoms"]:
         own = numeric_rows(payload, atom)
         units = {unit for row in own for unit in row["units"]}
-        if not units:
-            continue
         matches = {}
         # Scan the existing full ranked/context set, without changing its
         # order, adding candidates or searching other atoms' scopes.
         for rid in dict.fromkeys(atom["candidate_ids"] + atom["context_candidate_ids"]):
+            pairs_seen += 1
             if rid not in cached:
                 cached[rid] = numeric_rows(payload, requirements[rid])
             indexes = [i for i, row in enumerate(cached[rid])
                        if units.intersection(row["units"])]
             if indexes:
+                pairs_with_shared_units += 1
                 tu_rows[rid] = cached[rid]
                 matches[rid] = indexes
-        atoms.append({"atom_id": atom["id"], "znp_rows": own, "candidate_rows": matches})
-    return {"atoms": atoms, "tu_rows": tu_rows}
+        if own:
+            atoms.append({"atom_id": atom["id"], "znp_rows": own, "candidate_rows": matches})
+    return {"atoms": atoms, "tu_rows": tu_rows,
+            "scan": {"atoms_seen": len(payload["znp_atoms"]),
+                     "atoms_without_numeric_rows": len(payload["znp_atoms"]) - len(atoms),
+                     "pairs_seen": pairs_seen, "requirements_seen": len(cached),
+                     "pairs_with_shared_units": pairs_with_shared_units}}
 
 
 def augment_packet(encoded):
@@ -154,22 +161,28 @@ def audit_quote_pairs(compact_payload, answer):
             finding = {"atom_id": aid, "link_index": index, "requirement_id": rid,
                        "relation": link.get("relation"), "issues": []}
             issues = finding["issues"]
-            if rid not in allowed or rid not in payload["tu_candidates"]:
+            candidate = payload["tu_candidates"].get(rid)
+            if rid not in allowed or candidate is None:
                 issues.append("candidate_outside_scope")
-            else:
-                tu_quote, znp_quote = link.get("tu_quote"), link.get("znp_quote")
-                if not quote_sources(payload, payload["tu_candidates"][rid], tu_quote):
-                    issues.append("tu_quote_not_in_own_source")
-                if not quote_sources(payload, atom, znp_quote):
-                    issues.append("znp_quote_not_in_own_source")
-                if not issues:
-                    tu_units = numeric_units(tu_quote)
-                    znp_units = numeric_units(znp_quote)
-                    finding.update(tu_units=tu_units, znp_units=znp_units)
-                    if bool(tu_units) != bool(znp_units):
-                        issues.append("numeric_evidence_one_sided")
-                    elif tu_units and not set(tu_units).intersection(znp_units):
-                        issues.append("numeric_evidence_units_disjoint")
+            # Scope and source provenance are independent checks. A foreign
+            # but known candidate can also carry a fabricated quote.
+            tu_quote, znp_quote = link.get("tu_quote"), link.get("znp_quote")
+            if candidate is not None and not quote_sources(payload, candidate, tu_quote):
+                issues.append("tu_quote_not_in_own_source")
+            if atom is not None and not quote_sources(payload, atom, znp_quote):
+                issues.append("znp_quote_not_in_own_source")
+            if not issues:
+                tu_units = numeric_units(tu_quote)
+                znp_units = numeric_units(znp_quote)
+                finding.update(tu_units=tu_units, znp_units=znp_units)
+                if tu_units and not znp_units and link.get("relation") == "partial":
+                    # A partial link may document equipment presence without
+                    # claiming that its numerical specification is covered.
+                    finding["notices"] = ["partial_numeric_omission"]
+                elif bool(tu_units) != bool(znp_units):
+                    issues.append("numeric_evidence_one_sided")
+                elif tu_units and not set(tu_units).intersection(znp_units):
+                    issues.append("numeric_evidence_units_disjoint")
             findings.append(finding)
     return findings
 
@@ -192,6 +205,7 @@ def main():
     with args.out.open("x", encoding="utf-8") as file:
         json.dump(result, file, ensure_ascii=False, indent=2)
     print(json.dumps({"hint_bytes": size, "atoms_with_numeric_rows": len(hints["atoms"]),
+                      "scan": hints["scan"],
                       "links_reviewed": len(result.get("findings", [])),
                       "flagged_links": sum(bool(f["issues"]) for f in result.get("findings", [])),
                       "http_attempts": 0}, ensure_ascii=False))
