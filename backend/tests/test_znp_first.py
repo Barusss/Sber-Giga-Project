@@ -1,6 +1,8 @@
 """Behavioral checks for the workspace's conservative ZnP-first comparison."""
 import json
 
+import pytest
+
 from app.ai.deepseek import DeepSeekError
 from app.ai.embeddings import EmbeddingService
 from app.requirements.schemas import TURequirement, ZNPClause, RequirementCategory
@@ -521,3 +523,126 @@ def test_independent_audit_cannot_borrow_numeric_mismatch_from_other_text():
     assert uncertain == [] and errors == [] and len(confirmed) == 1
     assert confirmed[0]["param_check"]["comparison_status"] != "mismatch"
     assert candidate["mismatches"][0] not in confirmed[0]["param_check"]["mismatches"]
+
+
+
+@pytest.mark.parametrize("stated, proposed", [
+    ("давление пара 4,2 МПа", "supports"),
+    ("давление пара 8,6 МПа", "conflicts"),
+    ("давление 4,2 МПа", "supports"),
+])
+def test_pressure_requires_same_medium_in_quoted_parameter(stated, proposed):
+    from app.requirements.tools import tool_verify_engineering_params
+
+    tu = requirement("давление газа 4,2 МПа")
+    zn = atom(1, stated)
+    params = tool_verify_engineering_params(tu.text, zn.text)
+    assert params["comparison_status"] == "unknown"
+    assert not params["supports_safe"]
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": proposed, "tu_quote": tu.text,
+                 "znp_quote": zn.text, "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["relation"] == "partial"
+
+
+@pytest.mark.parametrize("required, stated, expected", [
+    ("давление газа 4,2 МПа", "давление газа 4,2 МПа", "match"),
+    ("давление газа 4,2 МПа", "давление газа 8,6 МПа", "mismatch"),
+    ("температура газа 400 °С", "температура пара 400 °С", "unknown"),
+    ("массовый расход газа 4 т/ч", "массовый расход пара 8 т/ч", "unknown"),
+    ("Газ: температура 100 °С, давление 4,2 МПа",
+     "Пар: температура 100 °С, давление 4,2 МПа", "unknown"),
+    ("давление газа не более 4,2 МПа", "давление пара не более 8,6 МПа", "unknown"),
+])
+def test_medium_sensitive_parameter_comparison(required, stated, expected):
+    from app.requirements.tools import tool_verify_engineering_params
+
+    assert tool_verify_engineering_params(required, stated)["comparison_status"] == expected
+
+
+def test_letter_ids_are_not_lost_by_context_normalization():
+    from app.requirements.tools import tool_verify_engineering_params
+    from app.requirements.coverage import parameter_scope_disjoint
+
+    tu = "частота генератора А 60 ± 0,5 Гц"
+    zn = "частота генератора Б 64 Гц"
+    assert tool_verify_engineering_params(tu, zn)["comparison_status"] == "unknown"
+    assert parameter_scope_disjoint(tu, zn)
+    assert tool_verify_engineering_params(
+        tu, "частота генератора А 64 Гц",
+    )["comparison_status"] == "mismatch"
+    link = ZnPFirstAgent._validated_link(
+        atom(1, zn), requirement(tu),
+        {"relation": "conflicts", "tu_quote": tu,
+         "znp_quote": zn, "confidence": 0.95}, 1.0,
+    )
+    assert link is not None and link["relation"] == "partial"
+
+
+def test_compound_tolerance_keeps_distinct_parameter_labels_and_physical_units():
+    from app.requirements.tools import tool_verify_engineering_params
+
+    # Synthetic compound requirement, not a document-specific control.
+    tu = requirement("Параметры на выводах генератора: напряжение 12 ± 10 % кВ, частота 60 ± 0,5 Гц;")
+    zn = atom(1, "Основные параметры:\nнапряжение — 12 кВ;\nчастота — 64 Гц;")
+    params = tool_verify_engineering_params(tu.text, zn.text)
+    assert params["comparison_status"] == "mismatch"
+    tolerances = {row["unit"]: row for row in params["extracted"]["tu"]["tolerances"]}
+    assert tolerances["кв"]["lower"] == "10.8"
+    assert tolerances["кв"]["upper"] == "13.2"
+    assert tolerances["гц"]["lower"] == "59.5"
+    assert tolerances["гц"]["upper"] == "60.5"
+    assert "%" not in tolerances
+    for quote in ("частота 60 ± 0,5 Гц;", tu.text):
+        link = ZnPFirstAgent._validated_link(
+            zn, tu, {"relation": "conflicts", "tu_quote": quote,
+                     "znp_quote": "частота — 64 Гц;", "confidence": 0.95}, 1.0,
+        )
+        assert link is not None
+        assert link["quote_comparison_status"] == "mismatch"
+        assert link["relation"] == "conflicts"
+
+
+@pytest.mark.parametrize("stated, expected", [
+    ("напряжение 12 кВ", "unknown"),
+    ("напряжение 10,8 кВ", "unknown"),
+    ("напряжение 15 кВ", "mismatch"),
+    ("напряжение не более 15 кВ", "unknown"),
+    ("напряжение около 15 кВ", "unknown"),
+    ("напряжение 12 ± 10 % кВ", "match"),
+])
+def test_relative_tolerance_against_scalar_and_equal_interval(stated, expected):
+    from app.requirements.tools import tool_verify_engineering_params
+
+    params = tool_verify_engineering_params("напряжение 12 ± 10 % кВ", stated)
+    assert params["comparison_status"] == expected
+
+
+def test_parent_equipment_scope_blocks_conflict_even_with_matching_parameter_labels():
+    from app.requirements.coverage import assess_conflicts
+
+    tu = requirement("частота 60 ± 0,5 Гц;")
+    zn = atom(1, "частота — 64 Гц;")
+    tu.context_sources = [{"text": "Генератор А"}]
+    zn.context_sources = [{"text": "Генератор Б"}]
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "conflicts", "tu_quote": tu.text,
+                 "znp_quote": zn.text, "confidence": 0.95}, 1.0,
+    )
+    assert link is not None and link["relation"] == "partial"
+
+    class AuditAI:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [{
+                "atom_id": zn.id, "tu_quote": tu.text,
+                "znp_quote": zn.text, "reasoning": "Различие частоты",
+            }], "uncertain_ids": []}
+    candidate = {
+        "atom_id": zn.id, "text": zn.text, "clause_number": zn.clause_number,
+        "sources": zn.sources, "fragment_id": zn.fragment_id, "page": zn.page,
+        "context_sources": zn.context_sources, "mismatches": ["Различие частоты"],
+    }
+    confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], AuditAI())
+    assert confirmed == [] and uncertain == [zn.id] and errors == []
