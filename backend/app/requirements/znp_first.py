@@ -549,9 +549,10 @@ class ZnPFirstAgent:
                                       *requirement.warnings]))
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
+        tu_scope = "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)])
+        znp_scope = "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)])
         scope_consistent = scope_overlap(requirement.text, atom.text) and not semantic_scope_conflict(
-            "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)]),
-            "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)]),
+            tu_scope, znp_scope,
         )
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
@@ -565,8 +566,8 @@ class ZnPFirstAgent:
                 # manual review. A qualitative opposition cannot borrow a
                 # numerical discrepancy elsewhere in the clauses.
                 relation = "partial"
-            elif (parameter_scope_disjoint(requirement.text, atom.text)
-                    or operating_mode_conflict(requirement.text, atom.text)
+            elif (parameter_scope_disjoint(tu_scope, znp_scope)
+                    or operating_mode_conflict(tu_scope, znp_scope)
                     or parameter_scope_disjoint(tu_quote, znp_quote)
                     or operating_mode_conflict(tu_quote, znp_quote)
                     or params["comparison_status"] != "mismatch"
