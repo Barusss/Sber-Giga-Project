@@ -646,3 +646,27 @@ def test_parent_equipment_scope_blocks_conflict_even_with_matching_parameter_lab
     }
     confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], AuditAI())
     assert confirmed == [] and uncertain == [zn.id] and errors == []
+
+
+
+def test_equal_compound_text_cannot_certify_cross_medium_quote_pair():
+    tu = requirement("давление газа 4,2 МПа;\nдавление пара 4,2 МПа;")
+    zn = atom(1, tu.text)
+    link = ZnPFirstAgent._validated_link(
+        zn, tu, {"relation": "supports",
+                 "tu_quote": "давление газа 4,2 МПа;",
+                 "znp_quote": "давление пара 4,2 МПа;", "confidence": 0.95}, 1.0,
+    )
+    assert link is not None
+    assert link["param_check"]["comparison_status"] == "match"
+    assert link["quote_comparison_status"] == "unknown"
+    assert "object_scope_unknown" in link["quote_mismatch_types"]
+    assert link["relation"] == "partial"
+
+
+def test_bare_pressure_label_cannot_establish_medium_identity():
+    from app.requirements.tools import tool_verify_engineering_params
+
+    params = tool_verify_engineering_params("давление 4,2 МПа", "давление 4,2 МПа")
+    assert params["comparison_status"] == "unknown"
+    assert not params["supports_safe"]
