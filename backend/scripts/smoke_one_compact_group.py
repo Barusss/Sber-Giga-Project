@@ -20,7 +20,7 @@ from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient
 from app.core.config import settings
 from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT, compact_request
 from app.requirements.grouped_matching import (
-    GROUP_PROMPT, POINT_PROMPT, CONDITION_PROMPT, add_review_parts,
+    GROUP_PROMPT, POINT_PROMPT, CONDITION_PROMPT, CONFLICT_FIRST_PROMPT, add_review_parts,
     validate_part_checks, split_reply, technical_content,
 )
 from scripts.benchmark_compact_requests import request_parts
@@ -67,7 +67,7 @@ def focus_control_available(payload, focus):
             and any("сильного действия" in t or "арв сд" in t for t in candidates))
 
 
-def prepare_packet(payload, clause, max_bytes, tokenizer=None):
+def prepare_packet(payload, clause, max_bytes, tokenizer=None, *, focused=False):
     if payload.get("phase") != "matching":
         return None
     atoms = payload["znp_atoms"]
@@ -87,8 +87,10 @@ def prepare_packet(payload, clause, max_bytes, tokenizer=None):
             return None
     if clause == "10.5" and not focus_control_available(payload, focus[0]):
         return None
-    payload = add_review_parts(json.loads(json.dumps(payload, ensure_ascii=False)))
-    prompt = GROUP_PROMPT + POINT_PROMPT + CONDITION_PROMPT + ID_PROMPT + POOL_PROMPT
+    payload = json.loads(json.dumps(payload, ensure_ascii=False))
+    if not focused:
+        add_review_parts(payload)
+    prompt = GROUP_PROMPT + POINT_PROMPT + (CONFLICT_FIRST_PROMPT if focused else CONDITION_PROMPT) + ID_PROMPT + POOL_PROMPT
     encoded, ids = compact_request(payload, records=True)
     if ids.decode(expand_records(json.loads(encoded))) != payload:
         raise ValueError("Compact roundtrip mismatch; no request permitted")
@@ -108,7 +110,7 @@ def prepare_packet(payload, clause, max_bytes, tokenizer=None):
     }
 
 
-def select_packet(source, clause, max_bytes, tokenizer=None):
+def select_packet(source, clause, max_bytes, tokenizer=None, *, focused=False):
     if source.is_file():
         files = [source]
     elif source.is_dir():
@@ -125,7 +127,7 @@ def select_packet(source, clause, max_bytes, tokenizer=None):
             continue
         if not parts or parts[0] != "matching":
             continue
-        packet = prepare_packet(parts[3], clause, max_bytes, tokenizer)
+        packet = prepare_packet(parts[3], clause, max_bytes, tokenizer, focused=focused)
         if packet is not None:
             choices.append((path, packet))
     if not choices:
@@ -213,7 +215,8 @@ def summarize(packet, answer):
                     frequency |= bool(re.search(r"\b50\s*±\s*0[,.]8\s*гц", t)
                                       and re.search(r"\b55\s*гц", z))
                     avr |= ("сильного действия" in t or "арв сд" in t) and "слабого действия" in z
-        checks = validate_part_checks(text_of(payload, atom), reply, exact_links)
+        checks = (validate_part_checks(text_of(payload, atom), reply, exact_links)
+                  if atom.get("review_parts") else [])
         if any(row["status"] in {"unreviewed", "uncertain"} for row in checks):
             summary["condition_review_incomplete_clauses"].append(atom["clause_number"])
         if aid == packet["focus"]["id"]:
@@ -242,6 +245,8 @@ def save(path, data):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="backslashreplace")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--requests", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -249,6 +254,7 @@ def main():
     parser.add_argument("--max-input-bytes", type=int, default=220000)
     parser.add_argument("--tokenizer", type=Path)
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--legacy-checklist", action="store_true")
     args = parser.parse_args()
     if not 1 <= args.max_input_bytes <= 500000:
         parser.error("--max-input-bytes must be between 1 and 500000")
@@ -256,7 +262,8 @@ def main():
     if args.tokenizer:
         from tokenizers import Tokenizer
         tokenizer = Tokenizer.from_file(str(args.tokenizer))
-    path, packet = select_packet(args.requests, args.clause, args.max_input_bytes, tokenizer)
+    path, packet = select_packet(args.requests, args.clause, args.max_input_bytes, tokenizer,
+                                 focused=not args.legacy_checklist)
     config = settings.model_copy(update={
         "deepseek_max_tokens": 6000,
         "deepseek_thinking": "disabled",
