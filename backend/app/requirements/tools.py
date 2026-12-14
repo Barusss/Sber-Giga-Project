@@ -1256,6 +1256,15 @@ _CONTEXT_REQUIRED_UNITS = frozenset({
 })
 
 
+def _parameter_context_for_unit(text, start, unit):
+    # For newly enabled media/flow units keep the complete local scope,
+    # including a preceding equipment or medium label. Do not isolate a
+    # bare word "pressure" and lose the subject.
+    if unit in _CONTEXT_REQUIRED_UNITS:
+        return _constraint_context(text, start)[0]
+    return _local_parameter_context(text, start)
+
+
 def _verification_ranges(text: str) -> list[dict[str, str]]:
     found = []
     for line in _normalize_typography(text).splitlines():
@@ -1273,11 +1282,12 @@ def _verification_ranges(text: str) -> list[dict[str, str]]:
             # Bare dates/identifiers are not engineering ranges.
             if not unit and not re.search(r"диапазон|коэффициент|предел", line, re.I):
                 continue
-            context = _local_parameter_context(line, match.start())
+            normalized_unit = ("о.е." if unit and re.fullmatch(r"о\.?\s*е\.?", unit, re.I)
+                               else _canonical_unit(unit or "1"))
+            context = _parameter_context_for_unit(line, match.start(), normalized_unit)
             found.append(dict(lower=_normalize_number(match.group("lower")),
                               upper=_normalize_number(match.group("upper")),
-                              unit=("о.е." if unit and re.fullmatch(r"о\.?\s*е\.?", unit, re.I)
-                                    else _canonical_unit(unit or "1")), context=context))
+                              unit=normalized_unit, context=context))
     return found
 
 
@@ -1296,9 +1306,11 @@ def _verification_quantities(text: str) -> list[dict[str, str | None]]:
                 owner = "transformer"
             elif name.startswith("генератор"):
                 owner = "generator"
-        found.append(dict(value=_normalize_number(match.group("value")),
-                          unit=_canonical_unit(match.group("unit")), object=owner,
-                          context=_local_parameter_context(text, match.start())))
+        unit = _canonical_unit(match.group("unit"))
+        item = dict(value=_normalize_number(match.group("value")), unit=unit, object=owner)
+        if unit in _CONTEXT_REQUIRED_UNITS:
+            item["context"] = context
+        found.append(item)
     # An address number is an explicit identifier, not an unparsed physical
     # quantity. Compare it separately instead of certifying an empty result.
     for match in re.finditer(r"\b(?:д\.|дом)\s*(\d+[а-яa-z]?)(?!\w)", text, re.I):
@@ -1315,10 +1327,11 @@ def _verification_tolerances(text: str) -> list[dict[str, str]]:
         relative_unit = m.group('relative_unit')
         if relative_unit:
             tolerance = abs(center) * tolerance / Decimal(100)
-        context = _local_parameter_context(text, m.start())
+        unit = _canonical_unit(relative_unit or m.group('unit'))
+        context = _parameter_context_for_unit(text, m.start(), unit)
         found.append(dict(lower=_normalize_number(str(center-tolerance)),
                           upper=_normalize_number(str(center+tolerance)),
-                          unit=_canonical_unit(relative_unit or m.group('unit')), context=context))
+                          unit=unit, context=context))
     return found
 
 
@@ -1413,7 +1426,7 @@ def _explicit_tolerance_scalar_values(required, text):
                          + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
                          prefix, re.I):
                 continue
-            context = _local_parameter_context(line, match.start())
+            context = _parameter_context_for_unit(line, match.start(), required["unit"])
             if not _same_parameter_context(required, {"context": context}):
                 continue
             values.append(Decimal(_normalize_number(match.group("value"))))
