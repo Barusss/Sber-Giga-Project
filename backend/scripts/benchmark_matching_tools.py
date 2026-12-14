@@ -30,13 +30,14 @@ def wire(value):
 
 
 class BoundedHTTP:
-    def __init__(self, http):
+    def __init__(self, http, max_attempts=2):
         self.http = http
+        self.max_attempts = max_attempts
         self.attempts = 0
         self.responses = []
 
     def post(self, *args, **kwargs):
-        if self.attempts >= 2:
+        if self.attempts >= self.max_attempts:
             raise DeepSeekAPIError("Tool benchmark HTTP attempt budget exhausted.")
         self.attempts += 1
         try:
@@ -61,7 +62,7 @@ def prompt_messages(packet):
     ]
 
 
-def run_tool_round(packet, client, *, context_bytes, trace=None):
+def run_tool_round(packet, client, *, context_bytes, trace=None, first_message=None, dry_run=False):
     """Native auto choice; no fabricated calls and no forced control IDs."""
     trace = {} if trace is None else trace
     messages = prompt_messages(packet)
@@ -69,7 +70,10 @@ def run_tool_round(packet, client, *, context_bytes, trace=None):
     reports = []
     trace["tool_reports"] = reports
     tools = MatchingTools(json.loads(packet["encoded"]))
-    first = client.complete_tool_turn(messages=messages, tools=MATCHING_TOOLS, tool_choice="auto")
+    if dry_run and first_message is None:
+        raise ValueError("Offline tool round requires a saved first message.")
+    first = first_message if first_message is not None else client.complete_tool_turn(
+        messages=messages, tools=MATCHING_TOOLS, tool_choice="auto")
     calls = first.get("tool_calls") or []
     trace["requested_tool_calls"] = len(calls)
     if calls:
@@ -101,10 +105,16 @@ def run_tool_round(packet, client, *, context_bytes, trace=None):
             raise DeepSeekResponseError("Tool outputs exceed benchmark byte budget; no follow-up sent.")
         # Include the full conversation and schemas in the same conservative guard
         # as grouped matching. Do not silently cut source evidence.
-        if len(wire(messages).encode("utf-8")) + len(wire(MATCHING_TOOLS).encode("utf-8")) + 6256 > context_bytes:
+        followup_bytes = len(wire(messages).encode("utf-8")) + len(wire(MATCHING_TOOLS).encode("utf-8"))
+        trace["followup_input_bytes"] = followup_bytes
+        if followup_bytes + 6256 > context_bytes:
             raise DeepSeekResponseError("Tool follow-up exceeds configured context budget.")
+        if dry_run:
+            return None
         final = client.complete_tool_turn(messages=messages, tools=MATCHING_TOOLS, tool_choice="none")
     else:
+        if dry_run:
+            raise DeepSeekResponseError("Saved response did not request tools.")
         final = first
     trace["final_message"] = final
     try:
@@ -142,6 +152,26 @@ def tool_metrics(packet, trace):
     }
 
 
+def load_saved_first_round(directory, plan):
+    """Continue only a known pre-follow-up size failure, never an uncertain send."""
+    previous = json.loads((directory / "plan.json").read_text(encoding="utf-8"))
+    summary = json.loads((directory / "summary.json").read_text(encoding="utf-8"))
+    responses = json.loads((directory / "provider_responses.json").read_text(encoding="utf-8"))
+    for key in ("request_sha256", "model", "thinking", "clause", "atoms", "initial_bytes"):
+        if previous.get(key) != plan[key]:
+            raise ValueError("Saved first request differs from the current plan: " + key)
+    if (summary.get("http_attempts") != 1
+            or summary.get("error") != "Tool outputs exceed benchmark byte budget; no follow-up sent."
+            or not isinstance(responses, list) or len(responses) != 1
+            or responses[0].get("status") != 200):
+        raise ValueError("Not a verified first-round-only tool output budget failure.")
+    choice = responses[0]["body"]["choices"][0]
+    message = choice["message"]
+    if choice.get("finish_reason") != "tool_calls" or not message.get("tool_calls"):
+        raise ValueError("Saved response does not contain native tool calls.")
+    return responses[0], message
+
+
 def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="backslashreplace")
@@ -151,6 +181,7 @@ def main():
     parser.add_argument("--clause", default="10.5")
     parser.add_argument("--thinking", choices=("disabled", "enabled"), default="disabled")
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--resume-from", type=Path, help="Previous size-failed run directory; reuse its first paid response.")
     args = parser.parse_args()
     source, packet = select_packet(args.requests, args.clause, 220000, focused=True)
     messages = prompt_messages(packet)
@@ -165,21 +196,42 @@ def main():
             "initial_bytes": size, "max_http_attempts": 2, "max_tool_calls": MAX_TOOL_CALLS,
             "max_tool_output_bytes": MAX_TOOL_BYTES,
             "request_sha256": hashlib.sha256(wire(messages).encode("utf-8")).hexdigest()}
+    prior_response = first_message = None
+    if args.resume_from:
+        prior_response, first_message = load_saved_first_round(args.resume_from, plan)
+        plan["max_http_attempts"] = 1
+        plan["replayed_http_attempts"] = 1
+        plan["resume_from"] = str(args.resume_from)
     print(json.dumps({"plan": plan, "executing": args.execute}, ensure_ascii=False), flush=True)
+    if first_message is not None:
+        offline = {}
+        # Identical local dispatch/guard code runs before any paid continuation.
+        run_tool_round(packet, None, context_bytes=settings.requirements_grouped_context_tokens,
+                       trace=offline, first_message=first_message, dry_run=True)
+        print(json.dumps({"replay_preflight": {"tool_bytes": offline["tool_bytes"],
+                          "followup_input_bytes": offline["followup_input_bytes"],
+                          "tools": tool_metrics(packet, offline), "http_attempts": 0}},
+                         ensure_ascii=False), flush=True)
     if not args.execute:
         return
     if not config.deepseek_api_key.get_secret_value().strip():
         raise SystemExit("DEEPSEEK_API_KEY is missing. HTTP=0.")
     args.out.mkdir(parents=True, exist_ok=False)
     save(args.out / "plan.json", plan)
+    if prior_response is not None:
+        # Exclusive marker is deliberately retained after uncertain delivery.
+        # Prevent another continuation with a different output directory.
+        save(args.resume_from / "continuation.json", {"out": str(args.out),
+                                                      "request_sha256": plan["request_sha256"]})
+        save(args.out / "replayed_provider_response.json", prior_response)
     trace = {}
     started = time.monotonic()
     with httpx.Client(transport=httpx.HTTPTransport(retries=0), follow_redirects=False) as http:
-        bounded = BoundedHTTP(http)
+        bounded = BoundedHTTP(http, max_attempts=plan["max_http_attempts"])
         client = DeepSeekClient(config=config, http_client=bounded)
         try:
             answer = run_tool_round(packet, client, context_bytes=settings.requirements_grouped_context_tokens,
-                                    trace=trace)
+                                    trace=trace, first_message=first_message)
             save(args.out / "decoded_answer.json", answer)
             result = summarize(packet, answer)
         except Exception as exc:
@@ -187,12 +239,20 @@ def main():
                       "structural_pass": False, "semantic_controls_pass": False}
         save(args.out / "trace.json", trace)
         save(args.out / "provider_responses.json", bounded.responses)
-        usage = [r["body"].get("usage") for r in bounded.responses if isinstance(r["body"], dict)]
+        all_responses = ([prior_response] if prior_response is not None else []) + bounded.responses
+        usage = [r["body"].get("usage") for r in all_responses if isinstance(r["body"], dict)]
         result.update({"tools": tool_metrics(packet, trace), "http_attempts": bounded.attempts,
+                       "replayed_http_attempts": int(prior_response is not None),
+                       "tool_bytes": trace.get("tool_bytes"),
+                       "followup_input_bytes": trace.get("followup_input_bytes"),
                        "usage_by_response": usage, "seconds": round(time.monotonic() - started, 2)})
+        result["usage_new"] = {key: sum(r["body"].get("usage", {}).get(key, 0)
+                                        for r in bounded.responses
+                                        if isinstance(r["body"], dict) and isinstance(r["body"].get("usage"), dict))
+                               for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
         result["usage_total"] = {key: sum(u.get(key, 0) for u in usage if isinstance(u, dict))
                                  for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
-        result["usage_complete"] = len(usage) == bounded.attempts and all(
+        result["usage_complete"] = len(usage) == bounded.attempts + int(prior_response is not None) and all(
             isinstance(u, dict) and type(u.get("total_tokens")) is int for u in usage)
         save(args.out / "summary.json", result)
         print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
