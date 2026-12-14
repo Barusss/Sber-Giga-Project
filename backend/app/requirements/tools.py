@@ -1379,6 +1379,11 @@ def _parameter_context_key(context: str) -> tuple[frozenset[str], frozenset[str]
 def _same_parameter_context(left, right):
     a = _parameter_context_key(left.get('context', ''))
     b = _parameter_context_key(right.get('context', ''))
+    if left.get("unit") in _CONTEXT_REQUIRED_UNITS or right.get("unit") in _CONTEXT_REQUIRED_UNITS:
+        # A bare label such as "pressure" does not identify its medium or
+        # equipment. Keep that case unresolved, even with identical values.
+        if len(a[0]) < 2 and not a[1]:
+            return False
     return bool(a[0]) and a == b
 
 
