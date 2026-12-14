@@ -103,3 +103,67 @@ def test_quote_audit_rejects_foreign_source_and_flags_wrong_numeric_evidence():
     ]
     assert findings[1]["relation"] == "conflicts"
     assert findings[1]["tu_units"] == findings[1]["znp_units"] == ["гц"]
+
+
+
+@pytest.mark.parametrize("text, unit", [
+    ("Давление газа — 5,4 МПа;", "мпа"),
+    ("Температура пара — 540 °С;", "°с"),
+    ("Температура пара — 540 °C;", "°с"),
+    ("Паропроизводительность — 225 т/ч;", "т/ч"),
+])
+def test_engineering_units_in_numeric_index(text, unit):
+    assert unit in evidence.numeric_units(text)
+    if unit == "т/ч":
+        assert "т" not in evidence.numeric_units(text)
+
+
+def test_scan_counts_all_pairs_even_without_numeric_atom_rows():
+    packet = make_packet()
+    packet["text_pool"]["t9"] = "Предусмотреть систему водоподготовки."
+    packet["source_pool"]["s9"] = {"text_id": "t9"}
+    packet["znp_atoms"].append({
+        "id": "i9", "text_id": "t9", "source_ids": ["s9"],
+        "candidate_ids": ["i5", "i7"], "context_candidate_ids": [],
+    })
+    hints = evidence.build_numeric_hints(packet)
+    assert hints["scan"] == {
+        "atoms_seen": 3, "atoms_without_numeric_rows": 1,
+        "pairs_seen": 7, "requirements_seen": 6,
+        "pairs_with_shared_units": 2,
+    }
+    assert {row["atom_id"] for row in hints["atoms"]} == {"i1", "i6"}
+
+
+def test_audit_reports_foreign_known_candidate_and_bad_quote_separately():
+    packet = make_packet()
+    answer = {"links": [{"atom_id": "i1", "links": [{
+        "requirement_id": "i7", "relation": "partial",
+        "tu_quote": "несуществующая цитата", "znp_quote": "частота — 55 Гц;",
+    }]}]}
+    finding, = evidence.audit_quote_pairs(packet, answer)
+    assert finding["issues"] == ["candidate_outside_scope", "tu_quote_not_in_own_source"]
+
+
+def test_partial_equipment_presence_is_not_a_numeric_error():
+    packet = make_packet()
+    answer = {"links": [{"atom_id": "i1", "links": [{
+        "requirement_id": "i3", "relation": "partial",
+        "tu_quote": packet["text_pool"]["t3"],
+        "znp_quote": "Турбогенератор с воздушным охлаждением;",
+    }]}]}
+    finding, = evidence.audit_quote_pairs(packet, answer)
+    assert finding["issues"] == []
+    assert finding["notices"] == ["partial_numeric_omission"]
+
+
+def test_gas_pressure_without_pressure_in_tu_quote_is_flagged():
+    packet = make_packet()
+    packet["text_pool"]["t8"] += "\nОсновное топливо — природный газ;"
+    answer = {"links": [{"atom_id": "i6", "links": [{
+        "requirement_id": "i8", "relation": "supports",
+        "tu_quote": "Основное топливо — природный газ;",
+        "znp_quote": "Давление газа — 5,4 МПа;",
+    }]}]}
+    finding, = evidence.audit_quote_pairs(packet, answer)
+    assert finding["issues"] == ["numeric_evidence_one_sided"]
