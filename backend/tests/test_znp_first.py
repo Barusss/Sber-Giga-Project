@@ -684,6 +684,15 @@ def test_bare_pressure_label_cannot_establish_medium_identity():
     ("Генератор А", "Генератор А", False),
     ("Генератор 150 МВт", "Генератор 200 МВт", False),
     ("Пункт №1", "Пункт №2", False),
+    ("Генератор №1", "Генератор\u00a0№\u00a02", True),
+    ("Генератор №1", "Генератор\u202f№\u202f1", False),
+    ("Генератор №1", "Генератор\u2009№\u20092", True),
+    ("Генератор А", "Генератор\u00a0Б", True),
+    ("Генератор А", "Генератор\u202fА", False),
+    ("Генератор\n№1", "Генератор №2", False),
+    ("Генератор №\n1", "Генератор №2", False),
+    ("Генератор\nА", "Генератор Б", False),
+    ("Генератор\u00a0150 МВт", "Генератор\u202f200 МВт", False),
 ])
 def test_explicit_equipment_identifier_scope(left, right, disjoint):
     from app.requirements.tools import explicit_equipment_scope_conflict
@@ -693,30 +702,37 @@ def test_explicit_equipment_identifier_scope(left, right, disjoint):
 
 @pytest.mark.parametrize("location", ["inline", "separate_line", "parent"])
 @pytest.mark.parametrize("same_object", [False, True])
+@pytest.mark.parametrize("space", [" ", "\u00a0", "\u202f"], ids=["ascii", "nbsp", "nnbsp"])
+@pytest.mark.parametrize("identifier_kind", ["number", "letter"])
 @pytest.mark.parametrize("parameter,tu_value,znp_value,proposed", [
     ("мощность", "150 МВт", "150 МВт", "supports"),
     ("мощность", "150 МВт", "200 МВт", "conflicts"),
     ("частота", "50 ± 0,8 Гц", "55 Гц", "conflicts"),
 ])
 def test_numbered_equipment_scope_in_primary_validator_and_audit(
-        location, same_object, parameter, tu_value, znp_value, proposed):
+        location, same_object, space, identifier_kind, parameter, tu_value, znp_value, proposed):
     from app.requirements.coverage import assess_conflicts
 
-    other = "1" if same_object else "2"
+    if identifier_kind == "number":
+        left_id = "№1"
+        right_id = f"№{space}{'1' if same_object else '2'}"
+    else:
+        left_id = "А"
+        right_id = "А" if same_object else "Б"
     tu_quote = f"{parameter} {tu_value}"
     znp_quote = f"{parameter} {znp_value}"
     if location == "inline":
-        tu_quote = f"{parameter} генератора №1 {tu_value}"
-        znp_quote = f"{parameter} генератора № {other} {znp_value}"
+        tu_quote = f"{parameter} генератора {left_id} {tu_value}"
+        znp_quote = f"{parameter} генератора{space}{right_id} {znp_value}"
     if location == "separate_line":
-        tu = requirement(f"Генератор №1.\n{tu_quote}")
-        zn = atom(1, f"Генератор № {other}.\n{znp_quote}")
+        tu = requirement(f"Генератор {left_id}.\n{tu_quote}")
+        zn = atom(1, f"Генератор{space}{right_id}.\n{znp_quote}")
     else:
         tu = requirement(tu_quote)
         zn = atom(1, znp_quote)
     if location == "parent":
-        tu.context_sources = [{"text": "Генератор №1"}]
-        zn.context_sources = [{"text": f"Генератор № {other}"}]
+        tu.context_sources = [{"text": f"Генератор {left_id}"}]
+        zn.context_sources = [{"text": f"Генератор{space}{right_id}"}]
 
     link = ZnPFirstAgent._validated_link(
         zn, tu, {"relation": proposed, "tu_quote": tu_quote,
