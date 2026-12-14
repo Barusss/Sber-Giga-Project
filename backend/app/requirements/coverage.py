@@ -396,6 +396,11 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
     Restrict inference to labelled table rows. In unstructured prose, or if
     both axes appear, leave interpretation to the existing semantic audit.
     """
+    from app.requirements.tools import explicit_equipment_scope_conflict
+
+    if explicit_equipment_scope_conflict(tu_text, znp_text):
+        return True
+
     def axis(text):
         line = text.split("\n", 1)[0]
         if "|" not in line:
@@ -622,8 +627,12 @@ def assess_conflicts(
                 for values in quote_params["extracted"].values()
                 for field in numeric_keys
             )
+            tu_scope = "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)])
+            znp_scope = "\n".join([candidate["text"], *(str(s.get("text", "")) for s in candidate.get("context_sources", []))])
             if (parameter_scope_disjoint(tu_quote, znp_quote)
+                    or parameter_scope_disjoint(tu_scope, znp_scope)
                     or operating_mode_conflict(tu_quote, znp_quote)
+                    or operating_mode_conflict(tu_scope, znp_scope)
                     or (numeric_evidence and quote_params["comparison_status"] != "mismatch")):
                 uncertain.append(key)
                 continue
