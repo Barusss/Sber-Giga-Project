@@ -476,3 +476,48 @@ def test_scalar_tolerance_check_does_not_certify_in_range_or_different_parameter
     for stated in ("частота — 50 Гц;", "частота генератора Б — 55 Гц;",
                    "частота не более 55 Гц;", "частота около 55 Гц;"):
         assert tool_verify_engineering_params(required, stated)["comparison_status"] != "mismatch"
+
+
+
+def test_independent_audit_cannot_borrow_numeric_mismatch_from_other_text():
+    from app.requirements.coverage import assess_conflicts
+
+    tu = requirement("Турбогенератор с воздушным охлаждением;\nчастота 50 ± 0,8 Гц;\nсистема возбуждения с АРВ сильного действия;")
+    zn = atom(1, "частота — 55 Гц;\nсистема возбуждения с АРВ слабого действия;")
+    candidate = {
+        "atom_id": zn.id, "text": zn.text, "clause_number": zn.clause_number,
+        "sources": zn.sources, "fragment_id": zn.fragment_id, "page": zn.page,
+        "mismatches": ["Расхождение вне выбранной цитаты"],
+    }
+
+    class AuditAI:
+        def __init__(self, tu_quote, znp_quote):
+            self.tu_quote = tu_quote
+            self.znp_quote = znp_quote
+
+        def complete_json(self, **kwargs):
+            return {"conflicts": [{
+                "atom_id": zn.id, "tu_quote": self.tu_quote,
+                "znp_quote": self.znp_quote, "reasoning": "Различие параметра",
+            }], "uncertain_ids": []}
+
+    confirmed, uncertain, _, errors = assess_conflicts(
+        tu, [candidate], AuditAI("Турбогенератор с воздушным охлаждением;",
+                                 "частота — 55 Гц;"),
+    )
+    assert confirmed == [] and uncertain == [zn.id] and errors == []
+
+    confirmed, uncertain, _, errors = assess_conflicts(
+        tu, [candidate], AuditAI("частота 50 ± 0,8 Гц;", "частота — 55 Гц;"),
+    )
+    assert uncertain == [] and errors == [] and len(confirmed) == 1
+    assert confirmed[0]["param_check"]["comparison_status"] == "mismatch"
+    assert candidate["mismatches"][0] not in confirmed[0]["param_check"]["mismatches"]
+
+    confirmed, uncertain, _, errors = assess_conflicts(
+        tu, [candidate], AuditAI("система возбуждения с АРВ сильного действия;",
+                                 "система возбуждения с АРВ слабого действия;"),
+    )
+    assert uncertain == [] and errors == [] and len(confirmed) == 1
+    assert confirmed[0]["param_check"]["comparison_status"] != "mismatch"
+    assert candidate["mismatches"][0] not in confirmed[0]["param_check"]["mismatches"]
