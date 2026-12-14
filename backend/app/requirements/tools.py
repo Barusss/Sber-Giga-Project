@@ -1180,8 +1180,9 @@ def equipment_type_comparison(left: str, right: str) -> str:
 
 _TOLERANCE_RE = re.compile(
     r"(?<![\w.,])(?P<center>" + _SIGNED_NUMBER + r")\s*±\s*"
-    r"(?P<tolerance>" + _NUMBER_VALUE_RE + r")\s*(?P<unit>" + _UNIT_SRC
-    + r")(?![а-яёa-z0-9])"
+    r"(?P<tolerance>" + _NUMBER_VALUE_RE + r")\s*"
+    r"(?:%[ \t]*(?P<relative_unit>(?!%)" + _UNIT_SRC
+    + r")(?![а-яёa-z0-9])|(?P<unit>" + _UNIT_SRC + r")(?![а-яёa-z0-9]))"
 )
 _YEARS_RE = re.compile(
     r"(?P<op>(?i:" + _COMPARISON_SRC + r"))?\s*(?<![\w.,])"
@@ -1202,6 +1203,59 @@ _PARAMETER_OBJECT_RE = re.compile(
 )
 
 
+# Preserve standalone equipment identifiers that the lexical tokenizer drops.
+# Do not treat ordinary lowercase prepositions as object IDs.
+_EQUIPMENT_LETTER_ID_RE = re.compile(
+    r"\b(?P<kind>(?i:генератор|трансформатор|турбин|кот[её]л|насос|агрегат|"
+    r"компрессор|двигател|реактор))(?i:\w*)\s+(?:№\s*)?"
+    r"(?P<identifier>[А-ЯЁA-Z])(?!\w)"
+)
+
+
+def _equipment_letter_ids(text):
+    result = {}
+    for match in _EQUIPMENT_LETTER_ID_RE.finditer(text):
+        result.setdefault(match.group("kind").casefold(), set()).add(
+            match.group("identifier").casefold()
+        )
+    return result
+
+
+def explicit_equipment_scope_conflict(left: str, right: str) -> bool:
+    """Different explicit letter IDs of the same equipment kind are not comparable."""
+    a, b = _equipment_letter_ids(left), _equipment_letter_ids(right)
+    return any(ids.isdisjoint(b[kind]) for kind, ids in a.items() if kind in b)
+
+
+def _local_parameter_context(text, start):
+    """Separate adjacent parameter labels, never discard an explicit object ID.
+
+    Only split a comma when the preceding text already contains a measured
+    quantity. Decimal commas and commas inside a descriptive label are not
+    boundaries. Full clause/parent scope is checked separately by callers.
+    """
+    context, _ = _constraint_context(text, start)
+    for boundary in reversed(list(re.finditer(r",\s+(?=[а-яёa-z])", context, re.I))):
+        prefix = context[:boundary.start()]
+        if not (_TOLERANCE_RE.search(prefix) or _VERIFICATION_QUANTITY_RE.search(prefix)):
+            continue
+        if _equipment_letter_ids(prefix) or re.search(
+            r"№\s*[\w-]+|(?<!\w)[а-яa-z]{1,8}-\d+", prefix, re.I
+        ):
+            return context
+        return context[boundary.end():].strip()
+    return context
+
+
+# These units were newly enabled for engineering checks. Do not equate
+# pressure, temperature or mass flow of different media or equipment merely
+# because the units and values coincide.
+_CONTEXT_REQUIRED_UNITS = frozenset({
+    "па", "кпа", "мпа", "°с",
+    "т/ч", "т/с", "т/мин", "кг/ч", "кг/с", "кг/мин",
+})
+
+
 def _verification_ranges(text: str) -> list[dict[str, str]]:
     found = []
     for line in _normalize_typography(text).splitlines():
@@ -1219,7 +1273,7 @@ def _verification_ranges(text: str) -> list[dict[str, str]]:
             # Bare dates/identifiers are not engineering ranges.
             if not unit and not re.search(r"диапазон|коэффициент|предел", line, re.I):
                 continue
-            context, _ = _constraint_context(line, match.start())
+            context = _local_parameter_context(line, match.start())
             found.append(dict(lower=_normalize_number(match.group("lower")),
                               upper=_normalize_number(match.group("upper")),
                               unit=("о.е." if unit and re.fullmatch(r"о\.?\s*е\.?", unit, re.I)
@@ -1243,7 +1297,8 @@ def _verification_quantities(text: str) -> list[dict[str, str | None]]:
             elif name.startswith("генератор"):
                 owner = "generator"
         found.append(dict(value=_normalize_number(match.group("value")),
-                          unit=_canonical_unit(match.group("unit")), object=owner))
+                          unit=_canonical_unit(match.group("unit")), object=owner,
+                          context=_local_parameter_context(text, match.start())))
     # An address number is an explicit identifier, not an unparsed physical
     # quantity. Compare it separately instead of certifying an empty result.
     for match in re.finditer(r"\b(?:д\.|дом)\s*(\d+[а-яa-z]?)(?!\w)", text, re.I):
@@ -1255,12 +1310,15 @@ def _verification_tolerances(text: str) -> list[dict[str, str]]:
     found = []
     text = _normalize_typography(text)
     for m in _TOLERANCE_RE.finditer(text):
-        center = Decimal(m.group('center').replace(',', '.'))
+        center = Decimal(m.group('center').replace(',', '.').replace(' ', ''))
         tolerance = Decimal(m.group('tolerance').replace(',', '.').replace(' ', ''))
-        context, _ = _constraint_context(text, m.start())
+        relative_unit = m.group('relative_unit')
+        if relative_unit:
+            tolerance = abs(center) * tolerance / Decimal(100)
+        context = _local_parameter_context(text, m.start())
         found.append(dict(lower=_normalize_number(str(center-tolerance)),
                           upper=_normalize_number(str(center+tolerance)),
-                          unit=_canonical_unit(m.group('unit')), context=context))
+                          unit=_canonical_unit(relative_unit or m.group('unit')), context=context))
     return found
 
 
@@ -1294,7 +1352,9 @@ def _parameter_context_key(context: str) -> tuple[frozenset[str], frozenset[str]
     identifiers = frozenset(re.findall(
         r"(?<!\w)[а-яa-z]{1,8}-\d+(?:[-/]\d+[а-яa-z]?\d*)*(?!\w)"
         r"|(?<!\w)\d+(?!\w)", normalized
-    ))
+    )) | frozenset(f"{kind}:{identifier}"
+                   for kind, ids in _equipment_letter_ids(context).items()
+                   for identifier in ids)
     words = frozenset(t for t in _content_tokens(context)
                       if not t.isdigit() and t not in {
                           'должен', 'должна', 'должно', 'должны', 'быть',
@@ -1330,7 +1390,7 @@ def _mask_intervals(text: str) -> str:
 
 
 def _explicit_tolerance_scalar_values(required, text):
-    """Only compare absolute tolerances with explicitly stated scalars.
+    """Only compare physical tolerance intervals with explicitly stated scalars.
 
     Equal units alone are not enough. Require the same parameter context
     (including explicit identifiers); skip bounds, approximations and
@@ -1353,7 +1413,7 @@ def _explicit_tolerance_scalar_values(required, text):
                          + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
                          prefix, re.I):
                 continue
-            context, _ = _constraint_context(line, match.start())
+            context = _local_parameter_context(line, match.start())
             if not _same_parameter_context(required, {"context": context}):
                 continue
             values.append(Decimal(_normalize_number(match.group("value"))))
@@ -1466,6 +1526,9 @@ def _explicit_bound_values(requirement, text):
             context, tokens = _constraint_context(line, match.start())
             shared = expected & tokens
             if len(shared) < 2:
+                continue
+            if (requirement["unit"] in _CONTEXT_REQUIRED_UNITS
+                    and not _same_parameter_context(requirement, {"context": context})):
                 continue
             # IDs of equipment, not numeric values or dimension symbols.
             ids = lambda value: set(re.findall(r"(?<!\w)[а-яёa-z]{1,8}-\d+(?:[-/]\d+)*(?!\w)", value.casefold()))
@@ -1583,11 +1646,12 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         contextual = [
             candidate
             for candidate in same_unit
-            if _contexts_overlap(
-                requirement["context_tokens"], candidate["context_tokens"]
-            )
+            if (_same_parameter_context(requirement, candidate)
+                if requirement["unit"] in _CONTEXT_REQUIRED_UNITS
+                else _contexts_overlap(requirement["context_tokens"], candidate["context_tokens"]))
         ]
-        if not contextual and not requirement["context_tokens"]:
+        if (not contextual and not requirement["context_tokens"]
+                and requirement["unit"] not in _CONTEXT_REQUIRED_UNITS):
             contextual = same_unit
         if not contextual:
             values = _explicit_bound_values(requirement, znp_text)
@@ -1635,11 +1699,16 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         # same engineering claim. Retain both bounds for expert review.
         mismatches.append("Границы диапазона различаются или не подтверждены; требуется проверка смысла ограничения")
         mismatch_types.append("range_scope_unknown")
-    object_uncertain = False
+    object_uncertain = explicit_equipment_scope_conflict(tu_text, znp_text)
     if tu_power and znp_power and not ({u for _, u in tu_power} & {u for _, u in znp_power}):
         object_uncertain = True  # Active and apparent power are not comparable.
     for required in tu_quantities:
         candidates = [q for q in znp_quantities if q["unit"] == required["unit"]]
+        if required["unit"] in _CONTEXT_REQUIRED_UNITS and candidates:
+            scoped = [q for q in candidates if _same_parameter_context(required, q)]
+            if not scoped:
+                object_uncertain = True
+            candidates = scoped
         if required["object"] and candidates and all(
             q["object"] and q["object"] != required["object"] for q in candidates
         ):
