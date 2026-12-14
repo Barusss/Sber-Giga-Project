@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -16,20 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.requirements.matching_tools import expand_records
 from app.requirements.tools import (
-    _UNIT_SRC, _NUMBER_VALUE_RE, _canonical_unit, _verification_text,
+    _verification_text,
     _verification_quantities, _verification_ranges, _verification_tolerances,
     _verification_lifetimes,
 )
 
 MAX_HINT_QUOTE_CHARS = 600
 MAX_HINT_BYTES = 60_000
-# Existing absolute-tolerance parser recognizes the percent sign, but for
-# relative tolerances the physical unit can follow it. Extract only that
-# unit for indexing; do not infer the numerical interval here.
-_RELATIVE_UNIT = re.compile(
-    r"(?<![\w.,])" + _NUMBER_VALUE_RE + r"\s*±\s*" + _NUMBER_VALUE_RE
-    + r"\s*%\s*(?P<unit>" + _UNIT_SRC + r")(?![\w])"
-)
 
 HINT_PROMPT = """
 numeric_evidence_hints — вспомогательный локальный индекс дословных числовых
@@ -56,8 +48,6 @@ def numeric_units(text):
         + _verification_lifetimes(normalized)
     )
     units = {row["unit"] for row in extracted if row.get("unit")}
-    units.update(_canonical_unit(m.group("unit"))
-                 for m in _RELATIVE_UNIT.finditer(normalized))
     return sorted(units - {"house_number", "1"})
 
 
