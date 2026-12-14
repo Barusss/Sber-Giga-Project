@@ -569,6 +569,7 @@ class ZnPFirstAgent:
                     or operating_mode_conflict(requirement.text, atom.text)
                     or parameter_scope_disjoint(tu_quote, znp_quote)
                     or operating_mode_conflict(tu_quote, znp_quote)
+                    or params["comparison_status"] != "mismatch"
                     or (required_type and (type_status == "unknown" or warnings
                                            or requirement.warnings))):
                 relation = "partial"
