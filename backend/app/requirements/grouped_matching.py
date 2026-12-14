@@ -88,6 +88,24 @@ uncertain — часть не удалось уверенно проверить
 """
 
 
+CONFLICT_FIRST_PROMPT = """
+Начни с поиска технических ПРОТИВОРЕЧИЙ, затем ищи подтверждения.
+Для каждого атома прочитай собственные тексты всех доступных кандидатов,
+включая context_candidate_ids, а не только первый найденный фрагмент.
+Сопоставляй характеристики одного и того же объекта и режима: числовые
+значения, единицы, допуски, состав, типы оборудования, функции и ограничения.
+Совпадение одной характеристики не компенсирует расхождение другой.
+Верни отдельные связи с точными парными цитатами для каждого обнаруженного
+различия и совпадения, в том числе несколько связей с одним requirement_id.
+Если принадлежность различия одному объекту или режиму неясна, сохрани
+релевантные цитаты как partial и объясни неопределённость. Отсутствие
+параметра само по себе не противоречие. Не выдумывай связи и не цитируй
+справочный родительский контекст вместо собственного текста требования.
+search_more=true только когда для оставшегося технического условия
+необходимо найти другие кандидаты, а не просто прочитать уже переданные.
+"""
+
+
 def review_parts(text):
     # Reading anchors only. No classification or verdict is made by this split.
     # Preserve the complete atom, including punctuation and all dependencies.
@@ -291,8 +309,10 @@ def encode_payload(rows, fragments_by_id=None, *, promote_points=False):
 
 
 def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
-                          review_conditions=False):
+                          review_conditions=False, conflict_first=False):
     prompt = group_prompt(rows)
+    if conflict_first:
+        prompt += CONFLICT_FIRST_PROMPT
     if review_conditions:
         prompt += CONDITION_PROMPT
     payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
@@ -305,14 +325,15 @@ def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, c
 
 
 def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
-               review_conditions=False):
+               review_conditions=False, conflict_first=False):
     """Conservative context reservation and estimated answer size, not atom caps.
 
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
     if compact_format:
-        prompt = group_prompt(rows) + (CONDITION_PROMPT if review_conditions else "") + ID_PROMPT + POOL_PROMPT
+        prompt = (group_prompt(rows) + (CONFLICT_FIRST_PROMPT if conflict_first else "")
+                  + (CONDITION_PROMPT if review_conditions else "") + ID_PROMPT + POOL_PROMPT)
         max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
                      - 256 - settings.deepseek_max_tokens)
         payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
@@ -322,7 +343,7 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
             return "context_budget"
     else:
         prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
-                                                   review_conditions=review_conditions)
+                                                   review_conditions=review_conditions, conflict_first=conflict_first)
         reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
                     + 256 + settings.deepseek_max_tokens)
         if reserved > settings.requirements_grouped_context_tokens:
