@@ -1329,6 +1329,37 @@ def _mask_intervals(text: str) -> str:
     )
 
 
+def _explicit_tolerance_scalar_values(required, text):
+    """Only compare absolute tolerances with explicitly stated scalars.
+
+    Equal units alone are not enough. Require the same parameter context
+    (including explicit identifiers); skip bounds, approximations and
+    interval endpoints. A scalar inside the tolerance is not proof of
+    compliance with a required operating range.
+    """
+    values = []
+    for line in _mask_intervals(text).splitlines():
+        if "|" in line:
+            continue
+        line = _strip_clause_number(line)
+        limits = [m.span() for m in _SINGLE_CONSTRAINT_RE.finditer(line)]
+        for match in _VERIFICATION_QUANTITY_RE.finditer(line):
+            if any(lo <= match.start() < hi for lo, hi in limits):
+                continue
+            if _canonical_unit(match.group("unit")) != required["unit"]:
+                continue
+            prefix = line[:match.start()].rstrip()
+            if re.search(r"(?:" + _COMPARISON_SRC
+                         + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
+                         prefix, re.I):
+                continue
+            context, _ = _constraint_context(line, match.start())
+            if not _same_parameter_context(required, {"context": context}):
+                continue
+            values.append(Decimal(_normalize_number(match.group("value"))))
+    return values
+
+
 def _lifetime_interval(item):
     value = Decimal(item['value'])
     kind = item['comparison']
@@ -1643,6 +1674,11 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if candidates and all(float(c['upper']) < float(required['lower'])
                               or float(c['lower']) > float(required['upper']) for c in candidates):
             kind = 'mismatch'
+        elif not candidates:
+            scalars = _explicit_tolerance_scalar_values(required, znp_scalar_text)
+            lower, upper = Decimal(required["lower"]), Decimal(required["upper"])
+            if scalars and all(not lower <= value <= upper for value in scalars):
+                kind = 'mismatch'
         mismatches.append('Абсолютный допуск не подтверждён или требует проверки направления ограничения')
         mismatch_types.append(kind)
     for required in tu_lifetimes:
