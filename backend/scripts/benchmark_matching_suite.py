@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import httpx
 from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient, DeepSeekResponseError
 from app.core.config import settings
-from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, split_reply
+from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, split_reply, validate_part_checks
 from app.requirements.compact_payload import POOL_PROMPT, compact_request
 from app.requirements.matching_tools import MATCHING_TOOLS
 from scripts.benchmark_compact_requests import request_parts
@@ -135,9 +135,11 @@ def score(packet, answer, gold, *, exhaustive=False):
         raw_rows = []
     candidate_hits, evidenced = set(), set()
     links = []
+    checklist_counts = {k: 0 for k in ("linked", "not_found", "uncertain", "context", "unreviewed")}
     for aid, reply in replies.items():
         atom = atoms[aid]
         allowed = set(atom["candidate_ids"] + atom["context_candidate_ids"])
+        exact_quotes = []
         for link in reply["links"]:
             if not isinstance(link, dict):
                 links.append({"atom_id": aid, "allowed": False, "exact": False,
@@ -149,6 +151,8 @@ def score(packet, answer, gold, *, exhaustive=False):
             exact = (permitted and isinstance(relation, str) and relation in RELATIONS
                      and quote_ok(payload, atom, zq) and len(zq) <= 600
                      and quote_ok(payload, payload["tu_candidates"][rid], tq))
+            if exact:
+                exact_quotes.append({"quote": zq})
             matched = []
             for item in gold:
                 if (aid, rid, relation) != (item["atom_id"], item["requirement_id"], item["relation"]):
@@ -160,6 +164,14 @@ def score(packet, answer, gold, *, exhaustive=False):
             links.append({"atom_id": aid, "requirement_id": rid, "relation": relation,
                           "tu_quote": tq, "znp_quote": zq, "reasoning": link.get("reasoning"),
                           "allowed": permitted, "exact": bool(exact), "gold_ids": matched})
+        if atom.get("review_parts"):
+            checks = validate_part_checks(payload["text_pool"][atom["text_id"]], reply, exact_quotes)
+            if not checks:
+                checklist_counts["unreviewed"] += len(atom["review_parts"])
+            for check in checks:
+                checklist_counts[check["status"]] += 1
+    for aid in set(atoms) - set(replies):
+        checklist_counts["unreviewed"] += len(atoms[aid].get("review_parts", []))
     unmatched = sum(not row["gold_ids"] for row in links)
     n = len(gold)
     raw_links = sum(len(row["links"]) for row in raw_rows if isinstance(row, dict)
@@ -179,6 +191,11 @@ def score(packet, answer, gold, *, exhaustive=False):
         "unmatched_links": unmatched,
         "exhaustive_gold_anchor_match_rate": (sum(bool(row["gold_ids"]) for row in links) / len(links)
                                               if exhaustive and links else None),
+        "gold_by_relation": {relation: {
+            "expected": sum(item["relation"] == relation for item in gold),
+            "evidenced": sum(item["relation"] == relation and item["id"] in evidenced for item in gold),
+        } for relation in sorted(RELATIONS)},
+        "checklist_status_counts": checklist_counts,
         "exhaustive_gold": exhaustive, "review_links": links,
     }
 
@@ -222,6 +239,7 @@ def make_plan(cases, variants, repeat, model, max_output, context, max_request_b
                              "gold_sha256": digest(wire([case["gold"], case["exhaustive"]]).encode()),
                              "request_sha256": digest(wire(body).encode()),
                              "atoms": len(packet["payload"]["znp_atoms"]),
+                             "gold_count": len(case["gold"]),
                              "initial_bytes": size, "initial_reservation": reservation(body),
                              "max_http": 2 if strategy else 1})
     plan = {"model": model, "max_output_tokens": max_output, "context_guard": context,
@@ -331,6 +349,59 @@ def run_job(case, job, plan, bounded, directory):
     return {k: v for k, v in result.items() if k != "review_links"}
 
 
+def aggregate(plan, results):
+    """Report all attempts and a paired subset; failures must not disappear."""
+    variants = list(dict.fromkeys(job["variant"] for job in plan["jobs"]))
+    answered_by_pair = {}
+    for result in results:
+        job = result["job"]
+        if result["status"] == "answered":
+            answered_by_pair.setdefault((job["case"], job["repeat"]), set()).add(job["variant"])
+    common = {key for key, found in answered_by_pair.items() if found == set(variants)}
+
+    def metrics(variant, paired=False):
+        jobs = [job for job in plan["jobs"] if job["variant"] == variant and (
+            not paired or (job["case"], job["repeat"]) in common)]
+        rows = [r for r in results if r["job"]["variant"] == variant and (
+            not paired or (r["job"]["case"], r["job"]["repeat"]) in common)]
+        answered = [r for r in rows if r["status"] == "answered"]
+        gold = sum(r["gold_count"] for r in answered)
+        evidenced = sum(r["evidenced"] for r in answered)
+        total_gold = sum(j["gold_count"] for j in jobs)
+        total_links = sum(r["proposed_links"] for r in answered)
+        exact_links = sum(r["exact_links"] for r in answered)
+        usage = [u for r in rows for u in r["usage"] if isinstance(u, dict)]
+        tool_rows = [r["tools"] for r in rows if "tools" in r]
+        return {
+            "planned": len(jobs), "answered": len(answered),
+            "failed": len(rows) - len(answered), "not_run": len(jobs) - len(rows),
+            "valid_atom_rows": sum(r["valid_rows"] for r in answered),
+            "planned_atoms": sum(j["atoms"] for j in jobs),
+            "expected_gold_in_answered": gold, "planned_gold": total_gold,
+            "evidenced": evidenced, "evidence_recall_answered": evidenced / gold if gold else None,
+            "evidence_coverage_planned": evidenced / total_gold if total_gold else None,
+            "proposed_links": total_links, "exact_links": exact_links,
+            "exact_link_rate": exact_links / total_links if total_links else None,
+            "http_attempts": sum(r["http_attempts"] for r in rows),
+            "reported_tokens": sum(r["reported_tokens"] for r in rows),
+            "usage_complete": len(usage) == sum(r["http_attempts"] for r in rows) and
+                all(type(u.get("total_tokens")) is int for u in usage),
+            "usage_fields": {key: sum(u[key] for u in usage if type(u.get(key)) is int)
+                             for key in ("prompt_tokens", "completion_tokens",
+                                         "prompt_cache_hit_tokens", "prompt_cache_miss_tokens")
+                             if any(type(u.get(key)) is int for u in usage)},
+            "seconds": round(sum(r["seconds"] for r in rows), 3),
+            "tool_jobs_with_calls": sum(t["requested"] > 0 for t in tool_rows),
+            "tool_calls_requested": sum(t["requested"] for t in tool_rows),
+            "tool_calls_successful": sum(t["successful"] for t in tool_rows),
+        }
+    return {
+        "all_jobs": {v: metrics(v) for v in variants},
+        "paired_cases": [{"case": case, "repeat": repeat} for case, repeat in sorted(common)],
+        "paired_answered": {v: metrics(v, paired=True) for v in variants},
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
@@ -408,7 +479,8 @@ def main():
         save(args.out / "summary.json", {"results": results, "planned": len(plan["jobs"]),
                                         "not_run": len(plan["jobs"]) - len(results),
                                         "http_attempts": bounded.attempts,
-                                        "reported_tokens": bounded.tokens, "halt": bounded.halt})
+                                        "reported_tokens": bounded.tokens, "halt": bounded.halt,
+                                        "comparison": aggregate(plan, results)})
 
 
 if __name__ == "__main__":
