@@ -1,0 +1,374 @@
+"""Paired, private benchmark of grouped matching strategies. Dry-run by default.
+
+No production changes, no DB writes, no automatic retries. Gold annotations never
+enter model messages. A byte-based token reservation is conservative, not billing.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import httpx
+from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient, DeepSeekResponseError
+from app.core.config import settings
+from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, split_reply
+from app.requirements.matching_tools import MATCHING_TOOLS
+from scripts.benchmark_compact_requests import request_parts
+from scripts.benchmark_matching_tools import prompt_messages, run_tool_round, tool_metrics, wire
+from scripts.smoke_one_compact_group import SUFFIX, prepare_packet, quote_ok, save
+
+# (checklist, conflict-first, thinking, tool-final strategy)
+VARIANTS = {
+    "plain": (False, False, "disabled", None),
+    "conflict-first": (False, True, "disabled", None),
+    "checklist": (True, False, "disabled", None),
+    "thinking": (False, True, "enabled", None),
+    "tools-independent": (False, True, "disabled", "independent_json"),
+    "tools-native": (False, True, "disabled", "native"),
+    "tools-thinking": (False, True, "enabled", "native"),
+}
+RELATIONS = {"supports", "partial", "conflicts"}
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8-sig"))
+
+
+def path_id(value):
+    return (isinstance(value, str) and 1 <= len(value) <= 64
+            and all(c.isascii() and (c.isalnum() or c in "_-") for c in value))
+
+
+def validate_gold(payload, gold):
+    """Check only source membership, not the human's engineering annotation."""
+    if not isinstance(gold, list):
+        raise ValueError("expected must be a list")
+    atoms = {a["id"]: a for a in payload["znp_atoms"]}
+    seen = set()
+    for row in gold:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid gold row")
+        label = row.get("id")
+        aid, rid = row.get("atom_id"), row.get("requirement_id")
+        if not path_id(label) or label in seen:
+            raise ValueError("Invalid/duplicate gold label")
+        seen.add(label)
+        atom = atoms.get(aid)
+        if (atom is None or rid not in atom["candidate_ids"] + atom["context_candidate_ids"]
+                or row.get("relation") not in RELATIONS):
+            raise ValueError("Gold outside allowed packet scope")
+        if (not quote_ok(payload, atom, row.get("znp_anchor"))
+                or len(row["znp_anchor"]) > 600
+                or not quote_ok(payload, payload["tu_candidates"][rid], row.get("tu_anchor"))):
+            raise ValueError("Gold anchor is not a continuous source quote")
+
+
+def load_cases(manifest, max_bytes):
+    data = read_json(manifest)
+    if not isinstance(data, dict) or not isinstance(data.get("cases"), list) or not data["cases"]:
+        raise ValueError("Manifest must contain a nonempty cases list")
+    cases, ids, hashes = [], set(), set()
+    for entry in data["cases"]:
+        label = entry["id"]
+        if not path_id(label) or label in ids:
+            raise ValueError("Invalid/duplicate case ID")
+        ids.add(label)
+        path = (manifest.parent / entry["request"]).resolve()
+        raw = path.read_bytes()
+        sha = digest(raw)
+        if sha in hashes or entry.get("sha256") != sha:
+            raise ValueError("Duplicate input or source SHA256 mismatch")
+        hashes.add(sha)
+        parts = request_parts(json.loads(raw.decode("utf-8-sig")))
+        if parts is None or parts[0] != "matching":
+            raise ValueError("Expected saved v1 grouped matching request")
+        # No document-specific assumptions; keep exactly the same atom/TU pools.
+        focus = prepare_packet(parts[3], entry["clause"], max_bytes, focused=True,
+                               require_focus_controls=False)
+        checklist = prepare_packet(parts[3], entry["clause"], max_bytes, focused=False,
+                                   require_focus_controls=False)
+        if focus is None or checklist is None:
+            raise ValueError("Ineligible packet or size limit; no input is truncated")
+        gold = entry.get("expected", [])
+        validate_gold(focus["payload"], gold)
+        if type(entry.get("exhaustive", False)) is not bool:
+            raise ValueError("exhaustive must be boolean")
+        cases.append({"id": label, "sha256": sha, "focus": focus, "checklist": checklist,
+                      "gold": gold, "exhaustive": entry.get("exhaustive", False)})
+    return cases
+
+
+def variant_packet(case, variant):
+    checklist, conflict, thinking, strategy = VARIANTS[variant]
+    packet = dict(case["checklist" if checklist else "focus"])
+    if not checklist and not conflict:
+        packet["prompt"] = packet["prompt"].replace(CONFLICT_FIRST_PROMPT, "")
+    return packet, thinking, strategy
+
+
+def score(packet, answer, gold, *, exhaustive=False):
+    """Recall of annotated findings; never infer semantic truth from exact quotes."""
+    payload = packet["payload"]
+    atoms = {a["id"]: a for a in payload["znp_atoms"]}
+    replies = split_reply(answer, atoms)
+    raw_rows = answer.get("links", []) if isinstance(answer, dict) else []
+    if not isinstance(raw_rows, list):
+        raw_rows = []
+    detected, evidenced = set(), set()
+    links = []
+    for aid, reply in replies.items():
+        atom = atoms[aid]
+        allowed = set(atom["candidate_ids"] + atom["context_candidate_ids"])
+        for link in reply["links"]:
+            if not isinstance(link, dict):
+                links.append({"atom_id": aid, "allowed": False, "exact": False,
+                              "gold_ids": [], "relation": None, "malformed": True})
+                continue
+            rid, relation = link.get("requirement_id"), link.get("relation")
+            tq, zq = link.get("tu_quote"), link.get("znp_quote")
+            permitted = isinstance(rid, str) and rid in allowed
+            exact = (permitted and isinstance(relation, str) and relation in RELATIONS
+                     and quote_ok(payload, atom, zq) and len(zq) <= 600
+                     and quote_ok(payload, payload["tu_candidates"][rid], tq))
+            matched = []
+            for item in gold:
+                if (aid, rid, relation) != (item["atom_id"], item["requirement_id"], item["relation"]):
+                    continue
+                detected.add(item["id"])
+                if exact and item["tu_anchor"] in tq and item["znp_anchor"] in zq:
+                    evidenced.add(item["id"])
+                    matched.append(item["id"])
+            links.append({"atom_id": aid, "requirement_id": rid, "relation": relation,
+                          "tu_quote": tq, "znp_quote": zq, "reasoning": link.get("reasoning"),
+                          "allowed": permitted, "exact": bool(exact), "gold_ids": matched})
+    unmatched = sum(not row["gold_ids"] for row in links)
+    n = len(gold)
+    return {
+        "atoms": len(atoms), "valid_rows": len(replies), "raw_rows": len(raw_rows),
+        "missing_or_invalid_atom_ids": sorted(set(atoms) - set(replies)),
+        "extra_or_invalid_rows": len(raw_rows) - len(replies),
+        "search_more_rows": sum(row["search_more"] for row in replies.values()),
+        "proposed_links": len(links), "allowed_links": sum(row["allowed"] for row in links),
+        "exact_links": sum(row["exact"] for row in links),
+        "gold_count": n, "detected": len(detected), "evidenced": len(evidenced),
+        "detection_recall": len(detected) / n if n else None,
+        "evidence_recall": len(evidenced) / n if n else None,
+        "missed_gold_ids": sorted({row["id"] for row in gold} - evidenced),
+        "unmatched_links": unmatched,
+        "gold_link_precision": (sum(bool(row["gold_ids"]) for row in links) / len(links)
+                                if exhaustive and links else None),
+        "exhaustive_gold": exhaustive, "review_links": links,
+    }
+
+
+def initial_body(packet, model, thinking, strategy, max_output):
+    messages = (prompt_messages(packet) if strategy else [
+        {"role": "system", "content": packet["prompt"].rstrip() + SUFFIX},
+        {"role": "user", "content": packet["encoded"]}])
+    body = {"model": model, "messages": messages, "thinking": {"type": thinking},
+            "stream": False, "max_tokens": max_output}
+    if thinking == "disabled":
+        body["temperature"] = 0
+    if strategy:
+        body.update(tools=MATCHING_TOOLS, tool_choice="auto")
+    else:
+        body["response_format"] = {"type": "json_object"}
+    return body
+
+
+def reservation(body):
+    # Not the provider tokenizer; deliberately conservative UTF-8 envelope.
+    return len(wire(body).encode("utf-8")) + body["max_tokens"] + 1024
+
+
+def make_plan(cases, variants, repeat, model, max_output, context, max_request_bytes,
+              max_http, max_tokens):
+    jobs = []
+    for case in cases:
+        for index in range(repeat):
+            # Rotate order across repeats/cases to reduce systematic ordering bias.
+            offset = (len(jobs) // len(variants) + index) % len(variants)
+            order = variants[offset:] + variants[:offset]
+            for variant in order:
+                packet, thinking, strategy = variant_packet(case, variant)
+                body = initial_body(packet, model, thinking, strategy, max_output)
+                size = len(wire(body).encode("utf-8"))
+                if size > max_request_bytes or reservation(body) > context:
+                    raise ValueError("Initial request exceeds configured size/context guard")
+                jobs.append({"case": case["id"], "variant": variant, "repeat": index + 1,
+                             "source_sha256": case["sha256"],
+                             "gold_sha256": digest(wire([case["gold"], case["exhaustive"]]).encode()),
+                             "request_sha256": digest(wire(body).encode()),
+                             "atoms": len(packet["payload"]["znp_atoms"]),
+                             "initial_bytes": size, "initial_reservation": reservation(body),
+                             "max_http": 2 if strategy else 1})
+    plan = {"model": model, "max_output_tokens": max_output, "context_guard": context,
+            "max_request_bytes": max_request_bytes, "max_http": max_http,
+            "max_total_tokens": max_tokens, "jobs": jobs,
+            "worst_http": sum(job["max_http"] for job in jobs),
+            "initial_reservation_sum": sum(job["initial_reservation"] for job in jobs)}
+    plan["approval_sha256"] = digest(wire(plan).encode())
+    return plan
+
+
+class BudgetHTTP:
+    """Shared budget, exact request capture before send; no automatic continuation."""
+    def __init__(self, http, plan):
+        self.http, self.plan = http, plan
+        self.attempts = self.tokens = 0
+        self.halt = None
+        self.directory = None
+        self.local_attempts = 0
+        self.usage = []
+
+    def start_job(self, directory):
+        self.directory = directory
+        self.local_attempts = 0
+        self.usage = []
+
+    def post(self, url, *, json, **kwargs):
+        body = json
+        reserve = reservation(body)
+        if self.halt is None:
+            if self.attempts >= self.plan["max_http"]:
+                self.halt = "http_budget"
+            elif self.tokens + reserve > self.plan["max_total_tokens"]:
+                self.halt = "token_reservation_budget"
+            elif (len(wire(body).encode("utf-8")) > self.plan["max_request_bytes"]
+                  or reserve > self.plan["context_guard"]):
+                self.halt = "request_size_budget"
+        if self.halt:
+            raise DeepSeekAPIError("Benchmark stopped: " + self.halt)
+        self.attempts += 1
+        self.local_attempts += 1
+        prefix = f"{self.local_attempts:02d}"
+        save(self.directory / ("request-" + prefix + ".json"), body)
+        try:
+            response = self.http.post(url, json=body, **kwargs)
+        except httpx.RequestError as exc:
+            self.halt = "uncertain_transport"
+            raise DeepSeekAPIError("Benchmark transport failure; no retry") from exc
+        try:
+            result = response.json()
+        except ValueError:
+            result = {"body": response.text}
+        save(self.directory / ("response-" + prefix + ".json"),
+             {"status": response.status_code, "body": result})
+        usage = result.get("usage") if isinstance(result, dict) else None
+        self.usage.append(usage)
+        if isinstance(usage, dict) and type(usage.get("total_tokens")) is int and usage["total_tokens"] >= 0:
+            self.tokens += usage["total_tokens"]
+        else:
+            self.halt = "unknown_usage"
+        if response.status_code != 200:
+            self.halt = "provider_http_error"
+        if self.tokens > self.plan["max_total_tokens"]:
+            self.halt = "reported_token_budget"
+        return response
+
+
+def run_job(case, job, plan, bounded, directory):
+    packet, thinking, strategy = variant_packet(case, job["variant"])
+    config = settings.model_copy(update={"deepseek_model": plan["model"],
+                                         "deepseek_max_tokens": plan["max_output_tokens"],
+                                         "deepseek_thinking": thinking,
+                                         "deepseek_timeout_seconds": max(180, settings.deepseek_timeout_seconds)})
+    directory.mkdir()
+    bounded.start_job(directory)
+    client = DeepSeekClient(config=config, http_client=bounded)
+    trace = {}
+    started = time.monotonic()
+    try:
+        if strategy:
+            answer = run_tool_round(packet, client, context_bytes=plan["context_guard"],
+                                    trace=trace, final_strategy=strategy)
+        else:
+            raw = client.complete(system_prompt=packet["prompt"], user_prompt=packet["encoded"], json_mode=True)
+            answer = json.loads(raw)
+            if not isinstance(answer, dict):
+                raise DeepSeekResponseError("Benchmark answer not a JSON object")
+            answer = packet["ids"].decode(answer)
+        save(directory / "decoded_answer.json", answer)
+        result = score(packet, answer, case["gold"], exhaustive=case["exhaustive"])
+        result["status"] = "answered"
+    except (DeepSeekAPIError, DeepSeekResponseError, ValueError, TypeError, KeyError) as exc:
+        result = {"status": "failed", "error_type": type(exc).__name__}
+    if strategy:
+        save(directory / "trace.json", trace)
+        result["tools"] = tool_metrics(packet, trace)
+    result.update(job=job, http_attempts=bounded.local_attempts, usage=bounded.usage,
+                  reported_tokens=sum(u["total_tokens"] for u in bounded.usage
+                                      if isinstance(u, dict) and type(u.get("total_tokens")) is int),
+                  seconds=round(time.monotonic() - started, 3), halt=bounded.halt)
+    save(directory / "summary.json", result)
+    return {k: v for k, v in result.items() if k != "review_links"}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=list(VARIANTS))
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--model", default=settings.deepseek_model)
+    parser.add_argument("--max-output-tokens", type=int, default=6000)
+    parser.add_argument("--max-packet-bytes", type=int, default=220000)
+    parser.add_argument("--max-request-bytes", type=int, default=350000)
+    parser.add_argument("--max-http", type=int, required=True)
+    parser.add_argument("--max-total-tokens", type=int, required=True)
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--approve-plan")
+    args = parser.parse_args()
+    if (len(set(args.variants)) != len(args.variants) or not 1 <= args.repeat <= 5
+            or min(args.max_http, args.max_total_tokens, args.max_packet_bytes,
+                   args.max_request_bytes, args.max_output_tokens) <= 0):
+        parser.error("Invalid variants, repeat or budgets")
+    cases = load_cases(args.manifest, args.max_packet_bytes)
+    plan = make_plan(cases, args.variants, args.repeat, args.model, args.max_output_tokens,
+                     settings.requirements_grouped_context_tokens, args.max_request_bytes,
+                     args.max_http, args.max_total_tokens)
+    print(json.dumps({"plan": plan, "executing": args.execute}, ensure_ascii=False, indent=2), flush=True)
+    if not args.execute:
+        return
+    if args.approve_plan != plan["approval_sha256"]:
+        parser.error("Execution requires the exact dry-run plan hash")
+    if plan["worst_http"] > args.max_http:
+        parser.error("HTTP budget does not cover the planned worst case")
+    if plan["initial_reservation_sum"] > args.max_total_tokens:
+        parser.error("Token budget does not cover initial reservations")
+    if not settings.deepseek_api_key.get_secret_value().strip():
+        parser.error("DEEPSEEK_API_KEY is missing")
+    args.out.mkdir(parents=True, exist_ok=False)
+    save(args.out / "plan.json", plan)
+    by_id = {case["id"]: case for case in cases}
+    results = []
+    with httpx.Client(transport=httpx.HTTPTransport(retries=0), follow_redirects=False) as http:
+        bounded = BudgetHTTP(http, plan)
+        for job in plan["jobs"]:
+            if bounded.halt:
+                break
+            name = f'{job["case"]}--{job["variant"]}--{job["repeat"]:02d}'
+            result = run_job(by_id[job["case"]], job, plan, bounded, args.out / name)
+            results.append(result)
+            print(json.dumps({"job": job, "status": result["status"],
+                              "evidenced": result.get("evidenced"),
+                              "reported_tokens": result["reported_tokens"],
+                              "halt": bounded.halt}, ensure_ascii=False), flush=True)
+        save(args.out / "summary.json", {"results": results, "planned": len(plan["jobs"]),
+                                        "not_run": len(plan["jobs"]) - len(results),
+                                        "http_attempts": bounded.attempts,
+                                        "reported_tokens": bounded.tokens, "halt": bounded.halt})
+
+
+if __name__ == "__main__":
+    main()
