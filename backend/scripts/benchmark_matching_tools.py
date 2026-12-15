@@ -86,9 +86,12 @@ def prompt_messages(packet, *, legacy_selection=False):
 
 
 def run_tool_round(packet, client, *, context_bytes, trace=None, first_message=None,
-                   dry_run=False, legacy_selection=False):
+                   dry_run=False, legacy_selection=False, final_strategy="independent_json"):
     """Native auto choice; no fabricated calls and no forced control IDs."""
+    if final_strategy not in {"independent_json", "native"}:
+        raise ValueError("Unknown final strategy")
     trace = {} if trace is None else trace
+    trace["final_strategy"] = final_strategy
     messages = prompt_messages(packet, legacy_selection=legacy_selection)
     trace["messages"] = messages
     reports = []
@@ -138,17 +141,26 @@ def run_tool_round(packet, client, *, context_bytes, trace=None, first_message=N
         user_prompt = packet["encoded"] + RESULTS_SEPARATOR + wire(outputs)
         final_messages = [{"role": "system", "content": system_prompt + SUFFIX},
                           {"role": "user", "content": user_prompt}]
+        if final_strategy == "native":
+            final_messages = messages
         trace["final_request_messages"] = final_messages
         # Same conservative guard as before, but on the actual final messages.
         # The complete original packet and every tool result remain in the input.
         followup_bytes = len(wire(final_messages).encode("utf-8"))
+        if final_strategy == "native":
+            followup_bytes += len(wire(MATCHING_TOOLS).encode("utf-8"))
         trace["followup_input_bytes"] = followup_bytes
         if followup_bytes + 6256 > context_bytes:
             raise DeepSeekResponseError("Tool follow-up exceeds configured context budget.")
         if dry_run:
             return None
-        content = client.complete(system_prompt=system_prompt, user_prompt=user_prompt, json_mode=True)
-        final = {"role": "assistant", "content": content}
+        if final_strategy == "native":
+            final = client.complete_tool_turn(messages=messages, tools=MATCHING_TOOLS, tool_choice="none")
+            if final.get("tool_calls"):
+                raise DeepSeekResponseError("Unexpected additional native tool calls.")
+        else:
+            content = client.complete(system_prompt=system_prompt, user_prompt=user_prompt, json_mode=True)
+            final = {"role": "assistant", "content": content}
     else:
         if dry_run:
             raise DeepSeekResponseError("Saved response did not request tools.")
