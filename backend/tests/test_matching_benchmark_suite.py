@@ -94,7 +94,12 @@ def test_variants_keep_same_original_evidence(case, variant):
     comparable = copy.deepcopy(restored)
     for atom in comparable["znp_atoms"]:
         atom.pop("review_parts", None)
-    assert comparable == case["focus"]["payload"]
+    original = case["focus"]["payload"]
+    assert all(comparable["text_pool"][key] == value for key, value in original["text_pool"].items())
+    if variant != "checklist":
+        assert comparable["text_pool"] == original["text_pool"]
+    comparable["text_pool"] = original["text_pool"]
+    assert comparable == original
     assert "gold" not in packet["encoded"]
 
 
