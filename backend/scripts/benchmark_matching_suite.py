@@ -18,6 +18,7 @@ import httpx
 from app.ai.deepseek import DeepSeekAPIError, DeepSeekClient, DeepSeekResponseError
 from app.core.config import settings
 from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, split_reply
+from app.requirements.compact_payload import POOL_PROMPT, compact_request
 from app.requirements.matching_tools import MATCHING_TOOLS
 from scripts.benchmark_compact_requests import request_parts
 from scripts.benchmark_matching_tools import prompt_messages, run_tool_round, tool_metrics, wire
@@ -32,7 +33,10 @@ VARIANTS = {
     "tools-independent": (False, True, "disabled", "independent_json"),
     "tools-native": (False, True, "disabled", "native"),
     "tools-thinking": (False, True, "enabled", "native"),
+    "tools-thinking-independent": (False, True, "enabled", "independent_json"),
+    "unpooled": (False, True, "disabled", None),
 }
+DEFAULT_VARIANTS = [v for v in VARIANTS if v != "unpooled"]
 RELATIONS = {"supports", "partial", "conflicts"}
 
 
@@ -80,10 +84,12 @@ def load_cases(manifest, max_bytes):
     cases, ids, hashes = [], set(), set()
     for entry in data["cases"]:
         label = entry["id"]
-        if not path_id(label) or label in ids:
+        if not path_id(label) or label.casefold() in ids:
             raise ValueError("Invalid/duplicate case ID")
-        ids.add(label)
+        ids.add(label.casefold())
         path = (manifest.parent / entry["request"]).resolve()
+        if path.stat().st_size > 5_000_000:
+            raise ValueError("Saved request exceeds file size cap")
         raw = path.read_bytes()
         sha = digest(raw)
         if sha in hashes or entry.get("sha256") != sha:
@@ -113,6 +119,9 @@ def variant_packet(case, variant):
     packet = dict(case["checklist" if checklist else "focus"])
     if not checklist and not conflict:
         packet["prompt"] = packet["prompt"].replace(CONFLICT_FIRST_PROMPT, "")
+    if variant == "unpooled":
+        packet["encoded"], packet["ids"] = compact_request(packet["payload"], records=False)
+        packet["prompt"] = packet["prompt"].replace(POOL_PROMPT, "")
     return packet, thinking, strategy
 
 
@@ -124,7 +133,7 @@ def score(packet, answer, gold, *, exhaustive=False):
     raw_rows = answer.get("links", []) if isinstance(answer, dict) else []
     if not isinstance(raw_rows, list):
         raw_rows = []
-    detected, evidenced = set(), set()
+    candidate_hits, evidenced = set(), set()
     links = []
     for aid, reply in replies.items():
         atom = atoms[aid]
@@ -144,7 +153,7 @@ def score(packet, answer, gold, *, exhaustive=False):
             for item in gold:
                 if (aid, rid, relation) != (item["atom_id"], item["requirement_id"], item["relation"]):
                     continue
-                detected.add(item["id"])
+                candidate_hits.add(item["id"])
                 if exact and item["tu_anchor"] in tq and item["znp_anchor"] in zq:
                     evidenced.add(item["id"])
                     matched.append(item["id"])
@@ -153,20 +162,23 @@ def score(packet, answer, gold, *, exhaustive=False):
                           "allowed": permitted, "exact": bool(exact), "gold_ids": matched})
     unmatched = sum(not row["gold_ids"] for row in links)
     n = len(gold)
+    raw_links = sum(len(row["links"]) for row in raw_rows if isinstance(row, dict)
+                    and isinstance(row.get("links"), list))
     return {
         "atoms": len(atoms), "valid_rows": len(replies), "raw_rows": len(raw_rows),
         "missing_or_invalid_atom_ids": sorted(set(atoms) - set(replies)),
         "extra_or_invalid_rows": len(raw_rows) - len(replies),
         "search_more_rows": sum(row["search_more"] for row in replies.values()),
+        "raw_proposed_links": raw_links, "ignored_links_in_invalid_rows": raw_links - len(links),
         "proposed_links": len(links), "allowed_links": sum(row["allowed"] for row in links),
         "exact_links": sum(row["exact"] for row in links),
-        "gold_count": n, "detected": len(detected), "evidenced": len(evidenced),
-        "detection_recall": len(detected) / n if n else None,
+        "gold_count": n, "candidate_relation_hits": len(candidate_hits), "evidenced": len(evidenced),
+        "candidate_relation_recall": len(candidate_hits) / n if n else None,
         "evidence_recall": len(evidenced) / n if n else None,
         "missed_gold_ids": sorted({row["id"] for row in gold} - evidenced),
         "unmatched_links": unmatched,
-        "gold_link_precision": (sum(bool(row["gold_ids"]) for row in links) / len(links)
-                                if exhaustive and links else None),
+        "exhaustive_gold_anchor_match_rate": (sum(bool(row["gold_ids"]) for row in links) / len(links)
+                                              if exhaustive and links else None),
         "exhaustive_gold": exhaustive, "review_links": links,
     }
 
@@ -231,7 +243,8 @@ class BudgetHTTP:
         self.local_attempts = 0
         self.usage = []
 
-    def start_job(self, directory):
+    def start_job(self, directory, job):
+        self.job = job
         self.directory = directory
         self.local_attempts = 0
         self.usage = []
@@ -240,7 +253,11 @@ class BudgetHTTP:
         body = json
         reserve = reservation(body)
         if self.halt is None:
-            if self.attempts >= self.plan["max_http"]:
+            if self.local_attempts == 0 and digest(wire(body).encode()) != self.job["request_sha256"]:
+                self.halt = "plan_request_mismatch"
+            elif self.local_attempts >= self.job["max_http"]:
+                self.halt = "job_http_budget"
+            elif self.attempts >= self.plan["max_http"]:
                 self.halt = "http_budget"
             elif self.tokens + reserve > self.plan["max_total_tokens"]:
                 self.halt = "token_reservation_budget"
@@ -284,7 +301,7 @@ def run_job(case, job, plan, bounded, directory):
                                          "deepseek_thinking": thinking,
                                          "deepseek_timeout_seconds": max(180, settings.deepseek_timeout_seconds)})
     directory.mkdir()
-    bounded.start_job(directory)
+    bounded.start_job(directory, job)
     client = DeepSeekClient(config=config, http_client=bounded)
     trace = {}
     started = time.monotonic()
@@ -318,22 +335,46 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=list(VARIANTS))
+    parser.add_argument("--variants", nargs="+", choices=tuple(VARIANTS), default=DEFAULT_VARIANTS)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--model", default=settings.deepseek_model)
     parser.add_argument("--max-output-tokens", type=int, default=6000)
     parser.add_argument("--max-packet-bytes", type=int, default=220000)
     parser.add_argument("--max-request-bytes", type=int, default=350000)
-    parser.add_argument("--max-http", type=int, required=True)
-    parser.add_argument("--max-total-tokens", type=int, required=True)
+    parser.add_argument("--max-http", type=int, default=0)
+    parser.add_argument("--max-total-tokens", type=int, default=0)
+    parser.add_argument("--replay", action="append", default=[], metavar="CASE=DECODED_ANSWER_JSON",
+                        help="Offline score of an already decoded answer; never calls provider")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--approve-plan")
     args = parser.parse_args()
     if (len(set(args.variants)) != len(args.variants) or not 1 <= args.repeat <= 5
-            or min(args.max_http, args.max_total_tokens, args.max_packet_bytes,
-                   args.max_request_bytes, args.max_output_tokens) <= 0):
+            or min(args.max_packet_bytes, args.max_request_bytes, args.max_output_tokens) <= 0):
         parser.error("Invalid variants, repeat or budgets")
     cases = load_cases(args.manifest, args.max_packet_bytes)
+    if args.replay:
+        if args.execute:
+            parser.error("--replay cannot be combined with --execute")
+        by_id = {case["id"]: case for case in cases}
+        reports = []
+        for item in args.replay:
+            label, sep, path = item.partition("=")
+            if not sep or label not in by_id:
+                parser.error("Replay requires a known CASE=DECODED_ANSWER_JSON")
+            case = by_id[label]
+            answer = read_json(Path(path))
+            if not isinstance(answer, dict):
+                parser.error("Replay expects a decoded JSON object")
+            result = score(case["focus"], answer, case["gold"], exhaustive=case["exhaustive"])
+            reports.append({"case": label, "answer_sha256": digest(Path(path).read_bytes()), **result})
+        args.out.mkdir(parents=True, exist_ok=False)
+        save(args.out / "replay.json", {"http_attempts": 0, "reports": reports})
+        print(json.dumps({"http_attempts": 0, "reports": [
+            {k: v for k, v in report.items() if k != "review_links"} for report in reports]},
+            ensure_ascii=False, indent=2))
+        return
+    if min(args.max_http, args.max_total_tokens) <= 0:
+        parser.error("Plan/execute requires positive --max-http and --max-total-tokens")
     plan = make_plan(cases, args.variants, args.repeat, args.model, args.max_output_tokens,
                      settings.requirements_grouped_context_tokens, args.max_request_bytes,
                      args.max_http, args.max_total_tokens)
