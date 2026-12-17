@@ -124,7 +124,11 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 Отсутствие подтверждения значения или иной характеристики само по себе
 не означает, что объект различается: оцени object_consistent отдельно.
 При реальном различии объектов или неприменимости условия не подтверждай.
-Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
+Каждый link_id подтверждает только свой znp_quote. Полный znp_text и
+context_sources помогают понять объект и ограничения, но не являются
+дополнительными доказательствами. Если нужное значение есть только в
+соседнем тексте, не выбирай ID чужой цитаты. Если данных недостаточно,
+covered=false. Если поддержка состоит из нескольких
 отрывков, укажи все использованные link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
 Возвращай только JSON:
@@ -141,6 +145,13 @@ def blocking_coverage_warnings(entry):
             if warning != "engineering_params_unknown"
             and not (warning == CONTEXT_REVIEW
                      and entry.get("scope_context_available") is True)]
+
+
+def coverage_scope_allows(entry):
+    # Lexical similarity is retrieval evidence, not an engineering verdict.
+    # An explicit mismatch remains a blocker; Coverage can decide paraphrases.
+    return (entry.get("coverage_scope_consistent", entry.get("scope_consistent", True))
+            and entry.get("proposed_relation") != "conflicts")
 
 
 def _semantic_obligation(obligation):
@@ -219,7 +230,9 @@ obligation.id отдельно проверь объект, условия, ис
 этого задания. Отдельно оцени совпадение объекта и полноту покрытия.
 То же требование или допустимое более строгое решение для того же объекта
 подтверждай; частичное выполнение не является покрытием.
-Используй только переданные link_id. Если доказательств недостаточно, covered=false;
+Используй только переданные link_id. Каждый ID относится к конкретному
+znp_quote, а не ко всем фактам из znp_text. Используй полный текст только
+для понимания применимости. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
 Верни ровно один результат для каждого obligation.id, строго JSON:
 {"results":[{"obligation_id":"...","covered":false,"evidence_ids":[],
@@ -331,14 +344,18 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     chosen = list(dict.fromkeys(selected))
     safe = bool(chosen) and all(
         not blocking_coverage_warnings(allowed[key])
-        and allowed[key].get("scope_consistent", True)
+        and coverage_scope_allows(allowed[key])
         for key in chosen
     )
     # A link was initially checked against the WHOLE TU clause. For an
     # enumerated requirement it can therefore report mismatches simply because
     # the other list members live in separate ZnP clauses. Check the selected
     # evidence against THIS obligation before validating its coverage.
-    selected_text = "\n".join(allowed[key]["atom_text"] for key in chosen)
+    # Never certify one condition by borrowing a number that is elsewhere
+    # in the atom but absent from the selected evidence. Legacy test/diagnostic
+    # entries without a quote retain the previous explicit text input.
+    selected_text = "\n".join(allowed[key].get("quote", allowed[key]["atom_text"])
+                              for key in chosen)
     from app.requirements.tools import tool_verify_engineering_params
     obligation_params = tool_verify_engineering_params(obligation.text, selected_text)
     required_scope = "\n".join([obligation.text, obligation.scope,
@@ -497,6 +514,11 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
     left, right = axis(tu_text), axis(znp_text)
     pairs = ({"reactive_lower", "reactive_upper"}, {"network_baseline", "network_commissioned"})
     return len(left) == len(right) == 1 and any(left | right == pair for pair in pairs)
+
+
+def explicit_object_ids_disjoint(tu_text: str, znp_text: str) -> bool:
+    left, right = _object_ids(tu_text), _object_ids(znp_text)
+    return bool(left and right and left.isdisjoint(right))
 
 
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
