@@ -1,4 +1,5 @@
 export type DiagnosticStatus = 'running' | 'success' | 'error'
+export type DiagnosticKind = 'operation' | 'polling'
 
 export type DiagnosticStep = {
   at: number
@@ -7,6 +8,7 @@ export type DiagnosticStep = {
 
 export type DiagnosticEntry = {
   id: number
+  kind: DiagnosticKind
   title: string
   detail: string
   history: DiagnosticStep[]
@@ -36,11 +38,16 @@ function change(id: number, status: DiagnosticStatus, message: string) {
   publish()
 }
 
-export function beginDiagnostic(title: string, detail = '') {
+export function beginDiagnostic(
+  title: string,
+  detail = '',
+  options: {polling?: boolean} = {},
+) {
   const id = ++sequence
   const now = Date.now()
   const entry: DiagnosticEntry = {
-    id, title, detail, history: [{at: now, message: detail || 'Начало операции'}],
+    id, kind: options.polling ? 'polling' : 'operation', title, detail,
+    history: [{at: now, message: detail || 'Начало операции'}],
     status: 'running', startedAt: now, updatedAt: now
   }
   entries = [entry, ...entries].slice(0, MAX_ENTRIES)
