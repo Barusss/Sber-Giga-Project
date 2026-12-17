@@ -10,6 +10,7 @@ export type RunSummary = {
   id: string
   created_at: string
   is_current: boolean
+  assessment_state?: 'complete'|'incomplete'|'unknown'
   test_mode?: boolean
   comparison_mode?: ComparisonMode|null
   confirmed: number
