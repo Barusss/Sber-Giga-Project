@@ -62,17 +62,16 @@ class TrackedRequirementsLLM:
         requirement_count: int, matching_batches: int,
     ) -> None:
         # Matching visits each atom up to max_batches times; coverage may run
-        # once before and once after targeted search. The audit checks at most
-        # ten candidates per TU in batches of eight. The global cap still wins.
+        # once before and once after targeted search. Audit size depends on
+        # actual candidates, not the number of requirements. The global cap
+        # and cumulative checkpoint token budget still apply.
         self.phase_limits["matching"] = min(
             self.max_calls, max(1, atom_count * matching_batches),
         )
         self.phase_limits["coverage"] = min(
             self.max_calls, max(1, obligation_count * 2),
         )
-        self.phase_limits["contradictions"] = min(
-            self.max_calls, max(1, requirement_count * 2),
-        )
+        self.phase_limits["contradictions"] = None
         diagnostics.record("ledger.full_run_limits", phase_caps=self.phase_limits)
 
     @staticmethod
