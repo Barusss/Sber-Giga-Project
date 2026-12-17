@@ -76,3 +76,21 @@ test('shows onboarding empty state when there are no projects', async () => {
   expect(screen.getByRole('heading', {name: 'Новый проект'})).toBeInTheDocument()
   expect(screen.getByLabelText('Название проекта')).toBeInTheDocument()
 })
+
+test('offers to reset filters when no projects match the current filter', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjects()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+
+  const search = screen.getByRole('searchbox', {name: 'Поиск по проектам'})
+  await user.type(search, 'нет такого')
+  expect(screen.getByRole('heading', {name: 'По вашему запросу ничего не найдено'})).toBeInTheDocument()
+  expect(screen.getByText('Измените поиск или сбросьте фильтр статуса.')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', {name: 'Сбросить фильтры'}))
+  expect(search).toHaveValue('')
+  expect(screen.getByLabelText('Статус проекта')).toHaveValue('all')
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+})

@@ -104,7 +104,13 @@ export function ProjectsPage() {
           </tr>)}</tbody>
         </table></div>
       ) : items.length ? (
-        <p className="muted">Проектов по текущему фильтру нет.</p>
+        <EmptyState
+          title="По вашему запросу ничего не найдено"
+          description="Измените поиск или сбросьте фильтр статуса."
+          action={<button type="button" className="secondary" onClick={() => { setSearch(''); setStatus('all') }}>
+            Сбросить фильтры
+          </button>}
+        />
       ) : (
         <EmptyState
           title="Проектов пока нет"
