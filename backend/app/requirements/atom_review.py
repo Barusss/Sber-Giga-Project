@@ -104,7 +104,8 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         conflict_first=llm_profile is not None,
         use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
     )
-    agent.bind_source_document(pair.znp_document_id, fragments_by_id)
+    if llm_profile is not None:
+        agent.bind_source_document(pair.znp_document_id, fragments_by_id)
     requirements_by_id = {item.id: item for item in tu_items}
     try:
         model.check_control()
@@ -115,6 +116,8 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         page = retriever.search(atom)
         selected = page["candidates"]
         context, selected_by_id = retriever.matching_context(selected, points) if points is not None else retriever.matching_context(selected)
+        if llm_profile is not None and any(not requirements_by_id[rid].sources for rid in selected_by_id):
+            raise HTTPException(409, "Selected TU requirement lacks saved source provenance; create a new comparison")
         accepted = []
         rejected: Counter[str] = Counter()
         proposal_count = 0
