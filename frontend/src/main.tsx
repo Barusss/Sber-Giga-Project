@@ -10,10 +10,13 @@ import {RequirementsPage} from './pages/RequirementsPage'
 import {ReportsPage} from './pages/ReportsPage'
 import {DebugPanel} from './debug/DebugPanel'
 import {SourceViewerProvider} from './components/SourceViewer'
+import {AdminLayout} from './admin/AdminLayout'
+import {AdminOverviewPage} from './admin/AdminOverviewPage'
+import {AdminBenchmarksPlaceholder} from './admin/AdminBenchmarksPlaceholder'
 import './styles.css'
 import './project-workspace.css'
 
-function App() {
+export function App() {
   return <div className="app">
     <a href="#main-content" className="skip-link">Перейти к содержимому</a>
     <header className="app-topbar">
@@ -47,6 +50,11 @@ function App() {
           <Route path="/documents" element={<DocumentsPage/>}/>
           <Route path="/requirements" element={<RequirementsPage/>}/>
           <Route path="/reports" element={<ReportsPage/>}/>
+          <Route path="/admin" element={<AdminLayout/>}>
+            <Route index element={<AdminOverviewPage/>}/>
+            <Route path="diagnostics" element={<ExpertiseLogsPage/>}/>
+            <Route path="benchmarks" element={<AdminBenchmarksPlaceholder/>}/>
+          </Route>
           <Route path="*" element={<ProjectsPage/>}/>
         </Routes>
       </div>
@@ -54,6 +62,9 @@ function App() {
   </div>
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode><BrowserRouter><SourceViewerProvider><App/></SourceViewerProvider></BrowserRouter></React.StrictMode>
-)
+const rootElement = document.getElementById('root')
+if (rootElement) {
+  ReactDOM.createRoot(rootElement).render(
+    <React.StrictMode><BrowserRouter><SourceViewerProvider><App/></SourceViewerProvider></BrowserRouter></React.StrictMode>
+  )
+}
