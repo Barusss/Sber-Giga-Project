@@ -102,7 +102,7 @@ def _sibling_source_risks(requirement, quote, items, fragments):
                 source["text"], re.I | re.S,
             )
             body = match.group(1).rstrip(";").strip() if match else ""
-            if (fragment.block_type != "paragraph" or body == quote
+            if (fragment.block_type != "paragraph" or body == quote.rstrip(";").strip()
                     or sum(item.rstrip(";").strip() == body for item in items) != 1):
                 break
             siblings.append(fragment.id)
@@ -498,7 +498,8 @@ def matching_shadow(requirement, obligation, supports):
     # Do not optimize lists, compound sentences or conditional statements.
     # Exact wording alone cannot demonstrate independence from context.
     value = normalized(obligation.text).rstrip(".")
-    if (not value or re.search(r"[;!?\n]|[.]\s|\b(?:если|кроме|при|либо|или|все|кажд\w*|не)\b", value)):
+    if (not value or "\n" in obligation.text
+            or re.search(r"[;!?]|[.]\s|\b(?:если|кроме|при|либо|или|все|кажд\w*|не)\b", value)):
         return None
     for link in supports[:35]:
         if (link.get("relation") != "supports" or link.get("proposed_relation") != "supports"
