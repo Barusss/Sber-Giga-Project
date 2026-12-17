@@ -660,6 +660,8 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 
 .normative-manual > summary { cursor:pointer; font-size:20px; font-weight:680; color:var(--ui-text); }
 .normative-manual[open] > summary { margin-bottom:14px; }
+.normative-table-wrap { max-height:560px; overflow:auto; }
+.normative-table-wrap thead th { position:sticky; top:0; z-index:1; background:#f7f9fa; }
 
 .normative-stepper { list-style:none; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0 0 18px; padding:0; }
 .normative-stepper li { display:grid; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:4px 9px; padding:10px 12px; border:1px solid var(--ui-line); border-radius:7px; background:#fff; color:var(--ui-muted); min-width:0; }

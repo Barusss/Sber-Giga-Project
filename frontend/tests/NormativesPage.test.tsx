@@ -308,6 +308,23 @@ test('starting edit from a registry row opens the manual form with the selected 
   expect(screen.getByLabelText('Обозначение')).toHaveValue('ГОСТ 32144-2013')
 })
 
+test('shows a dash for a normative without replacement', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      return Promise.resolve(response(200, [{
+        id: 'n1', code: 'ГОСТ 1', title: 'Тест', status: 'active', replacement: null,
+      }]))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  const row = (await screen.findByText('ГОСТ 1')).closest('tr') as HTMLElement
+  const cells = within(row).getAllByRole('cell')
+  expect(cells[3]).toHaveTextContent('—')
+})
+
 test('shows filter empty state and resets registry filters', async () => {
   const user = userEvent.setup()
   const normative = {
