@@ -7,6 +7,7 @@ No model-provided offsets or text are trusted during resolution.
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import re
 
 
 def _field(obj, key):
@@ -95,3 +96,86 @@ def resolve_selection(ids, catalog, owner, side, document_id, fragments):
             raise ValueError("Source revision or range changed")
         result.append(actual)
     return result
+
+
+def source_candidates(owner, side, document_id, fragments):
+    """Enumerate literal whole sources and conservative sentence windows.
+
+    A visual line wrap is not a semantic boundary. Tables stay whole.
+    Sentence windows never grant permission to omit applicable qualifiers:
+    the request retains the entire owner, original parent source and context.
+    Coverage must still decide the complete obligation.
+    """
+    result = []
+    seen = set()
+    for source in _field(owner, "sources") or ():
+        fid = _field(source, "fragment_id")
+        start, end = _field(source, "start_offset"), _field(source, "end_offset")
+        if type(start) is not int or type(end) is not int:
+            continue
+        try:
+            whole = make_range(owner, side, document_id, fragments, fid, start, end)
+        except ValueError:
+            continue
+        if whole.role != "evidence":
+            continue
+        candidates = [(start, end)]
+        fragment = fragments[fid]
+        if _field(fragment, "block_type") == "paragraph":
+            text = whole.text
+            # A sentence boundary, not a newline/number/character limit.
+            # Short preceding tokens (initials/abbreviations) stay attached.
+            boundaries = [0]
+            for boundary in re.finditer(r"[.!?]\s+(?=[А-ЯЁA-Z])", text):
+                preceding = re.search(r"[^\s.!?]+$", text[:boundary.start()])
+                if preceding and len(preceding.group()) > 2:
+                    boundaries.append(boundary.end())
+            boundaries.append(len(text))
+            if len(boundaries) > 2:
+                for left, right in zip(boundaries, boundaries[1:]):
+                    while left < right and text[left].isspace():
+                        left += 1
+                    while right > left and text[right - 1].isspace():
+                        right -= 1
+                    if left < right:
+                        candidates.append((start + left, start + right))
+        for left, right in candidates:
+            try:
+                entry = make_range(owner, side, document_id, fragments, fid, left, right)
+            except ValueError:
+                continue
+            if entry.id not in seen:
+                seen.add(entry.id)
+                result.append(entry)
+    return result
+
+
+def resolve_pair(proposal, requirement, atom, fragments, znp_document_id=None):
+    """Reverify server-resolved ranges at the common link gate.
+
+    A JSON response cannot manufacture EvidenceRange instances. Require the
+    original owner and source at the gate, rather than trusting resolver text.
+    """
+    pair = proposal.get("_resolved_ranges")
+    if not isinstance(pair, tuple) or len(pair) != 2:
+        return None
+    for side, owner, entry in zip(("tu", "znp"), (requirement, atom), pair):
+        if (not isinstance(entry, EvidenceRange) or entry.side != side
+                or entry.owner_id != _owner_id(owner)
+                or entry.role != "evidence"
+                or (side == "znp" and znp_document_id and entry.document_id != znp_document_id)
+                or entry.text != proposal.get(side + "_quote")):
+            return None
+        try:
+            actual = make_range(owner, side, entry.document_id, fragments or {},
+                                entry.fragment_id, entry.start_offset, entry.end_offset)
+        except ValueError:
+            return None
+        if actual != entry:
+            return None
+    return pair
+
+
+def public_range(entry):
+    from dataclasses import asdict
+    return {"id": entry.id, **asdict(entry)}
