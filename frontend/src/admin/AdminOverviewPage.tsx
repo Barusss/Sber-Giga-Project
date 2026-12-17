@@ -1,19 +1,29 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { ErrorMessage } from '../components/ErrorMessage'
 import { Skeleton } from '../components/Skeleton'
 import { adminRequest, type AdminHealth } from './api'
 
 export function AdminOverviewPage() {
   const [health, setHealth] = useState<AdminHealth | null>(null)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const inFlight = useRef(false)
 
-  const loadHealth = useCallback(async () => {
-    setLoading(true)
+  const loadHealth = useCallback(async (isRefresh = false) => {
+    if (inFlight.current) return
+    inFlight.current = true
+    if (isRefresh) setRefreshing(true)
+    else setLoading(true)
+    setError(null)
     try {
       setHealth(await adminRequest<AdminHealth>('/admin/health'))
-    } catch {
-      // Error UI is added in the next task.
+    } catch (e) {
+      setError(e)
     } finally {
-      setLoading(false)
+      inFlight.current = false
+      if (isRefresh) setRefreshing(false)
+      else setLoading(false)
     }
   }, [])
 
@@ -25,7 +35,12 @@ export function AdminOverviewPage() {
     <section className="panel admin-overview">
       <div className="panel-heading">
         <h2>Обзор системы</h2>
+        <button type="button" className="secondary" disabled={refreshing || loading}
+          onClick={() => { void loadHealth(true) }}>
+          {refreshing ? 'Обновляем…' : 'Обновить'}
+        </button>
       </div>
+      {error != null && <ErrorMessage error={error} onRetry={() => { void loadHealth() }}/>}
       {loading ? (
         <Skeleton rows={3} columns={3} label="Загружаем состояние системы…" />
       ) : health ? (

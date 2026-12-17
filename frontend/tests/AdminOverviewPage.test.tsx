@@ -1,4 +1,5 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AdminOverviewPage } from '../src/admin/AdminOverviewPage'
 import { saveAdminToken } from '../src/admin/auth'
@@ -22,6 +23,15 @@ function okJson(body: unknown): Response {
   } as unknown as Response
 }
 
+function serverError(): Response {
+  return {
+    ok: false,
+    status: 503,
+    statusText: 'Service Unavailable',
+    json: async () => null,
+  } as unknown as Response
+}
+
 beforeEach(() => {
   clearDiagnostics()
   sessionStorage.clear()
@@ -31,6 +41,45 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   sessionStorage.clear()
+})
+
+test('refreshes health on button click without duplicate requests while refreshing', async () => {
+  let resolveSecond: (value: Response) => void = () => undefined
+  const second = new Promise<Response>(resolve => { resolveSecond = resolve })
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(okJson(healthPayload()))
+    .mockReturnValueOnce(second)
+  vi.stubGlobal('fetch', fetchMock)
+  render(<AdminOverviewPage />)
+  await screen.findByRole('region', {name: 'Состояние системы'})
+
+  const refreshButton = screen.getByRole('button', {name: 'Обновить'})
+  fireEvent.click(refreshButton)
+  fireEvent.click(refreshButton)
+  const busyButton = screen.getByRole('button', {name: 'Обновляем…'})
+  expect(busyButton).toBeDisabled()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+
+  resolveSecond(okJson({...healthPayload(), operations: {active: 2, failed: 0}}))
+  expect(await screen.findByText('Активные: 2')).toBeInTheDocument()
+  expect(screen.getByRole('button', {name: 'Обновить'})).toBeEnabled()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+})
+
+test('shows a retryable error after HTTP 503 and recovers on retry', async () => {
+  const user = userEvent.setup()
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(serverError())
+    .mockResolvedValueOnce(okJson(healthPayload()))
+  vi.stubGlobal('fetch', fetchMock)
+  render(<AdminOverviewPage />)
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Сервер не смог выполнить запрос. Повторите попытку позже.',
+  )
+  await user.click(screen.getByRole('button', {name: 'Повторить'}))
+  expect(await screen.findByRole('region', {name: 'Состояние системы'})).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
 test('shows a skeleton while loading health and then the health grid', async () => {
