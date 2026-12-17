@@ -55,9 +55,9 @@
 .workspace-table-scroll,.workspace-matrix-scroll { width:100%; max-width:100%; overflow-x:auto; }
 .workspace-table { width:100%; min-width:685px; table-layout:auto; }
 .workspace-table th { background:#f7f9fa; color:#7c90a0; text-transform:none; font-size:11px; font-weight:650; white-space:nowrap; }
-.workspace-table td { color:#3c586a; font-size:13px; padding-top:14px; padding-bottom:14px; vertical-align:middle; }
+.workspace-table td { color:#3c586a; font-size:14px; padding-top:14px; padding-bottom:14px; vertical-align:middle; }
 .workspace-table tr:hover td { background:#fbfdfe; }
-.workspace-project-name,.workspace-link { color:#0888ba; font-size:13px; font-weight:660; text-decoration:none; }
+.workspace-project-name,.workspace-link { color:#0888ba; font-size:14px; font-weight:660; text-decoration:none; }
 .workspace-project-name:hover,.workspace-link:hover { text-decoration:underline; }
 .workspace-doc-name { max-width:35ch; overflow-wrap:anywhere; font-size:13px; }
 .workspace-row-actions { display:flex; justify-content:flex-start; align-items:center; gap:11px; flex-wrap:wrap; }
