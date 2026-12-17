@@ -414,7 +414,11 @@ def test_incomplete_primary_matching_saves_partial_and_preserves_history(client,
     assert len(client.get(runs_url).json()) == 2
     assert data["run"]["assessment_state"] == "incomplete"
     assert data["run"]["is_current"] is False
-    assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == first.json()["run"]["id"]
+    pair_state = client.get(url + "/" + pair["id"]).json()
+    assert pair_state["current_run_id"] == first.json()["run"]["id"]
+    assert pair_state["status"] == "incomplete"
+    assert pair_state["latest_attempt"]["id"] == data["run"]["id"]
+    assert pair_state["latest_attempt"]["assessment_state"] == "incomplete"
     assert client.get(runs_url + "/" + first.json()["run"]["id"]).json()["result"] == first.json()["result"]
     assert client.get(f"/api/v1/requirements/projects/{project_id}/verifications").json() == before
     assert client.get(f"/api/v1/projects/{project_id}/findings").json() == findings
