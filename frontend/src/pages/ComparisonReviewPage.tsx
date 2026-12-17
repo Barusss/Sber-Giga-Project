@@ -1,5 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {useOperations} from '../operations/OperationsPanel'
+import {ComparisonModeControl} from '../components/ComparisonModeControl'
+import type {ComparisonMode} from '../components/ComparisonModeControl'
 import {Link, useParams, useSearchParams} from 'react-router-dom'
 import {json, request} from '../api/client'
 import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats} from '../api/client'
@@ -51,6 +53,7 @@ type AtomReview = {
   created_at:string
   result:{
     model_checked:boolean
+    comparison_mode?:ComparisonMode|null
     candidate_count:number
     proposed_links:number
     validated_links:Array<{
@@ -58,6 +61,7 @@ type AtomReview = {
       tu_clause_number:string
       tu_text:string
       relation:string
+      proposed_relation?:string
       tu_quote:string
       znp_quote:string
       reasoning:string
@@ -147,6 +151,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const [decisions, setDecisions] = useState<Record<string,Status>>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [mode,setMode] = useState<ComparisonMode>('standard')
+  const [tools,setTools] = useState(false)
   const base = `/projects/${projectId}/comparisons`
   const root = `${base}/${pairId}`
   const requestedRun = searchParams.get('run') || ''
@@ -314,6 +320,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       await start({
         kind:'comparison_atom_recheck',
         pair_ids:[pairId], run_id:requestedRun, atom_id:atomId,
+        comparison_mode:mode,use_matching_tools:mode==='expert' && tools,
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -322,7 +329,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
 
   async function rerun(testMode = false) {
     if (busy || approved || running) return
-    if (!testMode && !window.confirm('Запустить платную полную сверку? Предыдущий результат сохранится в истории.')) return
+    if (!testMode && !window.confirm('Запустить '+(mode==='expert'?'экспертную (повышенный расход)':'стандартную')+' платную полную сверку? Предыдущий результат сохранится в истории.')) return
     setBusy(true)
     setError('')
     try {
@@ -350,6 +357,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       const job = await start({
         kind:'comparison', pair_ids:[pairId!], test_mode:testMode,
         allow_incomplete_sources:allowIncompleteSources,
+        comparison_mode:testMode?'standard':mode,use_matching_tools:!testMode && mode==='expert' && tools,
       })
       observedActiveRuns.current.add(job.id)
     } catch(e) {
@@ -420,6 +428,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
         </button>
       </div>}
     </div>
+    {pair && !approved && <ComparisonModeControl projectId={projectId} mode={mode} onMode={setMode} tools={tools} onTools={setTools} disabled={busy || running}/>}
     {!detail && <details className="workspace-evidence-details">
       <summary>Готовность исходных документов</summary>
     {layoutUnverified && <p className="workspace-analysis-note">
@@ -457,6 +466,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                 <strong>{date(run.created_at)}</strong>
                 <small>{run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
                   {run.test_mode ? 'Тест 10 × 10 · ' : ''}
+                  {run.comparison_mode ? (run.comparison_mode==='expert'?'Экспертная · ':'Стандартная · ') : ''}
                   {run.stats.total || 0} требований · {run.confirmed} решений инженера
                 </small>
               </button>
@@ -629,11 +639,11 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               {!approved && <div className="workspace-row-actions">
                 <button type="button" className="secondary"
                   disabled={busy || running || !atom.sources?.length}
-                  onClick={() => {if (window.confirm('Запустить платную повторную проверку этого положения?')) void rerunAtom(atom.atom_id)}}
+                  onClick={() => {if (window.confirm('Запустить '+(mode==='expert'?'экспертную (повышенный расход)':'стандартную')+' платную повторную проверку этого положения?')) void rerunAtom(atom.atom_id)}}
                   title={!atom.sources?.length
                     ? 'В старом отчёте отсутствуют сохранённые исходные фрагменты'
                     : 'Повторная проверка положения моделью; опубликованный итог не изменяется'}>
-                  {atomInProgress.has(atom.atom_id) ? 'Перепроверяется…' : 'Повторить ИИ-проверку ЗнП'}
+                  {atomInProgress.has(atom.atom_id) ? 'Перепроверяется…' : mode==='expert'?'Экспертная перепроверка ЗнП':'Повторить ИИ-проверку ЗнП'}
                 </button>
                 {!atom.sources?.length && <small className="muted">
                   Для этой записи нет достаточных данных источника. Доступно в новых отчётах.
@@ -641,7 +651,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               </div>}
               {atomReviews.filter(review => review.atom_id === atom.atom_id).map(review =>
                 <details key={review.id} className="workspace-evidence-details">
-                  <summary>Отдельная повторная проверка от {date(review.created_at)} ·
+                  <summary>{review.result.comparison_mode==='expert'?'Экспертная':'Отдельная'} повторная проверка от {date(review.created_at)} ·
                     связей: {review.result.validated_links.length}</summary>
                   <p className="workspace-analysis-note">{review.result.notice}</p>
                   <p>Кандидатов: {review.result.candidate_count}.
@@ -651,6 +661,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
                     <div className="workspace-znp-link"
                       key={link.tu_requirement_id + '-' + index}>
                       <strong>ТУ {link.tu_clause_number} · {relationLabel(link.relation)}</strong>
+                      {link.proposed_relation && link.proposed_relation!==link.relation && <small>Предложение модели: {relationLabel(link.proposed_relation)}; итог скорректирован валидатором.</small>}
                       <p><SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_text}}/></p>
                       <blockquote>ТУ: <SourceText target={{documentId:pair?.tu_document_id,sources:items.find(i=>i.requirement.id===link.tu_requirement_id)?.requirement.sources,quote:link.tu_quote}}/></blockquote>
                       <blockquote>ЗнП: <SourceText target={{documentId:pair?.znp_document_id,sources:atom.sources,quote:link.znp_quote}}/></blockquote>
