@@ -654,3 +654,12 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .pilot-atom[open] > :not(summary) { margin-inline:13px; }
   .pilot-atom-heading { align-items:flex-start; }
 }
+
+/* Iteration A: compact vertical rhythm on the primary user screens. */
+.projects-workspace .workspace-section-heading,
+.normatives-workspace .workspace-section-heading,
+.expertise-logs .workspace-section-heading { margin-bottom:16px; }
+.normatives-workspace .page-heading { margin-bottom:16px; }
+.projects-workspace .panel,
+.normatives-workspace .panel,
+.expertise-logs .panel { margin-bottom:16px; }
