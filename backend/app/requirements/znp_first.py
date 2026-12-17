@@ -25,7 +25,7 @@ from app.requirements.matching_tools import complete_matching
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
     prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
-    validate_part_checks,
+    validate_part_checks, build_payload, resolve_source_quotes,
 )
 from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
 from app.requirements.extraction import is_table_metadata
@@ -235,6 +235,9 @@ class ZnPFirstAgent:
                 reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
             if ids is not None:
                 reply = ids.decode(reply)
+            reply = resolve_source_quotes(reply, build_payload(
+                rows, self._fragments_by_id, promote_points=self.promote_points,
+            ))
         except DeepSeekResponseError as exc:
             if "truncated" not in str(exc).casefold():
                 raise
