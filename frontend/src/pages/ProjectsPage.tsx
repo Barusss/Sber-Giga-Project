@@ -1,10 +1,11 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link, useNavigate, useSearchParams} from 'react-router-dom'
-import {Project, json, request} from '../api/client'
+import {Project, request} from '../api/client'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
 import {mergeQuery, type QueryUpdates} from '../components/queryParams'
 import {Skeleton} from '../components/Skeleton'
+import {CreateProjectDialog} from './CreateProjectDialog'
 
 type ProjectSort = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc'
 
@@ -18,13 +19,10 @@ export function ProjectsPage() {
   const sort: ProjectSort = rawSort === 'created_asc' || rawSort === 'name_asc' || rawSort === 'name_desc'
     ? rawSort : 'created_desc'
   const [items, setItems] = useState<Project[]>([])
-  const [name, setName] = useState('')
   const [showCreate, setShowCreate] = useState(false)
-  const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<unknown>(null)
   const [loading, setLoading] = useState(true)
   const [retrying, setRetrying] = useState(false)
-  const [creating, setCreating] = useState(false)
   const inFlight = useRef(false)
 
   const loadProjects = useCallback(async (isRetry = false) => {
@@ -71,42 +69,15 @@ export function ProjectsPage() {
     return rows
   }, [filtered, sort])
 
-  async function create(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (creating || !name.trim()) return
-    setCreating(true);setError('')
-    try {
-      const created = await request<Project>('/projects', json('POST', {name: name.trim()}))
-      navigate(`/projects/${created.id}`)
-    } catch(e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setCreating(false)
-    }
-  }
-
   return <div className="projects-workspace">
     <div className="workspace-section-heading">
       <h1>Проекты</h1>
       <button onClick={() => setShowCreate(true)}>Создать проект</button>
     </div>
-    {showCreate && <section className="panel workspace-create">
-      <div className="workspace-section-heading"><h2>Новый проект</h2>
-        <button type="button" className="secondary" onClick={() => setShowCreate(false)}>Отмена</button>
-      </div>
-      <form onSubmit={create} className="workspace-create-form">
-        <label>Название проекта
-          <input autoFocus required maxLength={180} value={name} placeholder="Название проекта"
-            onChange={e => setName(e.target.value)}/>
-        </label>
-        <button disabled={creating || !name.trim()} type="submit">
-          {creating ? 'Создаём…' : 'Создать и открыть'}
-        </button>
-      </form>
-    </section>}
+    {showCreate && <CreateProjectDialog onClose={() => setShowCreate(false)}
+      onCreated={created => navigate(`/projects/${created.id}`)}/>}
     {loadError != null && <ErrorMessage error={loadError} retrying={retrying}
       onRetry={() => { void loadProjects(true) }}/>}
-    {error && <p className="error" role="alert">{error}</p>}
     <section className="panel">
       <div className="workspace-toolbar">
         <input type="search" value={search} onChange={e => updateQuery({q: e.target.value})}

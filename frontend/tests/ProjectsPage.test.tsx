@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -35,12 +35,12 @@ function okProjects(): Response {
   } as unknown as Response
 }
 
-function responseWith(items: unknown[]): Response {
+function responseWith(body: unknown): Response {
   return {
     ok: true,
     status: 200,
     statusText: 'OK',
-    json: async () => items,
+    json: async () => body,
   } as unknown as Response
 }
 
@@ -270,6 +270,49 @@ test('restores combined project filters from URL without overwriting each other'
   expect(currentSearchParams().get('q')).toBe('Альфа')
   expect(currentSearchParams().get('status')).toBe('draft')
   expect(currentSearchParams().get('sort')).toBe('name_desc')
+})
+
+test('opens the project creation dialog, closes it on cancel and returns focus', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjectsAt('/')
+  await screen.findByText('Проект A')
+  const openButton = screen.getByRole('button', {name: 'Создать проект'})
+  await user.click(openButton)
+  const dialog = await screen.findByRole('dialog', {name: 'Новый проект'})
+  expect(dialog).toHaveAttribute('open')
+  fireEvent(dialog, new Event('cancel', {cancelable: true}))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(openButton).toHaveFocus()
+})
+
+test('navigates to the created project from the creation dialog', async () => {
+  const user = userEvent.setup()
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method === 'POST') {
+      return Promise.resolve(responseWith({
+        id: 'p1', name: 'Новый проект', state: 'draft', created_at: '2026-10-21T10:00:00Z',
+      }))
+    }
+    if (url.includes('/projects')) return Promise.resolve(responseWith([]))
+    return Promise.resolve(responseWith([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route path="/" element={<ProjectsPage />} />
+        <Route path="/projects/:projectId" element={<div>Страница проекта</div>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  await screen.findByRole('heading', {name: 'Проектов пока нет'})
+  await user.click(screen.getByRole('button', {name: 'Создать первый проект'}))
+  expect(screen.getByRole('dialog', {name: 'Новый проект'})).toBeInTheDocument()
+  await user.type(screen.getByLabelText('Название проекта'), 'Новый проект')
+  await user.click(screen.getByRole('button', {name: 'Создать и открыть'}))
+  expect(await screen.findByText('Страница проекта')).toBeInTheDocument()
 })
 
 test('shows onboarding empty state when there are no projects', async () => {
