@@ -312,3 +312,43 @@ def test_foreign_candidate_or_quote_retries_one_atom():
         ["znp-1", "znp-2"], ["znp-2"]]
     assert result.trace_info["comparison_stages"]["matching"]["checked"] == 2
     assert result.trace_info["grouped_matching"]["atomic_retries"] == 1
+
+def test_source_id_only_matching_uses_literal_source_quotes():
+    from app.requirements.grouped_matching import resolve_source_quotes
+
+    req, zn = requirement(), scoped(1)
+    req.sources = [{"fragment_id": "tu-source", "text": req.text}]
+    candidate = {"requirement_id": req.id, "clause_number": req.clause_number,
+                 "text": req.text, "sources": req.sources}
+    payload = build_payload([(zn, [candidate], [])])
+    a = payload["znp_atoms"][0]
+    t = payload["tu_candidates"][req.id]
+    proposed = {"requirement_id": req.id, "relation": "supports",
+                "tu_source_id": t["source_ids"][0], "znp_source_id": a["source_ids"][0],
+                "confidence": 1}
+    reply = resolve_source_quotes({"links": [row(zn.id, links=[proposed])]}, payload)
+    link = reply["links"][0]["links"][0]
+    assert link["tu_quote"] == req.text and link["znp_quote"] == zn.text
+    assert ZnPFirstAgent._validated_link(zn, req, link, 1)["relation"] == "supports"
+
+
+def test_source_id_must_belong_to_the_exact_candidate_and_atom():
+    from app.requirements.grouped_matching import resolve_source_quotes
+
+    req, a, b = requirement(), scoped(1), scoped(2)
+    req.sources = [{"fragment_id": "tu-source", "text": req.text}]
+    candidate = {"requirement_id": req.id, "clause_number": req.clause_number,
+                 "text": req.text, "sources": req.sources}
+    a.context_sources = [{"fragment_id": "header", "text": "Посторонний контекст"}]
+    packet = build_payload([(a, [candidate], []), (b, [], [])])
+    first, second = packet["znp_atoms"]
+    for invalid in (second["source_ids"][0], first["context_source_ids"][0], "unknown"):
+        link = {"requirement_id": req.id, "relation": "supports",
+                "tu_quote": req.text, "znp_quote": a.text, "znp_source_id": invalid}
+        reply = resolve_source_quotes({"links": [row(a.id, links=[link])]}, packet)
+        assert reply["links"][0]["links"][0]["znp_quote"] is None
+    link = {"requirement_id": req.id, "relation": "supports",
+            "tu_quote": req.text, "znp_quote": "invented",
+            "znp_source_id": first["source_ids"][0]}
+    resolve_source_quotes({"links": [row(a.id, links=[link])]}, packet)
+    assert link["znp_quote"] is None
