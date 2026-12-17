@@ -24,6 +24,7 @@
 .page-heading .eyebrow,.documents-heading .eyebrow,.report-header .eyebrow,.heading-dot,.panel-ornament,.page-index { display:none; }
 .panel-counter,.documents-muted-count,.report-count { display:inline-flex; align-items:center; justify-content:center; flex:0 0 auto; padding:4px 8px; border-radius:5px; font-size:11px; font-weight:650; color:#74899a; background:#eff3f5; }
 .workspace,.workspace-body,.projects-workspace,.comparisons-workspace,.workspace-comparison-review,.documents-workspace,.normatives-workspace,.expert-report { width:100%; max-width:none; min-width:0; }
+.projects-workspace,.normatives-workspace,.expertise-logs { width:100%; max-width:1280px; min-width:0; margin-inline:auto; }
 .workspace-breadcrumb { display:flex; align-items:center; flex-wrap:wrap; gap:9px; margin:0 0 16px; font-size:12px; color:#899ba7; }
 .workspace-breadcrumb a { color:#6e8798; text-decoration:none; }
 .workspace-breadcrumb a:hover { color:#087dac; text-decoration:underline; }
