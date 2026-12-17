@@ -12,7 +12,7 @@ const STEPS: Array<{id: NormativeStepId; label: string}> = [
   {id: 'result', label: 'Результат'},
 ]
 
-export function NormativeStepper({step}: NormativeStepperProps) {
+export function NormativeStepper({step, progress}: NormativeStepperProps) {
   const activeIndex = STEPS.findIndex(item => item.id === step)
   return (
     <ol className="normative-stepper" aria-label="Этапы проверки нормативов">
@@ -26,6 +26,9 @@ export function NormativeStepper({step}: NormativeStepperProps) {
           >
             <span className="normative-step-number" aria-hidden="true">{index + 1}</span>
             <span className="normative-step-label">{item.label}</span>
+            {item.id === 'check' && state === 'current' && progress && (
+              <small>Проверено {progress.checked} из {progress.total}</small>
+            )}
           </li>
         )
       })}
