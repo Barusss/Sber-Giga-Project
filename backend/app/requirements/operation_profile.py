@@ -9,7 +9,7 @@ from app.core.config import settings
 PROFILE_VERSION = 1
 PINNED_FIELDS = (
     "deepseek_model", "deepseek_thinking", "deepseek_max_tokens",
-    "deepseek_timeout_seconds", "requirements_llm_max_calls",
+    "deepseek_timeout_seconds", "deepseek_connect_attempts", "requirements_llm_max_calls",
     "requirements_llm_parallelism", "requirements_grouped_context_tokens",
     "requirements_llm_atomization_calls", "requirements_semantic_atomization_enabled",
     "requirements_source_recovery_enabled", "requirements_llm_source_recovery_calls",
@@ -21,6 +21,7 @@ def new_profile(mode="standard", *, use_tools=False):
         raise ValueError("Unsupported comparison profile")
     config = {field: getattr(settings, field) for field in PINNED_FIELDS}
     config["deepseek_thinking"] = "enabled" if mode == "expert" else "disabled"
+    config["deepseek_connect_attempts"] = 1
     if mode == "expert":
         config["deepseek_max_tokens"] = settings.requirements_expert_max_tokens
         config["deepseek_timeout_seconds"] = max(settings.deepseek_timeout_seconds,
