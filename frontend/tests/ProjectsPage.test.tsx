@@ -236,10 +236,18 @@ test('updates URL when project status changes and removes it for all', async () 
 })
 
 test('treats unknown project status query as all', async () => {
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) return Promise.resolve(okProjects())
+    return Promise.resolve(responseWith([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
   renderProjectsAt('/?status=garbage')
   expect(screen.getByLabelText('Статус проекта')).toHaveValue('all')
   expect(screen.getByRole('searchbox', {name: 'Поиск по проектам'})).toBeInTheDocument()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/comparisons'))).toBe(true))
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
 })
 
 test('restores project sort from URL', async () => {
