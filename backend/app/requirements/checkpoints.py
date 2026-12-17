@@ -206,6 +206,7 @@ class CheckpointedDeepSeek:
         self._lock = RLock()
         self._active: set[str] = set()
         self._budget_stop = False
+        self._generation_stop = None
 
     @property
     def config(self):
@@ -291,6 +292,7 @@ class CheckpointedDeepSeek:
                 })
                 return deepcopy(row.response)
             if row.status == "truncated" and self._expert(job):
+                self._generation_stop = config
                 raise self._generation_pause(config)
             if row.status == "truncated" and (phase == "targeted" or grouped_phase(phase, user_prompt)):
                 # Known provider finish_reason=length is deterministic evidence
@@ -325,6 +327,8 @@ class CheckpointedDeepSeek:
             with self.session_factory() as db:
                 job = _control(db, self.job_id)
                 expert = self._expert(job)
+                if expert and self._generation_stop is not None:
+                    raise self._generation_pause(self._generation_stop)
                 fingerprint, phase, config, row = self._request_row(
                     db, job, system_prompt, user_prompt, tools,
                 )
@@ -410,6 +414,8 @@ class CheckpointedDeepSeek:
                 truncated = isinstance(exc, DeepSeekResponseError) and "truncated" in str(exc).casefold()
                 split_targeted = truncated and (phase == "targeted" or grouped_phase(phase, user_prompt))
                 with self._lock, self.session_factory() as db:
+                    if expert and truncated:
+                        self._generation_stop = config
                     row = db.scalar(select(ComparisonLLMCheckpoint).where(
                         ComparisonLLMCheckpoint.job_id == self.job_id,
                         ComparisonLLMCheckpoint.fingerprint == fingerprint,
