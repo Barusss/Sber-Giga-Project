@@ -27,9 +27,13 @@ class TUObligation:
     scope: str
     conditions: tuple[dict[str, Any], ...]
     uncertain_scope: bool = False
+    local_source_risks: tuple[dict[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        if not self.local_source_risks:
+            row.pop("local_source_risks")
+        return row
 
 
 def _id(req_id: str, index: int, quote: str) -> str:
@@ -50,7 +54,65 @@ def _condition_index(text: str) -> tuple[dict[str, Any], ...]:
     } for item in _extract_search_parameters(text))
 
 
-def build_obligations(requirement: TURequirement) -> list[TUObligation]:
+def _sibling_source_risks(requirement, quote, items, fragments):
+    """Localize only a warning owned by another explicit list item.
+
+    Never infer independent scope from page distance, a missing marker or
+    an unverified parent. Retain unknown and governing-context risks.
+    The whole parent stays in Coverage; the sibling remains independently
+    blocked, so this cannot certify an unfinished TU requirement.
+    """
+    if (not fragments or len(items) < 2 or len(set(items)) != len(items)
+            or "\n".join(s.get("text", "") for s in requirement.sources) != requirement.text):
+        return ()
+    from app.documents.parser import TABLE_REVIEW, OCR_OPERATOR_REVIEW, ocr_operator_requires_review
+
+    def fragment_of(source):
+        fragment = fragments.get(source.get("fragment_id"))
+        if fragment is None:
+            return None
+        lo, hi = source.get("start_offset"), source.get("end_offset")
+        if (type(lo) is not int or type(hi) is not int or not 0 <= lo < hi <= len(fragment.text)
+                or fragment.text[lo:hi] != source.get("text")
+                or source.get("page") != fragment.page):
+            return None
+        return fragment
+
+    direct = [(source, fragment_of(source)) for source in requirement.sources]
+    context = [fragment_of(source) for source in requirement.context_sources]
+    if any(fragment is None for _, fragment in direct) or any(f is None for f in context):
+        return ()
+    predicates = {
+        TABLE_REVIEW: lambda f: (f.container_id or "").startswith(TABLE_REVIEW),
+        OCR_OPERATOR_REVIEW: ocr_operator_requires_review,
+    }
+    risks = []
+    for code, marked in predicates.items():
+        if code not in requirement.warnings or any(marked(f) for f in context):
+            continue
+        affected = [(source, f) for source, f in direct if marked(f)]
+        if not affected:
+            continue  # unknown/global source of warning
+        siblings = []
+        for source, fragment in affected:
+            # A complete, separately enumerated source item only. No
+            # splitting a table cell or selecting a substring by convenience.
+            match = re.fullmatch(
+                r"\s*(?:[-–—•▪◦●]|\d{1,3}(?:\.\d{1,3})*[.)]|[а-яa-z][.)])\s+(.+?)\s*",
+                source["text"], re.I | re.S,
+            )
+            body = match.group(1).rstrip(";").strip() if match else ""
+            if (fragment.block_type != "paragraph" or body == quote
+                    or sum(item.rstrip(";").strip() == body for item in items) != 1):
+                break
+            siblings.append(fragment.id)
+        else:
+            risks.append({"code": code, "source_ids": siblings,
+                          "scope": "sibling_obligation", "disposition": "retained_on_sibling"})
+    return tuple(risks)
+
+
+def build_obligations(requirement: TURequirement, *, fragments=None) -> list[TUObligation]:
     """Keep clauses intact unless the author explicitly enumerated obligations."""
     source = requirement.text
     items = _list_items(source)
@@ -65,10 +127,13 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
     if len(valid_items) > 1:
         position = source.casefold().find(first.casefold())
         scope = source[:position].strip() if position > 0 else source
-    uncertain = bool(unresolved_scope_warnings(requirement))
+    unresolved = unresolved_scope_warnings(requirement)
     obligations = []
     for index, quote in enumerate(valid_items, start=1):
         context = source if len(valid_items) > 1 else quote
+        risks = _sibling_source_risks(requirement, quote, valid_items, fragments)
+        localized = {risk["code"] for risk in risks}
+        uncertain = any(warning not in localized for warning in unresolved)
         obligations.append(TUObligation(
             id=_id(requirement.id, index, quote),
             requirement_id=requirement.id,
@@ -78,6 +143,7 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
             scope=scope,
             conditions=_condition_index(quote),
             uncertain_scope=uncertain,
+            local_source_risks=risks,
         ))
     return obligations
 
@@ -136,13 +202,16 @@ covered=false. Если поддержка состоит из нескольк�
 """
 
 
-def blocking_coverage_warnings(entry):
+def blocking_coverage_warnings(entry, obligation=None):
     # This warning belongs to the whole-clause parameter check. Coverage
     # independently checks parameters against the individual obligation.
     # Context ambiguity with actual source context is decided by Coverage,
     # not a permanent rejection. Never clear physical/source uncertainty.
+    local_codes = {risk["code"] for risk in getattr(obligation, "local_source_risks", ())}
     return [warning for warning in entry.get("warnings", [])
-            if warning != "engineering_params_unknown"
+            if not (warning in local_codes and warning in entry.get("tu_warnings", [])
+                    and warning not in entry.get("znp_warnings", []))
+            and warning != "engineering_params_unknown"
             and not (warning == CONTEXT_REVIEW
                      and entry.get("scope_context_available") is True)]
 
@@ -157,6 +226,7 @@ def coverage_scope_allows(entry):
 def _semantic_obligation(obligation):
     row = obligation.as_dict()
     row.pop("uncertain_scope", None)
+    row.pop("local_source_risks", None)
     return row
 
 
@@ -343,7 +413,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         }
     chosen = list(dict.fromkeys(selected))
     safe = bool(chosen) and all(
-        not blocking_coverage_warnings(allowed[key])
+        not blocking_coverage_warnings(allowed[key], obligation)
         and coverage_scope_allows(allowed[key])
         for key in chosen
     )
@@ -398,7 +468,9 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         "model_covered": response.get("covered") is True,
         "model_object_consistent": response.get("object_consistent") is True,
         "selected_blocking_warnings": sorted({warning for key in chosen
-            for warning in blocking_coverage_warnings(allowed[key])}),
+            for warning in blocking_coverage_warnings(allowed[key], obligation)}),
+        **({"local_source_risks": list(obligation.local_source_risks)}
+           if obligation.local_source_risks else {}),
         "obligation_param_check": obligation_params,
         "obligation_scope_uncertain": obligation.uncertain_scope,
         "scope_resolved_by_model": complete and (
