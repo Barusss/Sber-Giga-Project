@@ -1032,14 +1032,21 @@ def analyze_project_requirements(
             f"DeepSeek comparison interrupted ({detail}). "
             "No new result was saved; the previous result remains current.",
         )
-    if matching_unreviewed or coverage_unreviewed:
-        # Missing semantic decisions are not evidence of non-compliance.
-        # Publish the collected evidence and the unchecked source rows instead
-        # of rolling back the whole run. Keep explicit human verdicts intact
-        # through the existing preservation logic below.
+    targeted_unreviewed = stages.get("targeted", {}).get("incomplete_requirements", 0)
+    audit_unreviewed = stages.get("contradictions", {}).get("unreviewed", 0)
+    incomplete = bool(matching_unreviewed or coverage_unreviewed or targeted_unreviewed
+                      or audit_unreviewed or stages.get("contradictions", {}).get("failed")
+                      or stages.get("matching", {}).get("limited")
+                      or stages.get("targeted", {}).get("limit_reached"))
+    response.trace_info["assessment_state"] = "incomplete" if incomplete else "complete"
+    if incomplete:
+        # Preserve a diagnostic snapshot, never overwrite official findings
+        # or human decisions with an unfinished automatic assessment.
         partial = {
             "matching_unreviewed": matching_unreviewed,
             "coverage_unreviewed": coverage_unreviewed,
+            "targeted_unreviewed": targeted_unreviewed,
+            "audit_unreviewed": audit_unreviewed,
         }
         response.trace_info["partial_result"] = partial
         response.trace_info["degraded"] = True
@@ -1073,6 +1080,15 @@ def analyze_project_requirements(
     _apply_quote_provenance(
         response.checked_requirements, tu_clauses, znp_clauses, fragments_by_id, znp_doc.id,
     )
+    if incomplete:
+        response.stats = requirement_stats(item.status for item in response.checked_requirements)
+        # Preparation may have created/deleted requirements in this transaction.
+        # Roll all of that back before saving the read-only diagnostic result.
+        db.rollback()
+        if on_published is not None:
+            on_published(response, db)
+            db.commit()
+        return response
     for item in response.checked_requirements:
         db_requirement = db_requirements.get(item.requirement.id)
         item.automatic_status = item.status
