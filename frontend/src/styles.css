@@ -316,6 +316,7 @@ nav.documents-page-nav{display:block;overflow:auto;max-height:700px;padding:20px
 .skeleton-grid{display:grid;gap:8px;min-width:0}
 .skeleton-cell{display:block;height:18px;min-width:0;border-radius:5px;background:#e9eff3;animation:skeleton-pulse 1.4s ease-in-out infinite}
 @keyframes skeleton-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+@media (prefers-reduced-motion: reduce){.skeleton-cell{animation:none}}
 
 .empty-state{display:grid;gap:8px;justify-items:start;min-width:0;padding:24px 16px;color:var(--ui-text)}
 .empty-state h2,.empty-state h3{margin:0}
