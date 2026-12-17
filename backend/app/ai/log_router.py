@@ -126,9 +126,13 @@ def summarize_calls(events):
         for key in ("model", "status_code", "elapsed_ms", "prompt_tokens",
                     "completion_tokens", "total_tokens", "prompt_cache_hit_tokens",
                     "prompt_cache_miss_tokens", "finish_reason", "error_type",
-                    "request_bytes", "response_bytes"):
+                    "request_bytes", "response_bytes", "thinking", "max_tokens",
+                    "tool_calls", "substage"):
             if event.get(key) is not None:
                 call[key] = event[key]
+        details = event.get("completion_details")
+        if isinstance(details, dict) and type(details.get("reasoning_tokens")) is int:
+            call["reasoning_tokens"] = details["reasoning_tokens"]
         if name == "checkpoint.replay":
             call.update(status="replayed", total_tokens=0)
         elif name == "provider.response.accepted":
@@ -165,6 +169,16 @@ def list_events(project_id: str, run_id: str, response: Response,
     return _page(_events(_run_dir(project_id, run_id, db)), offset, limit)
 
 
+def _journal_payload(value):
+    # Private capture remains available on the local filesystem for explicit
+    # diagnostics, but internal reasoning is not a user-facing evidence field.
+    if isinstance(value, dict):
+        return {k: _journal_payload(v) for k, v in value.items() if k != "reasoning_content"}
+    if isinstance(value, list):
+        return [_journal_payload(item) for item in value]
+    return value
+
+
 def _read_capture(run: Path, call_id: str, kind: str):
     private = _safe_child(run, "private")
     file = _safe_child(private, f"{call_id}-{kind}.json")
@@ -174,7 +188,7 @@ def _read_capture(run: Path, call_id: str, kind: str):
         if file.stat().st_size > _MAX_BODY_BYTES:
             return {"available": False, "reason": "too_large"}
         with file.open(encoding="utf-8") as handle:
-            return {"available": True, "data": json.load(handle)}
+            return {"available": True, "data": _journal_payload(json.load(handle))}
     except (ValueError, UnicodeError, OSError):
         return {"available": False, "reason": "unavailable"}
 
