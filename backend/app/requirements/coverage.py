@@ -661,6 +661,18 @@ def assess_conflicts(
             errors.extend({"atom_id": x["atom_id"], "reason": "Invalid DeepSeek audit response"} for x in batch)
             continue
         by_id = {x["atom_id"]: x for x in batch}
+        # The legacy protocol permits two empty arrays to clear the batch.
+        # A malformed or foreign reference is NOT a clean audit. Validate
+        # the whole disposition envelope before interpreting omissions.
+        conflict_ids = [row.get("atom_id") if isinstance(row, dict) else None
+                        for row in response["conflicts"]]
+        dispositions = conflict_ids + response["uncertain_ids"]
+        if (any(not isinstance(key, str) or key not in by_id for key in dispositions)
+                or len(dispositions) != len(set(dispositions))):
+            uncertain.extend(by_id)
+            errors.extend({"atom_id": key, "reason": "Invalid or ambiguous audit candidate ID"}
+                          for key in by_id)
+            continue
         seen = set()
         for suggestion in response["conflicts"]:
             if not isinstance(suggestion, dict):
