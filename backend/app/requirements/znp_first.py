@@ -37,7 +37,7 @@ from app.requirements.coverage import (
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
-    parameter_scope_disjoint, operating_mode_conflict,
+    parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -606,6 +606,7 @@ class ZnPFirstAgent:
             "quote_comparison_status": quote_params["comparison_status"],
             "quote_mismatch_types": quote_params["mismatch_types"],
             "scope_consistent": scope_consistent,
+            "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
         }
 
@@ -1464,8 +1465,8 @@ class ZnPFirstAgent:
         )
 
         # Contradictions are sourced from the ENTIRE ZnP, independently of
-        # the supporting-link retrieval. Only already-covered TU obligations
-        # need an expensive audit; uncovered requirements cannot be approved.
+        # the supporting-link retrieval. A partially covered TU requirement
+        # also needs an audit: confirmed obligations must not hide opposition.
         # Broad lexical overlap is not itself a contradiction. An incomplete
         # audit must never silently become a clean audit.
         audits: dict[str, dict[str, Any]] = {}
@@ -1474,7 +1475,8 @@ class ZnPFirstAgent:
         if progress_callback:
             progress_callback("audit", 0, len(tu_requirements), None)
         def audit_candidates(requirement):
-            covered = all_obligations_covered(coverage_results[requirement.id])
+            covered = any(row["status"] == "fulfilled"
+                          for row in coverage_results[requirement.id])
             return (conflict_candidates(requirement, search_clauses)
                     if covered and links.get(requirement.id) else [])
 
@@ -1536,7 +1538,8 @@ class ZnPFirstAgent:
                     yield from wave
 
         for audit_index, (requirement, candidates, audit_future) in enumerate(audit_inputs(), start=1):
-            covered = all_obligations_covered(coverage_results[requirement.id])
+            covered = any(row["status"] == "fulfilled"
+                          for row in coverage_results[requirement.id])
             batch_limit = 10
             selected = candidates[:batch_limit]
             pending_count = len(candidates) - len(selected)
