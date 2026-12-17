@@ -144,14 +144,15 @@ def grouped_recovery_payload(batch):
     return {"phase": "source_recovery", "targets": targets, "neighbor_pool": neighbors}
 
 
-def grouped_recovery_batches(candidates, *, by_section=False):
+def grouped_recovery_batches(candidates, *, by_section=False, config=None):
     from app.core.config import settings
+    config = config if config is not None else settings
 
     def fits(batch):
         data = json.dumps(grouped_recovery_payload(batch), ensure_ascii=False, separators=(",", ":"))
         return (len(GROUP_PROMPT.encode("utf-8")) + len(data.encode("utf-8"))
-                + settings.deepseek_max_tokens + 256 <= settings.requirements_grouped_context_tokens
-                and 100 + 100 * len(batch) <= settings.deepseek_max_tokens)
+                + config.deepseek_max_tokens + 256 <= config.requirements_grouped_context_tokens
+                and 100 + 100 * len(batch) <= config.deepseek_max_tokens)
 
     def pack(group):
         batches = []
