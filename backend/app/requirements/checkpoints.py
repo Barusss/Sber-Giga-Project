@@ -239,6 +239,7 @@ class CheckpointedDeepSeek:
                 diagnostics.record(
                     "checkpoint.replay", fingerprint=fingerprint[:16],
                     phase=phase, calls_saved=row.attempts, call_id=call_id,
+                    substage="selection" if tools is not None else "json",
                 )
                 diagnostics.capture(call_id, "request", {
                     "messages": [
@@ -246,6 +247,7 @@ class CheckpointedDeepSeek:
                         {"role": "user", "content": user_prompt},
                     ],
                     "replayed": True, "model": self.config.deepseek_model,
+                    **({"tools": tools, "tool_choice": "auto"} if tools is not None else {}),
                 })
                 diagnostics.capture(call_id, "response", {
                     "answer": row.response, "replayed": True,
@@ -346,6 +348,7 @@ class CheckpointedDeepSeek:
         try:
             diagnostics.record(
                 "checkpoint.sent", fingerprint=fingerprint[:16], phase=phase,
+                substage="selection" if tools is not None else "json",
             )
             try:
                 if tools is not None:
