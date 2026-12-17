@@ -250,7 +250,61 @@ def section_groups(atoms, fragments_by_id=None):
         yield group
 
 
-def build_payload(rows, fragments_by_id=None, *, promote_points=False):
+RANGE_PROMPT = """
+Контракт доказательств v2: у владельца есть range_ids, каждый ID из
+evidence_ranges обозначает [source_id, начало, конец] в исходной строке
+source_pool[source_id] → text_pool[text_id] (границы полуоткрытые).
+Предпочитай tu_range_id и znp_range_id из range_ids соответствующих
+требования и атома. Для пары диапазонов цитаты не повторяй. Для диапазонов
+ограничение 600 символов не действует. Если нужно несколько доказательств,
+верни несколько отдельных пар. Выбирай диапазон, содержащий сам факт,
+а не название раздела. Перед решением прочитай целиком исходный фрагмент,
+весь атом и контекст: отрицания, исключения, объект, условия и единицы
+нельзя опускать выбором короткой части. Не считай весь длинный абзац
+доказательством каждого требования автоматически. Если подходящего
+диапазона нет, разрешены прежние точные цитаты с прежними ограничениями.
+"""
+
+
+def add_evidence_catalog(payload, fragments, documents, catalog):
+    from app.requirements.evidence_ranges import source_candidates
+
+    ranges = {}
+    for side, owners in (
+        ("tu", payload["tu_candidates"].items()),
+        ("znp", ((row["id"], row) for row in payload["znp_atoms"])),
+    ):
+        document_id = documents.get(side)
+        for owner_id, owner in owners:
+            owner_sources = {}
+            for sid in owner["source_ids"]:
+                source = payload["source_pool"][sid]
+                owner_sources[sid] = {
+                    **source, "text": payload["text_pool"][source["text_id"]],
+                }
+            direct = {"id": owner_id, "sources": list(owner_sources.values())}
+            owner["range_ids"] = []
+            if not document_id:
+                continue
+            for entry in source_candidates(direct, side, document_id, fragments):
+                parents = [sid for sid, source in owner_sources.items()
+                           if source.get("fragment_id") == entry.fragment_id
+                           and source.get("start_offset") == entry.parent_start
+                           and source.get("end_offset") == entry.parent_end]
+                if len(parents) != 1:
+                    continue
+                key = f"e{len(ranges) + 1}"
+                ranges[key] = [parents[0], entry.start_offset - entry.parent_start,
+                               entry.end_offset - entry.parent_start]
+                catalog[key] = entry
+                owner["range_ids"].append(key)
+    payload["evidence_version"] = 2
+    payload["evidence_ranges"] = ranges
+    return payload
+
+
+def build_payload(rows, fragments_by_id=None, *, promote_points=False,
+                  range_documents=None, range_catalog=None):
     """rows: (atom, ranked candidates, neighboring candidates)."""
     source_pool = {}
     source_keys = {}
@@ -306,11 +360,15 @@ def build_payload(rows, fragments_by_id=None, *, promote_points=False):
                 # The same requirement may first appear as neighbouring context.
                 # Upgrade only its context; original evidence permissions stay intact.
                 tu[rid]["point_source_ids"] = refs(item["point_sources"])
-    return {"phase": "matching", "znp_atoms": atoms,
-            "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
+    payload = {"phase": "matching", "znp_atoms": atoms,
+               "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
+    if range_documents is not None:
+        add_evidence_catalog(payload, fragments_by_id or {}, range_documents,
+                             {} if range_catalog is None else range_catalog)
+    return payload
 
 
-def resolve_source_quotes(reply, payload):
+def resolve_source_quotes(reply, payload, *, range_catalog=None):
     """Resolve only the source IDs belonging to this atom and candidate.
 
     Legacy literal quotes stay supported. An invalid explicit source ID
@@ -332,10 +390,45 @@ def resolve_source_quotes(reply, payload):
         for link in row["links"]:
             if not isinstance(link, dict):
                 continue
+            # Only this resolver may attach typed server-owned ranges.
+            link.pop("_resolved_ranges", None)
             rid = link.get("requirement_id")
             if not isinstance(rid, str) or rid not in allowed:
                 continue
-            for side, owner in (("tu", candidates[rid]), ("znp", atom)):
+            owners = (("tu", candidates[rid]), ("znp", atom))
+            explicit_ranges = any(side + "_range_id" in link for side, _ in owners)
+            source_pair = (range_catalog is not None and all(
+                side + "_source_id" in link and link.get(side + "_quote") is None
+                for side, _ in owners))
+            if explicit_ranges or source_pair:
+                selected = []
+                for side, owner in owners:
+                    key = link.get(side + "_range_id")
+                    if not explicit_ranges:
+                        sid = link.get(side + "_source_id")
+                        full = [k for k in owner.get("range_ids", [])
+                                if payload["evidence_ranges"][k][0] == sid
+                                and range_catalog[k].start_offset == range_catalog[k].parent_start
+                                and range_catalog[k].end_offset == range_catalog[k].parent_end]
+                        key = full[0] if len(full) == 1 else None
+                    if (not isinstance(key, str) or key not in owner.get("range_ids", [])
+                            or range_catalog is None or key not in range_catalog):
+                        break
+                    entry = range_catalog[key]
+                    quote = link.get(side + "_quote")
+                    if quote is not None and quote != entry.text:
+                        break
+                    selected.append(entry)
+                if len(selected) == 2:
+                    link["_resolved_ranges"] = tuple(selected)
+                    link["tu_quote"], link["znp_quote"] = (entry.text for entry in selected)
+                    continue
+                if explicit_ranges:
+                    link["tu_quote"] = link["znp_quote"] = None
+                    continue
+                # Old source-ID-only replies with no verified catalogue
+                # entry retain the original literal-quote contract.
+            for side, owner in owners:
                 key, quote_key = side + "_source_id", side + "_quote"
                 if key not in link:
                     continue
@@ -359,13 +452,16 @@ def encode_payload(rows, fragments_by_id=None, *, promote_points=False):
 
 
 def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
-                          review_conditions=False, conflict_first=False):
+                          review_conditions=False, conflict_first=False, range_documents=None):
     prompt = group_prompt(rows)
+    if range_documents is not None:
+        prompt += RANGE_PROMPT
     if conflict_first:
         prompt += CONFLICT_FIRST_PROMPT
     if review_conditions:
         prompt += CONDITION_PROMPT
-    payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
+    payload = build_payload(rows, fragments_by_id, promote_points=promote_points,
+                            range_documents=range_documents)
     if review_conditions:
         add_review_parts(payload)
     if not compact_format:
@@ -375,7 +471,7 @@ def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, c
 
 
 def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
-               review_conditions=False, conflict_first=False, config=None):
+               review_conditions=False, conflict_first=False, config=None, range_documents=None):
     """Conservative context reservation and estimated answer size, not atom caps.
 
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
@@ -383,18 +479,21 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
     """
     config = config if config is not None else settings
     if compact_format:
-        prompt = (group_prompt(rows) + (CONFLICT_FIRST_PROMPT if conflict_first else "")
+        prompt = (group_prompt(rows) + (RANGE_PROMPT if range_documents is not None else "")
+                  + (CONFLICT_FIRST_PROMPT if conflict_first else "")
                   + (CONDITION_PROMPT if review_conditions else "") + ID_PROMPT + POOL_PROMPT)
         max_bytes = (config.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
                      - 256 - config.deepseek_max_tokens)
-        payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
+        payload = build_payload(rows, fragments_by_id, promote_points=promote_points,
+                                range_documents=range_documents)
         if review_conditions:
             add_review_parts(payload)
         if not compact_fits(payload, max_bytes):
             return "context_budget"
     else:
         prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
-                                                   review_conditions=review_conditions, conflict_first=conflict_first)
+                                                   review_conditions=review_conditions, conflict_first=conflict_first,
+                                                   range_documents=range_documents)
         reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
                     + 256 + config.deepseek_max_tokens)
         if reserved > config.requirements_grouped_context_tokens:
@@ -407,7 +506,18 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
         # Reserve checklist entries and possible additional evidence relations.
         expected_output += sum(100 * max(0, len(review_parts(atom.text))-1)
                                for atom, _, _ in rows)
-    if len(rows) > 1 and expected_output > config.grouped_output_target:
+    output_target = config.grouped_output_target
+    if range_documents is not None:
+        # Estimate the number of possible relations, not just atoms. This
+        # is a scheduling heuristic, not a token/billing guarantee.
+        expected_output = 160
+        for atom, candidates, context in rows:
+            pairs = len({item["requirement_id"] for item in [*candidates, *context]})
+            parts = max(1, len(review_parts(atom.text)))
+            possible = min(pairs * parts, max((pairs + 2) // 3, parts))
+            expected_output += 100 + 110 * possible + 35 * parts
+        output_target = min(output_target, int(config.deepseek_max_tokens * .8))
+    if len(rows) > 1 and expected_output > output_target:
         return "output_budget"
     return None
 
