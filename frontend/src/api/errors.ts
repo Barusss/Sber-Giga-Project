@@ -31,10 +31,19 @@ function rawDetail(error: unknown): string {
 
 export function normalizeApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error
+  const detail = rawDetail(error)
+  if (error instanceof TypeError && /failed to fetch|networkerror|load failed/i.test(error.message)) {
+    return new ApiError(
+      'network',
+      'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
+      detail,
+      {retryable: true},
+    )
+  }
   return new ApiError(
     'unknown',
     'Не удалось выполнить запрос. Повторите попытку.',
-    rawDetail(error),
+    detail,
     {retryable: false},
   )
 }
