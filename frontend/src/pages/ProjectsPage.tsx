@@ -5,12 +5,15 @@ import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
 import {Skeleton} from '../components/Skeleton'
 
+type ProjectSort = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc'
+
 export function ProjectsPage() {
   const navigate = useNavigate()
   const [items, setItems] = useState<Project[]>([])
   const [name, setName] = useState('')
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<'all'|'draft'|'approved'>('all')
+  const [sort, setSort] = useState<ProjectSort>('created_desc')
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<unknown>(null)
@@ -45,6 +48,15 @@ export function ProjectsPage() {
     (status === 'all' || project.state === status)
     && project.name.toLocaleLowerCase('ru').includes(search.toLocaleLowerCase('ru').trim())
   ), [items, status, search])
+
+  const sorted = useMemo(() => {
+    const rows = [...filtered]
+    rows.sort((a, b) => {
+      const diff = Date.parse(a.created_at) - Date.parse(b.created_at)
+      return sort === 'created_asc' ? diff : -diff
+    })
+    return rows
+  }, [filtered, sort])
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -92,13 +104,18 @@ export function ProjectsPage() {
           <option value="draft">В работе</option>
           <option value="approved">Утверждены</option>
         </select>
+        <select value={sort} aria-label="Сортировка проектов"
+          onChange={e => setSort(e.target.value as ProjectSort)}>
+          <option value="created_desc">Сначала новые</option>
+          <option value="created_asc">Сначала старые</option>
+        </select>
       </div>
       {loadError == null && (loading ? (
         <Skeleton rows={4} columns={4} label="Загружаем проекты…" />
       ) : filtered.length ? (
         <div className="workspace-table-scroll"><table className="workspace-table">
           <thead><tr><th>Название</th><th>Статус</th><th>Создан</th></tr></thead>
-          <tbody>{filtered.map(project => <tr key={project.id} className="workspace-project-row">
+          <tbody>{sorted.map(project => <tr key={project.id} className="workspace-project-row">
             <td><Link className="workspace-project-name" to={`/projects/${project.id}`}>{project.name}</Link></td>
             <td><span className={'workspace-state '+(project.state === 'approved' ? 'approved':'')}>
               {project.state === 'approved' ? 'Утверждён':'В работе'}

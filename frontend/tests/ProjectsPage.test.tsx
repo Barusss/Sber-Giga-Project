@@ -17,6 +17,20 @@ function okProjects(): Response {
   } as unknown as Response
 }
 
+function responseWith(items: unknown[]): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => items,
+  } as unknown as Response
+}
+
+function projectNames(): (string | null | undefined)[] {
+  return within(screen.getByRole('table')).getAllByRole('row').slice(1)
+    .map(row => row.querySelector('td')?.textContent)
+}
+
 afterEach(() => {
   vi.unstubAllGlobals()
 })
@@ -107,6 +121,22 @@ test('opens a project from the keyboard using the native link', async () => {
   link.focus()
   await user.keyboard('{Enter}')
   expect(await screen.findByText('Страница проекта')).toBeInTheDocument()
+})
+
+test('sorts projects by creation date', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p2', name: 'Средний', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+    {id: 'p3', name: 'Новый', state: 'draft', created_at: '2026-10-25T10:00:00Z'},
+    {id: 'p1', name: 'Старый', state: 'draft', created_at: '2026-10-15T10:00:00Z'},
+  ])))
+  renderProjects()
+  await screen.findByText('Средний')
+  expect(projectNames()).toEqual(['Новый', 'Средний', 'Старый'])
+
+  const sortSelect = screen.getByRole('combobox', {name: 'Сортировка проектов'})
+  await user.selectOptions(sortSelect, 'created_asc')
+  expect(projectNames()).toEqual(['Старый', 'Средний', 'Новый'])
 })
 
 test('shows onboarding empty state when there are no projects', async () => {
