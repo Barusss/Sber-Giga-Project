@@ -9,16 +9,18 @@ type ModalProps = {
 
 export function Modal({title, onClose, children}: ModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
+  const previousFocus = useRef<HTMLElement | null>(
+    document.activeElement instanceof HTMLElement ? document.activeElement : null,
+  )
   const titleId = useId()
 
   useEffect(() => {
     const node = dialogRef.current
     if (!node) return
-    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null
     if (!node.open) node.showModal()
     return () => {
       if (node.open) node.close()
-      previous?.focus({preventScroll: true})
+      previousFocus.current?.focus({preventScroll: true})
     }
   }, [])
 
