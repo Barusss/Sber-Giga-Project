@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     deepseek_thinking: Literal["enabled", "disabled"] = "disabled"
     deepseek_timeout_seconds: float = Field(default=60.0, gt=0)
     deepseek_max_tokens: int = Field(default=6000, ge=1)
+    requirements_expert_max_tokens: int = Field(default=32000, ge=1, le=128000)
+    requirements_expert_timeout_seconds: float = Field(default=300.0, gt=0)
+    requirements_expert_token_budget: int = Field(default=2_000_000, ge=1, le=1_000_000_000)
 
     # Guardrails for a single TU/ZnP comparison. Request limits are not
     # a monetary limit: individual calls can use different token volumes.
