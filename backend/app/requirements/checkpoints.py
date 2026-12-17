@@ -242,12 +242,25 @@ class CheckpointedDeepSeek:
             ComparisonLLMCheckpoint.job_id == self.job_id,
             ComparisonLLMCheckpoint.fingerprint.in_([key for key, _ in choices]),
         )).all()}
+        superseded = None
         for fingerprint, actual in choices:
             row = rows.get(fingerprint)
-            if row is not None and (not expert or row.status != "truncated"):
-                return fingerprint, phase, actual, row
+            if row is None:
+                continue
+            if not expert:
+                return fingerprint, phase, actual, row, None
+            if row.status in ("truncated", "superseded"):
+                continue
+            if (row.status in ("sent", "failed")
+                    and bool(job.params.get("retry_uncertain", False))
+                    and actual.deepseek_max_tokens < choices[-1][1].deepseek_max_tokens):
+                # Consent covers another attempt, including an explicitly
+                # increased cap. Keep historical usage and reservations.
+                superseded = row
+                continue
+            return fingerprint, phase, actual, row, superseded
         fingerprint, actual = choices[-1]
-        return fingerprint, phase, actual, rows.get(fingerprint)
+        return fingerprint, phase, actual, rows.get(fingerprint), superseded
 
     @staticmethod
     def _expert(job):
@@ -264,7 +277,7 @@ class CheckpointedDeepSeek:
     def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str, tools=None):
         with self._lock, self.session_factory() as db:
             job = _control(db, self.job_id)
-            fingerprint, phase, config, row = self._request_row(
+            fingerprint, phase, config, row, _ = self._request_row(
                 db, job, system_prompt, user_prompt, tools,
             )
             if row is None:
@@ -329,7 +342,7 @@ class CheckpointedDeepSeek:
                 expert = self._expert(job)
                 if expert and self._generation_stop is not None:
                     raise self._generation_pause(self._generation_stop)
-                fingerprint, phase, config, row = self._request_row(
+                fingerprint, phase, config, row, superseded = self._request_row(
                     db, job, system_prompt, user_prompt, tools,
                 )
                 reserve = estimate_reservation(system_prompt, user_prompt, config=config, tools=tools)
@@ -380,6 +393,11 @@ class CheckpointedDeepSeek:
                         "Достигнут бюджет токенов: следующий запрос не помещается в резерв. "
                         "Увеличьте бюджет и продолжите сверку."
                     )
+                if superseded is not None:
+                    # Only retire the old request identity after all admission
+                    # checks succeed. Its unknown billing remains reserved.
+                    superseded.status = "superseded"
+                    superseded.tokens_in_flight = 0
                 row.tokens_reserved = (row.tokens_reserved or 0) + reserve
                 row.tokens_in_flight = reserve
                 row.reserved_attempts = (row.reserved_attempts or 0) + 1
