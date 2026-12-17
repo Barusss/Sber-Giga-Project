@@ -871,3 +871,37 @@ def test_coverage_cannot_borrow_number_from_another_sentence_of_atom():
         "covered": True, "object_consistent": True, "evidence_ids": ["test"],
     })
     assert result["status"] != "fulfilled"
+
+@pytest.mark.parametrize("tu_value,znp_value", [
+    ("не ниже 5", "не ниже 6"),
+    ("не выше 6", "не выше 5"),
+    ("более 5", "не менее 6"),
+])
+def test_stronger_bound_on_same_parameter_is_not_conflict(tu_value, znp_value):
+    from app.requirements.tools import tool_verify_engineering_params
+    tu = f"Пропускная способность каналов — {tu_value} Мбит/с."
+    zn = f"Пропускная способность каналов — {znp_value} Мбит/с."
+    result = tool_verify_engineering_params(tu, zn)
+    assert result["supports_safe"], result
+    assert result["comparison_status"] != "mismatch"
+
+
+def test_stricter_bound_does_not_approve_weaker_bound_or_another_parameter():
+    from app.requirements.tools import tool_verify_engineering_params
+    tu = "Пропускная способность каналов — более 5 Мбит/с."
+    for zn in (
+        "Пропускная способность каналов — не ниже 5 Мбит/с.",
+        "Пропускная способность каналов — не ниже 4 Мбит/с.",
+        "Скорость передачи телеметрии — не ниже 6 Мбит/с.",
+    ):
+        assert not tool_verify_engineering_params(tu, zn)["supports_safe"]
+
+
+def test_normative_identifier_wrap_preserves_the_year():
+    from app.requirements.tools import _extract_normative_codes, tool_verify_engineering_params
+    tu = "Устройство соответствует РД 12.34-56.789-\n2002."
+    same = "Устройство соответствует РД 12.34-56.789-2002."
+    other = "Устройство соответствует РД 12.34-56.789-2003."
+    assert _extract_normative_codes(tu) == _extract_normative_codes(same)
+    assert tool_verify_engineering_params(tu, same)["supports_safe"]
+    assert not tool_verify_engineering_params(tu, other)["supports_safe"]
