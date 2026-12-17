@@ -1539,7 +1539,7 @@ class ZnPFirstAgent:
                 if not model_available or (hasattr(self.ai, "phase_exhausted")
                                            and self.ai.phase_exhausted("contradictions")):
                     continue
-                selected = candidates[:10]
+                selected = candidates
                 for offset in range(0, len(selected), 8):
                     batch = selected[offset:offset+8]
                     jobs.append(StageJob(f"{requirement.id}:{offset}", requirement,
@@ -1560,9 +1560,9 @@ class ZnPFirstAgent:
                         def complete_json(self, **kwargs):
                             return next(self.rows)
                     saved = SavedReplies([replies.get(f"{requirement.id}:{i}")
-                                          for i in range(0, len(candidates[:10]), 8)])
+                                          for i in range(0, len(candidates), 8)])
                     future = Future()
-                    future.set_result(assess_conflicts(requirement, candidates[:10], saved))
+                    future.set_result(assess_conflicts(requirement, candidates, saved))
                 yield requirement, candidates, future
 
         def audit_inputs():
@@ -1584,7 +1584,7 @@ class ZnPFirstAgent:
                             and self.ai.phase_exhausted("contradictions")
                         ):
                             future = pool.submit(copy_context().run, assess_conflicts,
-                                                 requirement, candidates[:10], self.ai)
+                                                 requirement, candidates, self.ai)
                         wave.append((requirement, candidates, future))
                     wait([entry[2] for entry in wave if entry[2] is not None])
                     yield from wave
@@ -1592,9 +1592,8 @@ class ZnPFirstAgent:
         for audit_index, (requirement, candidates, audit_future) in enumerate(audit_inputs(), start=1):
             covered = any(row["status"] == "fulfilled"
                           for row in coverage_results[requirement.id])
-            batch_limit = 10
-            selected = candidates[:batch_limit]
-            pending_count = len(candidates) - len(selected)
+            selected = candidates
+            checked_ids: set[str] = set()
             confirmed: list[dict[str, Any]] = []
             uncertain: list[str] = []
             failed_ids: set[str] = set()
@@ -1609,8 +1608,10 @@ class ZnPFirstAgent:
                 )
                 failed_ids = {failure["atom_id"] for failure in audit_failures}
                 audit_failed = audit_failed or bool(audit_failures)
-                audited_atom_ids.update(item["atom_id"] for item in selected[:calls * 8]
-                                        if item["atom_id"] not in failed_ids)
+                # assess_conflicts visits every supplied batch, recording
+                # every candidate of a failed batch in audit_failures.
+                checked_ids = {item["atom_id"] for item in selected} - failed_ids
+                audited_atom_ids.update(checked_ids)
                 for failure in audit_failures:
                     trace = traces_by_atom[failure["atom_id"]]
                     trace["steps"].append({"tool": "audit_error", "reason": failure["reason"]})
@@ -1623,17 +1624,19 @@ class ZnPFirstAgent:
                     trace["steps"].append({"tool": "audit_uncertain"})
                     if trace["outcome"] in {"no_links", "nontechnical_reviewed"}:
                         trace["outcome"] = "audit_uncertain"
-            elif selected:
-                pending_count += len(selected)
+            remaining_ids = {item["atom_id"] for item in candidates} - checked_ids
+            pending_count = len(remaining_ids)
             diagnostics.record(
                 "contradictions.audit", tu_sha=diagnostics.sha(requirement.id),
-                candidates=len(candidates), checked=min(len(selected), calls * 8),
+                candidates=len(candidates), checked=len(checked_ids),
                 pending=pending_count, confirmed=len(confirmed),
                 uncertain=len(uncertain),
             )
             audits[requirement.id] = {
                 "candidate_count": len(candidates),
-                "candidates_checked": max(0, min(len(selected), calls * 8) - len(failed_ids)),
+                "candidates_checked": len(checked_ids),
+                "checked_atom_ids": sorted(checked_ids),
+                "remaining_atom_ids": sorted(remaining_ids),
                 "confirmed": confirmed,
                 "uncertain_atom_ids": uncertain,
                 "unreviewed_count": pending_count,
