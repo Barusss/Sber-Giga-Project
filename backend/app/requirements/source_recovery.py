@@ -152,7 +152,7 @@ def grouped_recovery_batches(candidates, *, by_section=False, config=None):
         data = json.dumps(grouped_recovery_payload(batch), ensure_ascii=False, separators=(",", ":"))
         return (len(GROUP_PROMPT.encode("utf-8")) + len(data.encode("utf-8"))
                 + config.deepseek_max_tokens + 256 <= config.requirements_grouped_context_tokens
-                and 100 + 100 * len(batch) <= config.deepseek_max_tokens)
+                and 100 + 100 * len(batch) <= config.grouped_output_target)
 
     def pack(group):
         batches = []
