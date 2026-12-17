@@ -1,6 +1,6 @@
-import React, {useEffect, useState} from 'react'
+import React from 'react'
 import ReactDOM from 'react-dom/client'
-import {BrowserRouter, NavLink, Route, Routes, Link} from 'react-router-dom'
+import {BrowserRouter, NavLink, Route, Routes, Link, useLocation} from 'react-router-dom'
 import {ProjectsPage} from './pages/ProjectsPage'
 import {ExpertiseLogsPage} from './pages/ExpertiseLogsPage'
 import {ProjectWorkspacePage} from './pages/ProjectWorkspacePage'
@@ -13,21 +13,12 @@ import {AdminLayout} from './admin/AdminLayout'
 import {AdminOverviewPage} from './admin/AdminOverviewPage'
 import {AdminDiagnosticsPage} from './admin/AdminDiagnosticsPage'
 import {AdminBenchmarksPlaceholder} from './admin/AdminBenchmarksPlaceholder'
-import {checkAdminAvailability} from './admin/api'
 import './styles.css'
 import './project-workspace.css'
 
 export function App() {
-  const [adminAvailable, setAdminAvailable] = useState(false)
-
-  useEffect(() => {
-    let active = true
-    void checkAdminAvailability().then(result => {
-      if (active) setAdminAvailable(result === 'enabled')
-    })
-    return () => { active = false }
-  }, [])
-
+  const location = useLocation()
+  const onAdminRoute = location.pathname === '/admin' || location.pathname.startsWith('/admin/')
   return <div className="app">
     <a href="#main-content" className="skip-link">Перейти к содержимому</a>
     <header className="app-topbar">
@@ -46,7 +37,7 @@ export function App() {
           <NavLink to="/logs" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
             Журнал операций
           </NavLink>
-          {adminAvailable && (
+          {onAdminRoute && (
             <NavLink to="/admin" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
               Администрирование
             </NavLink>
