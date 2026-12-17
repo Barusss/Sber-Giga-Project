@@ -61,6 +61,10 @@ class ComparisonTokenBudget(ComparisonPause):
     """User can increase the cumulative budget and resume the same operation."""
 
 
+class ComparisonGenerationLimit(ComparisonPause):
+    """Expert generation ended at its output cap; explicit increase is required."""
+
+
 class ComparisonCancelled(ComparisonPause):
     """User cancelled an operation, not a resumable pause."""
 
@@ -214,22 +218,54 @@ class CheckpointedDeepSeek:
         with self._lock, self.session_factory() as db:
             _control(db, self.job_id)
 
-    def _identity(self, system_prompt: str, user_prompt: str, *, tools=None):
-        fingerprint = request_fingerprint(system_prompt, user_prompt, config=self.config, tools=tools)
+    def _request_row(self, db, job, system_prompt, user_prompt, tools):
         from app.requirements.llm_tracking import TrackedRequirementsLLM
         phase = TrackedRequirementsLLM.phase(user_prompt)
-        return fingerprint, phase
-
-    def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str, tools=None):
-        fingerprint, phase = self._identity(system_prompt, user_prompt, tools=tools)
-        with self._lock, self.session_factory() as db:
-            job = _control(db, self.job_id)
+        config = self.config
+        expert = self._expert(job)
+        limits = [config.deepseek_max_tokens]
+        if expert:
+            limits.extend(job.params.get("generation_limit_increases", []))
+        # Retain the exact output cap in each fingerprint. A success or an
+        # uncertain delivery at an older cap cannot be silently bypassed.
+        choices = []
+        for limit in limits:
+            actual = config if limit == config.deepseek_max_tokens else config.model_copy(
+                update={"deepseek_max_tokens": limit},
+            )
+            fingerprint = request_fingerprint(system_prompt, user_prompt, config=actual, tools=tools)
             if fingerprint in self._active:
                 raise ComparisonInterrupted("Identical model request is already in flight")
-            row = db.scalar(select(ComparisonLLMCheckpoint).where(
-                ComparisonLLMCheckpoint.job_id == self.job_id,
-                ComparisonLLMCheckpoint.fingerprint == fingerprint,
-            ))
+            choices.append((fingerprint, actual))
+        rows = {row.fingerprint: row for row in db.scalars(select(ComparisonLLMCheckpoint).where(
+            ComparisonLLMCheckpoint.job_id == self.job_id,
+            ComparisonLLMCheckpoint.fingerprint.in_([key for key, _ in choices]),
+        )).all()}
+        for fingerprint, actual in choices:
+            row = rows.get(fingerprint)
+            if row is not None and (not expert or row.status != "truncated"):
+                return fingerprint, phase, actual, row
+        fingerprint, actual = choices[-1]
+        return fingerprint, phase, actual, rows.get(fingerprint)
+
+    @staticmethod
+    def _expert(job):
+        return (job.params.get("llm_profile") or {}).get("mode") == "expert"
+
+    @staticmethod
+    def _generation_pause(config):
+        return ComparisonGenerationLimit(
+            f"Исчерпан лимит генерации ({config.deepseek_max_tokens} токенов). "
+            "Увеличьте его и продолжите. Завершённые ответы сохранятся; "
+            "незавершённый запрос будет оплачен повторно."
+        )
+
+    def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str, tools=None):
+        with self._lock, self.session_factory() as db:
+            job = _control(db, self.job_id)
+            fingerprint, phase, config, row = self._request_row(
+                db, job, system_prompt, user_prompt, tools,
+            )
             if row is None:
                 return None
             if row.status == "succeeded":
@@ -246,13 +282,16 @@ class CheckpointedDeepSeek:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
-                    "replayed": True, "model": self.config.deepseek_model,
+                    "replayed": True, "model": config.deepseek_model,
+                    "max_tokens": config.deepseek_max_tokens,
                     **({"tools": tools, "tool_choice": "auto"} if tools is not None else {}),
                 })
                 diagnostics.capture(call_id, "response", {
                     "answer": row.response, "replayed": True,
                 })
                 return deepcopy(row.response)
+            if row.status == "truncated" and self._expert(job):
+                raise self._generation_pause(config)
             if row.status == "truncated" and (phase == "targeted" or grouped_phase(phase, user_prompt)):
                 # Known provider finish_reason=length is deterministic evidence
                 # for adaptive batch splitting; never pay again for the batch.
@@ -283,9 +322,15 @@ class CheckpointedDeepSeek:
             )
             if cached is not None:
                 return cached
-            fingerprint, phase = self._identity(system_prompt, user_prompt, tools=tools)
             with self.session_factory() as db:
                 job = _control(db, self.job_id)
+                expert = self._expert(job)
+                fingerprint, phase, config, row = self._request_row(
+                    db, job, system_prompt, user_prompt, tools,
+                )
+                reserve = estimate_reservation(system_prompt, user_prompt, config=config, tools=tools)
+                if expert and reserve > config.requirements_grouped_context_tokens:
+                    raise ComparisonInterrupted("Повышенный лимит генерации не помещается вместе с исходным контекстом. Запрос не отправлен.")
                 attempted = db.scalar(select(
                     func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
                 ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
@@ -306,10 +351,6 @@ class CheckpointedDeepSeek:
                         raise ComparisonInterrupted(
                             f"Лимит этапа {phase} исчерпан ({phase_count}/{cap})"
                         )
-                row = db.scalar(select(ComparisonLLMCheckpoint).where(
-                    ComparisonLLMCheckpoint.job_id == self.job_id,
-                    ComparisonLLMCheckpoint.fingerprint == fingerprint,
-                ))
                 if row is None:
                     row = ComparisonLLMCheckpoint(
                         job_id=self.job_id, fingerprint=fingerprint, phase=phase,
@@ -318,7 +359,6 @@ class CheckpointedDeepSeek:
                     db.add(row)
                 elif not bool(job.params.get("retry_uncertain", False)):
                     raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
-                reserve = estimate_reservation(system_prompt, user_prompt, config=self.config, tools=tools)
                 # The wrapper lock serializes admission and settlement of all
                 # parallel calls within this comparison. Historical unknown
                 # usage is shown separately and is never represented as exact.
@@ -351,25 +391,24 @@ class CheckpointedDeepSeek:
                 substage="selection" if tools is not None else "json",
             )
             try:
+                overrides = ({"max_tokens": config.deepseek_max_tokens}
+                             if config.deepseek_max_tokens != self.config.deepseek_max_tokens else {})
                 if tools is not None:
                     from app.requirements.matching_tools import validate_selection
                     result = self.model.complete_tool_selection(
-                        system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
+                        system_prompt=system_prompt, user_prompt=user_prompt, tools=tools, **overrides,
                     )
                     result = validate_selection(result)
                 else:
                     result = self.model.complete_json(
-                        system_prompt=system_prompt, user_prompt=user_prompt,
+                        system_prompt=system_prompt, user_prompt=user_prompt, **overrides,
                     )
                     if not isinstance(result, dict):
                         raise ValueError("DeepSeek must return a JSON object")
                     validate_phase_reply(phase, result, grouped=grouped_phase(phase, user_prompt))
             except Exception as exc:
-                split_targeted = (
-                    (phase == "targeted" or grouped_phase(phase, user_prompt))
-                    and isinstance(exc, DeepSeekResponseError)
-                    and "truncated" in str(exc).casefold()
-                )
+                truncated = isinstance(exc, DeepSeekResponseError) and "truncated" in str(exc).casefold()
+                split_targeted = truncated and (phase == "targeted" or grouped_phase(phase, user_prompt))
                 with self._lock, self.session_factory() as db:
                     row = db.scalar(select(ComparisonLLMCheckpoint).where(
                         ComparisonLLMCheckpoint.job_id == self.job_id,
@@ -377,7 +416,7 @@ class CheckpointedDeepSeek:
                     ))
                     if row is not None:
                         self._settle_usage(row, reserve)
-                        row.status = "truncated" if split_targeted else "failed"
+                        row.status = "truncated" if split_targeted or (expert and truncated) else "failed"
                         row.last_error = f"{type(exc).__name__}: {str(exc)[:250]}"
                         db.commit()
                 diagnostics.record(
@@ -385,6 +424,8 @@ class CheckpointedDeepSeek:
                     phase=phase, error_type=type(exc).__name__,
                     split_targeted=split_targeted,
                 )
+                if expert and truncated:
+                    raise self._generation_pause(config) from exc
                 if split_targeted:
                     raise
                 # Provider exceptions are sanitized in the DeepSeek client.
