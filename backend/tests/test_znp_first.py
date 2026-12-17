@@ -846,3 +846,28 @@ def test_coverage_semantics_does_not_receive_local_extraction_blockers():
     assert verdict["model_covered"] is True
     assert verdict["status"] == "needs_review"
     assert "table_structure_unverified" in verdict["selected_blocking_warnings"]
+
+def test_semantic_paraphrase_is_not_rejected_for_lack_of_shared_words():
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    req = requirement("Предусмотреть молниезащиту.")
+    zn = atom(1, "Установить громоотвод.")
+    link = ZnPFirstAgent._validated_link(zn, req, dict(
+        relation="supports", confidence=1, tu_quote=req.text, znp_quote=zn.text), 1)
+    assert link is not None and link["coverage_scope_consistent"]
+    assert not link["scope_consistent"]
+    result = validate_coverage_response(req, build_obligations(req)[0], [link], {
+        "covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+    })
+    assert result["status"] == "fulfilled"
+
+
+def test_coverage_cannot_borrow_number_from_another_sentence_of_atom():
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    req = requirement("Предусмотреть мощность 150 кВт.")
+    link = {"link_id": "test", "scope_consistent": True, "warnings": [],
+            "quote": "Установить шкаф управления.",
+            "atom_text": "Установить шкаф управления. Мощность составляет 150 кВт."}
+    result = validate_coverage_response(req, build_obligations(req)[0], [link], {
+        "covered": True, "object_consistent": True, "evidence_ids": ["test"],
+    })
+    assert result["status"] != "fulfilled"
