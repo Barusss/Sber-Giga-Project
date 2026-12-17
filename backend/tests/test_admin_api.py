@@ -5,14 +5,16 @@ import pytest
 import secrets
 
 from app.admin.access import require_admin
+from app.admin.health import build_admin_health
 from app.core.config import Settings, settings
 
 
 @pytest.fixture
 def admin_access(monkeypatch):
-    def configure(*, enabled=True, token="test-admin-token"):
+    def configure(*, enabled=True, token="test-admin-token", git_sha="abc123"):
         monkeypatch.setattr(settings, "admin_enabled", enabled)
         monkeypatch.setattr(settings, "admin_token", SecretStr(token))
+        monkeypatch.setattr(settings, "git_sha", git_sha)
     return configure
 
 
@@ -104,3 +106,26 @@ def test_existing_health_and_projects_remain_available(client, admin_access):
     projects = client.get("/api/v1/projects")
     assert projects.status_code == 200
     assert isinstance(projects.json(), list)
+
+
+def test_build_admin_health_reports_backend_status(admin_access, monkeypatch):
+    admin_access(git_sha="abc123")
+    monkeypatch.delenv("VCS_REF", raising=False)
+    result = build_admin_health(None)
+    assert result["backend"] == {"status": "ok", "git_sha": "abc123"}
+
+
+def test_build_admin_health_prefers_vcs_ref_environment(admin_access, monkeypatch):
+    admin_access(git_sha="abc123")
+    monkeypatch.setenv("VCS_REF", "deadbeef")
+    assert build_admin_health(None)["backend"]["git_sha"] == "deadbeef"
+
+
+def test_build_admin_health_does_not_expose_secrets(admin_access, monkeypatch):
+    admin_access(token="very-secret-admin-token")
+    monkeypatch.delenv("VCS_REF", raising=False)
+    result = build_admin_health(None)
+    text = repr(result)
+    assert "very-secret-admin-token" not in text
+    assert "database_url" not in text
+    assert "deepseek_api_key" not in text
