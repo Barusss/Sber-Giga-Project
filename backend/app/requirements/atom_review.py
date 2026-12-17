@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.deepseek import DeepSeekClient
@@ -16,6 +17,9 @@ from app.core.models import (
     ComparisonAtomReview, ComparisonPair, ComparisonRun, Fragment,
 )
 from app.requirements.checkpoints import CheckpointedDeepSeek
+from app.requirements.operation_profile import profile_config
+from app.requirements.stage_batching import PointContext
+from app.requirements.llm_tracking import TrackedRequirementsLLM
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.schemas import TURequirement, ZNPClause
 from app.requirements.znp_first import ZnPFirstAgent
@@ -23,7 +27,7 @@ from app.requirements.znp_first import ZnPFirstAgent
 
 def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
                      run_id: str, atom_id: str, job_id: str,
-                     session_factory=None) -> dict:
+                     session_factory=None, llm_profile=None) -> dict:
     pair = db.get(ComparisonPair, pair_id)
     if pair is None or pair.project_id != project_id:
         raise HTTPException(404, "Comparison pair not found")
@@ -70,12 +74,37 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
     if not tu_items:
         raise HTTPException(409, "No TU requirements in saved report")
 
-    model = CheckpointedDeepSeek(
-        job_id, DeepSeekClient(), session_factory=session_factory,
-    )
+    # Preserve old in-progress jobs' exact atomic requests. New rechecks
+    # use the same point-aware compact request as the full comparison.
+    config = profile_config(llm_profile)
+    points = None
+    if llm_profile is not None:
+        fragments = db.scalars(select(Fragment).where(
+            Fragment.document_id.in_([pair.tu_document_id, pair.znp_document_id])
+        )).all()
+        fragments_by_id = {fragment.id: fragment for fragment in fragments}
+        for item, document_id in [(atom, pair.znp_document_id),
+                                  *((req, pair.tu_document_id) for req in tu_items)]:
+            for source in [*item.sources, *item.context_sources]:
+                fragment = fragments_by_id.get(source.get("fragment_id"))
+                quote = " ".join(str(source.get("text") or "").split()).casefold()
+                if (fragment is None or fragment.document_id != document_id
+                        or not quote or quote not in " ".join(fragment.text.split()).casefold()):
+                    raise HTTPException(409, "Saved source no longer matches the document")
+        points = PointContext(tu_items, fragments_by_id)
+    client = DeepSeekClient(config=config) if llm_profile is not None else DeepSeekClient()
+    model = CheckpointedDeepSeek(job_id, client, session_factory=session_factory)
+    ai = (TrackedRequirementsLLM(model, max_calls=config.requirements_llm_max_calls)
+          if llm_profile is not None else model)
     agent = ZnPFirstAgent(
-        ai_client=model, embedder=EmbeddingService(),
+        ai_client=ai, embedder=EmbeddingService(),
+        grouped_matching=llm_profile is not None,
+        promote_points=llm_profile is not None,
+        compact_format=llm_profile is not None,
+        conflict_first=llm_profile is not None,
+        use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
     )
+    agent.bind_source_document(pair.znp_document_id, fragments_by_id)
     requirements_by_id = {item.id: item for item in tu_items}
     try:
         model.check_control()
@@ -85,13 +114,16 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         )
         page = retriever.search(atom)
         selected = page["candidates"]
-        context, selected_by_id = retriever.matching_context(selected)
+        context, selected_by_id = retriever.matching_context(selected, points) if points is not None else retriever.matching_context(selected)
         accepted = []
         rejected: Counter[str] = Counter()
         proposal_count = 0
         if selected:
             model.check_control()
-            response = agent._judge(atom, selected, context)
+            if llm_profile is not None:
+                response = agent._judge_group([(atom, selected, context)]).get(atom.id)
+            else:
+                response = agent._judge(atom, selected, context)
             if not isinstance(response, dict) or not isinstance(response.get("links"), list):
                 raise ValueError("DeepSeek returned an invalid matching payload")
             proposal_count = len(response["links"])
@@ -116,6 +148,7 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
                         "tu_clause_number": requirements_by_id[rid].clause_number,
                         "tu_text": requirements_by_id[rid].text,
                         "relation": verified["relation"],
+                        "proposed_relation": verified["proposed_relation"],
                         "tu_quote": verified["tu_quote"],
                         "znp_quote": verified["quote"],
                         "reasoning": verified["reasoning"],
@@ -125,6 +158,7 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
                     })
         result = {
             "atom_id": atom_id,
+            "comparison_mode": llm_profile.get("mode") if llm_profile else None,
             "clause_number": atom.clause_number,
             "model_checked": bool(selected),
             "candidate_count": len(selected),
