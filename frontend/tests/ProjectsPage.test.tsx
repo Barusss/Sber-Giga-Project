@@ -28,6 +28,7 @@ test('shows actionable error when projects fail to load', async () => {
     'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
   )
   expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Проектов пока нет' })).not.toBeInTheDocument()
 })
 
 test('retry reloads projects and clears the error', async () => {
@@ -61,6 +62,20 @@ test('does not issue another request while retry is in flight', async () => {
   expect(fetchMock).toHaveBeenCalledTimes(2)
   resolveSecond(okProjects())
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
+})
+
+test('does not show the empty state while projects are loading', async () => {
+  let resolveFetch: (value: Response) => void = () => undefined
+  const pending = new Promise<Response>(resolve => { resolveFetch = resolve })
+  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending))
+  renderProjects()
+  expect(screen.getByRole('heading', { name: 'Проекты' })).toBeInTheDocument()
+  expect(screen.queryByRole('heading', { name: 'Проектов пока нет' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  resolveFetch({
+    ok: true, status: 200, statusText: 'OK', json: async () => [],
+  } as unknown as Response)
+  expect(await screen.findByRole('heading', { name: 'Проектов пока нет' })).toBeInTheDocument()
 })
 
 test('shows onboarding empty state when there are no projects', async () => {

@@ -52,6 +52,7 @@ test('shows registry load error inside the saved registry card', async () => {
   )
   const registryHeading = screen.getByRole('heading', { name: 'Сохранённый реестр' })
   expect(registryHeading.closest('section')).toContainElement(alert)
+  expect(screen.queryByRole('heading', { name: 'Реестр пока пуст' })).not.toBeInTheDocument()
 })
 
 test('retry reloads registry with current filters and keeps them', async () => {

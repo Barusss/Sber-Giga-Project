@@ -38,6 +38,7 @@ test('shows a friendly message and retry action when the log fails to load', asy
     'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
   )
   expect(screen.getByRole('button', {name: 'Повторить'})).toBeInTheDocument()
+  expect(screen.queryByRole('heading', {name: 'Операций пока нет'})).not.toBeInTheDocument()
 })
 
 test('retry repeats the log request when the user asks', async () => {
