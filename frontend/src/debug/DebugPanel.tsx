@@ -1,5 +1,5 @@
 import {useEffect, useState, useSyncExternalStore} from 'react'
-import {clearDiagnostics, getDiagnostics, subscribeDiagnostics} from './diagnostics'
+import {clearDiagnostics, getDiagnostics, groupDiagnostics, subscribeDiagnostics} from './diagnostics'
 
 function formatTime(timestamp: number) {
   return new Date(timestamp).toLocaleTimeString('ru-RU', {hour12: false})
@@ -13,10 +13,10 @@ export function DebugPanel() {
   const [copyMessage, setCopyMessage] = useState('')
   const active = events.filter(event => event.status === 'running').length
   const errors = events.filter(event => event.status === 'error').length
-  const baseVisible = errorsOnly ? events.filter(event => event.status === 'error') : events
-  const visible = errorsOnly
-    ? baseVisible
-    : baseVisible.filter(event => showPolling || (event.kind ?? 'operation') !== 'polling')
+  const filtered = errorsOnly
+    ? events.filter(event => event.status === 'error')
+    : events.filter(event => showPolling || (event.kind ?? 'operation') !== 'polling')
+  const visible = groupDiagnostics(filtered)
 
   useEffect(() => {
     const show = () => setOpen(true)
@@ -91,20 +91,23 @@ export function DebugPanel() {
               {!visible.length && <p className="diagnostics-empty">
                 {errorsOnly ? 'Ошибок в журнале пока нет.' : 'Событий пока нет. Начните работу с проектом.'}
               </p>}
-              {visible.map(event => (
-                <article key={event.id} className={`diagnostics-event ${event.status}`}>
+              {visible.map(group => (
+                <article key={group.id} className={`diagnostics-event ${group.status}`}>
                   <div className="diagnostics-event-heading">
                     <span className="diagnostics-status">
-                      {event.status === 'running' ? 'Выполняется' : event.status === 'success' ? 'Готово' : 'Ошибка'}
+                      {group.status === 'running' ? 'Выполняется' : group.status === 'success' ? 'Готово' : 'Ошибка'}
                     </span>
-                    <time dateTime={new Date(event.startedAt).toISOString()}>{formatTime(event.startedAt)}</time>
+                    {group.count > 1 && (
+                      <span className="diagnostics-repeat" title="Повторов">×{group.count}</span>
+                    )}
+                    <time dateTime={new Date(group.startedAt).toISOString()}>{formatTime(group.startedAt)}</time>
                   </div>
-                  <strong>{event.title}</strong>
-                  <p>{event.detail}</p>
-                  {event.history.length > 1 && (
-                    <details className="diagnostics-history" open={event.status === 'error'}>
-                      <summary>Этапы операции ({event.history.length})</summary>
-                      <ol>{event.history.map((step, index) => (
+                  <strong>{group.title}</strong>
+                  <p>{group.detail}</p>
+                  {group.history.length > 1 && (
+                    <details className="diagnostics-history" open={group.status === 'error'}>
+                      <summary>Этапы операции ({group.history.length})</summary>
+                      <ol>{group.history.map((step, index) => (
                         <li key={index}>
                           <time>{formatTime(step.at)}</time>
                           <span>{step.message}</span>
@@ -112,9 +115,9 @@ export function DebugPanel() {
                       ))}</ol>
                     </details>
                   )}
-                  <small>{event.status === 'running'
+                  <small>{group.status === 'running'
                     ? 'Процесс ещё не завершён'
-                    : `Время: ${((event.updatedAt - event.startedAt) / 1000).toFixed(1)} с`}</small>
+                    : `Время: ${((group.updatedAt - group.startedAt) / 1000).toFixed(1)} с`}</small>
                 </article>
               ))}
             </div>

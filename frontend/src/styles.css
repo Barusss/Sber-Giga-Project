@@ -293,6 +293,7 @@ nav.documents-page-nav{display:block;overflow:auto;max-height:700px;padding:20px
 .diagnostics-event.success{border-left-color:#31966c}
 .diagnostics-event.error{border-left-color:#c44646;background:#fff8f8}
 .diagnostics-event-heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:9px}
+.diagnostics-repeat{border-radius:30px;background:#eef3f7;color:#45647a;font-size:11px;font-weight:750;padding:2px 6px}
 .diagnostics-status{font-size:11px;color:#536378;font-weight:800;text-transform:uppercase;letter-spacing:.05em}
 .diagnostics-event.error .diagnostics-status{color:#a22626}
 .diagnostics-event strong{font-size:13px}

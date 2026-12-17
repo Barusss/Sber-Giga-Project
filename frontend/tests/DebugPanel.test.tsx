@@ -48,6 +48,21 @@ test('hides polling events by default and shows them via the checkbox', async ()
   expect(screen.getByText('GET /poll')).toBeInTheDocument()
 })
 
+test('groups repeated events into one card with a repeat counter', async () => {
+  const user = userEvent.setup()
+  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
+  addEvent('GET /same')
+  addEvent('GET /same')
+  addEvent('GET /same')
+  addEvent('GET /other')
+  render(<DebugPanel />)
+  await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))
+  expect(screen.getAllByText('GET /same')).toHaveLength(1)
+  expect(screen.getByText('×3')).toBeInTheDocument()
+  expect(screen.getByText('GET /other')).toBeInTheDocument()
+  expect(screen.queryByText('×1')).not.toBeInTheDocument()
+})
+
 test('shows polling errors when errors-only filter is enabled', async () => {
   const user = userEvent.setup()
   vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
