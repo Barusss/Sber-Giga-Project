@@ -13,6 +13,9 @@ export type Operation = {
   document_id?: string|null
   pair_ids: string[]
   test_mode?: boolean
+  comparison_mode?: 'standard'|'expert'|null
+  use_matching_tools?: boolean
+  generation_limit?: number|null
   atom_id?: string|null
   run_id?: string|null
   pause_requested?: boolean
@@ -33,6 +36,8 @@ type OperationInput = {
   pair_ids?: string[]
   refresh?: boolean
   test_mode?: boolean
+  comparison_mode?: 'standard'|'expert'
+  use_matching_tools?: boolean
   allow_incomplete_sources?: boolean
   run_id?: string
   atom_id?: string
@@ -312,6 +317,7 @@ function OperationRow({job, cancel, pause, resume}: {
     <div className="operation-row-body">
       <div className="operation-row-title">
         <strong>{titles[job.kind]}</strong>
+        {job.comparison_mode && <span>{job.comparison_mode==='expert'?'Экспертная':'Стандартная'}{job.use_matching_tools?' · инструменты':''}</span>}
         {description && <span>{description}</span>}
       </div>
       <p>{job.error || job.message}</p>
@@ -319,7 +325,8 @@ function OperationRow({job, cancel, pause, resume}: {
         && <ComparisonProgress job={job}/>}
       {canControl && job.checkpoint && <details className="workspace-evidence-details"><summary>Расход и сохранённые ответы</summary><p className="muted">
         Сохранено ответов DeepSeek: {job.checkpoint.saved}.
-        Выполнено платных попыток: {job.checkpoint.requests_attempted}.
+        Выполнено попыток запросов: {job.checkpoint.requests_attempted}.
+        {job.generation_limit != null && ` Лимит генерации: ${job.generation_limit.toLocaleString('ru-RU')} токенов.`}
         {job.checkpoint.uncertain > 0 &&
           ` Запросов с неопределённым результатом: ${job.checkpoint.uncertain}.`}
       </p>
