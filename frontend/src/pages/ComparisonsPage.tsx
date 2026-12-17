@@ -1,5 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react'
 import {useOperations} from '../operations/OperationsPanel'
+import {ComparisonModeControl} from '../components/ComparisonModeControl'
+import type {ComparisonMode} from '../components/ComparisonModeControl'
 import {Link} from 'react-router-dom'
 import {Document, json, request} from '../api/client'
 import type {RequirementStats} from '../api/client'
@@ -9,6 +11,7 @@ export type RunSummary = {
   created_at: string
   is_current: boolean
   test_mode?: boolean
+  comparison_mode?: ComparisonMode|null
   confirmed: number
   stats: Partial<RequirementStats>
 }
@@ -42,6 +45,8 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
+  const [mode,setMode] = useState<ComparisonMode>('standard')
+  const [tools,setTools] = useState(false)
   const [error, setError] = useState('')
   const base = `/projects/${projectId}/comparisons`
 
@@ -130,9 +135,10 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
       }>(`${base}/${id}/source-coverage`)))
       if (audits.some(a => !a.available)) throw new Error('В одной из пар нет исходных фрагментов. Проверьте документы.')
       const unclassified = audits.reduce((sum,a) => sum+a.unclassified_count+(a.tu_source_coverage?.unclassified_count ?? 0),0)
-      if (!window.confirm('Запустить платную сверку '+ids.length+' пар?'+(unclassified ? ' Неклассифицированных фрагментов по парам: '+unclassified+'. Автоматические выводы могут быть ограничены.' : ''))) return
+      if (!window.confirm('Запустить '+(mode==='expert'?'экспертную (повышенный расход)':'стандартную')+' платную сверку '+ids.length+' пар?'+(unclassified ? ' Неклассифицированных фрагментов по парам: '+unclassified+'. Автоматические выводы могут быть ограничены.' : ''))) return
       await start({kind:ids.length === 1 ? 'comparison' : 'comparison_batch',
-        pair_ids:ids,allow_incomplete_sources:unclassified > 0})
+        pair_ids:ids,allow_incomplete_sources:unclassified > 0,
+        comparison_mode:mode,use_matching_tools:mode==='expert' && tools})
     } catch (e) {setError(e instanceof Error ? e.message : String(e))}
     finally {setBusy(false)}
   }
@@ -205,6 +211,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
     {pairs.length > 0 && <details className="panel pilot-fold">
       <summary>Управление созданными сверками ({pairs.length})</summary>
       <p className="workspace-help">Поиск, история, пакетный запуск и удаление пар. Для обычной работы достаточно матрицы.</p>
+      {!approved && waiting.length > 0 && <ComparisonModeControl projectId={projectId} mode={mode} onMode={setMode} tools={tools} onTools={setTools} disabled={busy}/>}
       {!approved && waiting.length > 0 && <button className="secondary" type="button" disabled={busy || waiting.every(pair => runningPairs.has(pair.id))} onClick={() => void runWaiting()}>Запустить ожидающие пары</button>}
       <div className="workspace-toolbar">
         <input type="search" aria-label="Поиск сверок" placeholder="Поиск по документам"
