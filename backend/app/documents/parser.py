@@ -455,6 +455,40 @@ def _native_page_footer(text: str, bbox: list[float], page, page_idx: int) -> bo
             and abs((bbox[0] + bbox[2]) / 2 - page.rect.width / 2) <= page.rect.width * 0.1)
 
 
+def _split_native_numbered_blocks(page, native):
+    """Recover explicit numbered boundaries inside a MuPDF text block.
+
+    Use only exact line reconstruction and original line geometry. Retain
+    all text and leave page-level table warnings unchanged. Do not split
+    bare integers, dates, bullet lists or arbitrary line wraps.
+    """
+    by_box = {tuple(round(float(x), 2) for x in block["bbox"]): block
+              for block in page.get_text("dict", sort=True)["blocks"]
+              if block.get("type") == 0}
+    for text, box in native:
+        block = by_box.get(tuple(box))
+        lines = block.get("lines", []) if block else []
+        literal = ["".join(span["text"] for span in line["spans"]) for line in lines]
+        if len(lines) < 2 or "\n".join(literal).strip() != text:
+            yield text, box
+            continue
+        starts = [0] + [
+            i for i, value in enumerate(literal[1:], 1)
+            if re.match(r"^\s*\d{1,3}(?:\.\d{1,3})+\.[ \t]+\S", value)
+            and abs(lines[i]["bbox"][0] - lines[0]["bbox"][0]) <= 4
+        ] + [len(lines)]
+        if len(starts) == 2:
+            yield text, box
+            continue
+        for left, right in zip(starts, starts[1:]):
+            selected = [line["bbox"] for line in lines[left:right]]
+            bounds = [min(b[0] for b in selected), min(b[1] for b in selected),
+                      max(b[2] for b in selected), max(b[3] for b in selected)]
+            part = "\n".join(literal[left:right]).strip()
+            if part:
+                yield part, [round(float(x), 2) for x in bounds]
+
+
 def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
     blocks: list[ExtractedBlock] = []
     if extension == ".pdf":
@@ -524,7 +558,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                     for line in lines.values()
                                     for previous, current in zip(line, line[1:])))
                 marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous else None
-                for pos, (content, bbox) in enumerate(native):
+                for pos, (content, bbox) in enumerate(_split_native_numbered_blocks(page, native)):
                     # A digital PDF already has text boundaries provided by
                     # MuPDF; we do not modify the original source string.
                     stripped = content.strip()
