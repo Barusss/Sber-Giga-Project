@@ -203,6 +203,10 @@ class TrackedRequirementsLLM:
             )
             return response
 
+    def close(self) -> None:
+        if hasattr(self.model, "close"):
+            self.model.close()
+
     def trace(self) -> dict:
         with self._lock:
             return {
