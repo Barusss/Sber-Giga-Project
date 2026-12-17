@@ -550,26 +550,39 @@ class ZnPFirstAgent:
         except (ValueError, TypeError):
             confidence = 0.0
         params = tool_verify_engineering_params(requirement.text, atom.text)
+        # Whole-clause diagnostics cannot certify a particular proposed
+        # contradiction. The mismatch must be present in its own quote pair.
+        quote_params = tool_verify_engineering_params(tu_quote, znp_quote)
         warnings = list(dict.fromkeys([*(getattr(atom, "warnings", ()) or ()),
                                       *requirement.warnings]))
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
+        tu_scope = "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)])
+        znp_scope = "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)])
         scope_consistent = scope_overlap(requirement.text, atom.text) and not semantic_scope_conflict(
-            "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)]),
-            "\n".join([atom.text, *(str(s.get("text", "")) for s in atom.context_sources)]),
+            tu_scope, znp_scope,
         )
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
+                    or "object_scope_unknown" in quote_params["mismatch_types"]
                     or (required_type and type_status != "match")
                     or not scope_consistent):
                 relation = "partial"
-        if relation == "conflicts" and (parameter_scope_disjoint(requirement.text, atom.text)
-                or operating_mode_conflict(requirement.text, atom.text)
-                or params["comparison_status"] != "mismatch"
-                or (required_type and (type_status == "unknown" or warnings
-                                       or requirement.warnings))):
-            # Semantic opposition may be real, but Python cannot certify it.
-            relation = "partial"
+        if relation == "conflicts":
+            if quote_params["comparison_status"] != "mismatch":
+                warnings.append("conflict_not_supported_by_quote_pair")
+                # Keep the original proposal and its exact evidence for
+                # manual review. A qualitative opposition cannot borrow a
+                # numerical discrepancy elsewhere in the clauses.
+                relation = "partial"
+            elif (parameter_scope_disjoint(tu_scope, znp_scope)
+                    or operating_mode_conflict(tu_scope, znp_scope)
+                    or parameter_scope_disjoint(tu_quote, znp_quote)
+                    or operating_mode_conflict(tu_quote, znp_quote)
+                    or params["comparison_status"] != "mismatch"
+                    or (required_type and (type_status == "unknown" or warnings
+                                           or requirement.warnings))):
+                relation = "partial"
         return {
             "link_id": link_id,
             "atom_id": atom.id,
@@ -590,6 +603,8 @@ class ZnPFirstAgent:
             "search_score": round(float(similarity), 3),
             "reasoning": str(proposal.get("reasoning") or ""),
             "param_check": params,
+            "quote_comparison_status": quote_params["comparison_status"],
+            "quote_mismatch_types": quote_params["mismatch_types"],
             "scope_consistent": scope_consistent,
             "warnings": warnings,
         }
