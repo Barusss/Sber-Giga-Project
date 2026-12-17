@@ -679,14 +679,13 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             <label>Поиск
             <input 
               value={search} 
-              onChange={e => updateQuery({q: e.target.value})} 
-              placeholder="Поиск по коду или названию..." 
+              onChange={e => updateQuery({q: e.target.value})}
+              placeholder="Поиск по коду или названию..."
             /></label>
             <label>Статус
             <select 
               value={statusFilter} 
-              onChange={e => updateQuery({status: e.target.value || null})} 
-              
+              onChange={e => updateQuery({status: e.target.value || null})}
             >
               <option value="">Все статусы</option>
               <option value="active">Действует</option>
