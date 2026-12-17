@@ -65,7 +65,7 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
     if len(valid_items) > 1:
         position = source.casefold().find(first.casefold())
         scope = source[:position].strip() if position > 0 else source
-    uncertain = bool(requirement.warnings)
+    uncertain = bool(unresolved_scope_warnings(requirement))
     obligations = []
     for index, quote in enumerate(valid_items, start=1):
         context = source if len(valid_items) > 1 else quote
@@ -82,13 +82,42 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
     return obligations
 
 
+# Context ambiguity is a semantic question only when the actual governing
+# context is present. Missing parent/section, unverified table geometry,
+# source mapping, OCR and unknown warnings remain hard blockers.
+CONTEXT_REVIEW = "context_scope_requires_review"
+
+
+def unresolved_scope_warnings(clause):
+    warnings = list(clause.warnings)
+    has_context = any(
+        isinstance(source, dict) and source.get("fragment_id")
+        and isinstance(source.get("text"), str) and source["text"].strip()
+        for source in clause.context_sources
+    )
+    if has_context:
+        return [w for w in warnings if w != CONTEXT_REVIEW]
+    return warnings
+
+
+def scope_context_available(requirement, atom):
+    # Both sides must have the context that gave rise to their warning.
+    return all(CONTEXT_REVIEW not in unresolved_scope_warnings(clause)
+               for clause in (requirement, atom))
+
+
 COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного обязательного условия ТУ доказательствами ЗнП.
 Обязательство извлечено непосредственно из ТУ. Доказательства уже проверены
 на существование цитат в исходных документах. Это не означает, что их смысл верен.
 Проверь, что все существенные характеристики, тот же объект, условия,
 исключения, альтернативы, запреты и направления сравнения действительно
 подтверждены. Не смешивай оборудование разных объектов.
-Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
+Если передан context_scope_requires_review, оцени применимость всех
+родительских условий по дословному context_sources обеих сторон.
+object_consistent=true только если область действия и объект действительно
+определены и совпадают; при сомнении false. Сам факт наличия контекста
+не означает соответствия. Частичное выполнение, даже с точной цитатой,
+не является покрытием. Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
 отрывков, укажи все использованные link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
 Возвращай только JSON:
@@ -99,15 +128,19 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 def blocking_coverage_warnings(entry):
     # This warning belongs to the whole-clause parameter check. Coverage
     # independently checks parameters against the individual obligation.
-    # All source, layout, scope and unknown warning types still fail closed.
+    # Context ambiguity with actual source context is decided by Coverage,
+    # not a permanent rejection. Never clear physical/source uncertainty.
     return [warning for warning in entry.get("warnings", [])
-            if warning != "engineering_params_unknown"]
+            if warning != "engineering_params_unknown"
+            and not (warning == CONTEXT_REVIEW
+                     and entry.get("scope_context_available") is True)]
 
 
 def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     return {
         "tu_requirement": {"id": requirement.id, "text": requirement.text,
-                           "context_sources": requirement.context_sources},
+                           "context_sources": requirement.context_sources,
+                           "warnings": requirement.warnings},
         "obligation": obligation.as_dict(),
         "evidence": [{
             "link_id": entry["link_id"],
@@ -165,8 +198,11 @@ GROUP_COVERAGE_PROMPT = """Проверь все обязательные усл
 obligation.id отдельно проверь объект, условия, исключения, альтернативы,
 отрицания, обязательные параметры и направления сравнения. Поле context
 или scope, равное контексту всего ТУ, заменено на ссылку "tu_requirement.text".
-Не переноси подтверждение одного условия на другое. Используй только
-переданные link_id. Если доказательств недостаточно, covered=false;
+Не переноси подтверждение одного условия на другое. При предупреждении
+context_scope_requires_review проверь применимость родительских условий
+по переданному context_sources ТУ и ЗнП. object_consistent=true только
+при установленном совпадении области действия и объекта. Частичное
+выполнение не является покрытием. Используй только переданные link_id. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
 Верни ровно один результат для каждого obligation.id, строго JSON:
 {"results":[{"obligation_id":"...","covered":false,"evidence_ids":[],
@@ -320,6 +356,10 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
             for warning in blocking_coverage_warnings(allowed[key])}),
         "obligation_param_check": obligation_params,
         "obligation_scope_uncertain": obligation.uncertain_scope,
+        "scope_resolved_by_model": complete and (
+            CONTEXT_REVIEW in requirement.warnings
+            or any(CONTEXT_REVIEW in allowed[key].get("warnings", []) for key in chosen)
+        ),
     }
 
 
