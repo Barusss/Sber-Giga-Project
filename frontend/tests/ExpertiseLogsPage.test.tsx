@@ -1,0 +1,88 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { ExpertiseLogsPage } from '../src/pages/ExpertiseLogsPage'
+import { clearDiagnostics } from '../src/debug/diagnostics'
+
+function response(body: unknown): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => body,
+  } as unknown as Response
+}
+
+function renderPage() {
+  return render(<MemoryRouter><ExpertiseLogsPage /></MemoryRouter>)
+}
+
+beforeEach(() => {
+  clearDiagnostics()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+test('shows a friendly message and retry action when the log fails to load', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response([]))
+    return Promise.reject(new TypeError('Failed to fetch'))
+  }))
+  renderPage()
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(
+    'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
+  )
+  expect(screen.getByRole('button', {name: 'Повторить'})).toBeInTheDocument()
+})
+
+test('retry repeats the log request when the user asks', async () => {
+  const user = userEvent.setup()
+  let logRequests = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response([]))
+    logRequests++
+    return Promise.reject(new TypeError('Failed to fetch'))
+  }))
+  renderPage()
+  await screen.findByRole('alert')
+  expect(logRequests).toBe(1)
+  await user.click(screen.getByRole('button', {name: 'Повторить'}))
+  await waitFor(() => expect(logRequests).toBeGreaterThanOrEqual(2))
+  expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось связаться с сервером.')
+})
+
+test('call detail failure stays separate from the list error', async () => {
+  const user = userEvent.setup()
+  const run = {
+    run_id: 'run1', timestamp: '2026-12-17T10:00:00Z', operation_kind: 'comparison', capture_payloads: false,
+  }
+  const call = {
+    call_id: 'c1', timestamp: '2026-12-17T10:00:01Z', phase: 'matching', service: 'DeepSeek',
+    status: 'success', elapsed_ms: 100, prompt_tokens: 10, completion_tokens: 5, total_tokens: 15, events: 2,
+  }
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response([]))
+    if (url.includes('/calls/c1')) return Promise.reject(new TypeError('Failed to fetch'))
+    if (url.includes('/calls?')) return Promise.resolve(response({items: [call], next_offset: null}))
+    if (url.includes('/expertise-logs/')) {
+      return Promise.resolve(response({items: [run], next_offset: null, enabled: true, payloads_enabled: false}))
+    }
+    return Promise.resolve(response({}))
+  }))
+  renderPage()
+  const openButton = await screen.findByRole('button', {name: 'Открыть'})
+  await user.click(openButton)
+  expect(await screen.findByText('Запрос и ответ')).toBeInTheDocument()
+  expect(await screen.findByText(
+    'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
+  )).toBeInTheDocument()
+  expect(screen.getByRole('table')).toBeInTheDocument()
+  expect(screen.queryByRole('button', {name: 'Повторить'})).not.toBeInTheDocument()
+})

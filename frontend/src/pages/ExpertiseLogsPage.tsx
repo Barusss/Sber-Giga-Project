@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
 import {Project, request} from '../api/client'
 import {phaseLabel,reasonLabel} from '../components/uiLabels'
+import {ErrorMessage} from '../components/ErrorMessage'
 import './expertise-logs.css'
 
 type Run = {run_id:string; timestamp:string; operation_kind?:string; job_id?:string; document_id?:string; capture_payloads:boolean}
@@ -220,7 +221,7 @@ export function ExpertiseLogsPage() {
   const [serviceFilter,setServiceFilter] = useState('')
   const [search,setSearch] = useState('')
   const [revision,setRevision] = useState(0)
-  const [error,setError] = useState('')
+  const [error,setError] = useState<unknown>(null)
   const [detailError,setDetailError] = useState('')
   const detailRef = useRef<HTMLElement|null>(null)
   const base = project ? '/expertise-logs/'+encodeURIComponent(project) : ''
@@ -232,35 +233,35 @@ export function ExpertiseLogsPage() {
       if(!active)return
       setProjects(items)
       setProject(prev=>prev || items[0]?.id || 'registry')
-    }).catch(e=>{if(active)setError(errorText(e))})
+    }).catch(e=>{if(active)setError(e)})
     return ()=>{active=false}
   },[])
   useEffect(()=>{
     if(!base)return
     let active=true
-    setError('');setRuns(null)
+    setError(null);setRuns(null)
     request<RunPage>(base+'?offset='+runOffset+'&limit=50').then(page=>{
       if(!active)return
       setRuns(page)
       setRunId(prev=>page.items.some(r=>r.run_id===prev) ? prev : page.items[0]?.run_id ?? '')
-    }).catch(e=>{if(active)setError(errorText(e))})
+    }).catch(e=>{if(active)setError(e)})
     return ()=>{active=false}
   },[base,runOffset,revision])
   useEffect(()=>{
     if(!base || !runId)return
     let active=true
-    setError('')
+    setError(null)
     if(tab==='calls'){
       setCalls(null)
       const query = new URLSearchParams({offset:String(offset),limit:'100'})
       if(statusFilter)query.set('status',statusFilter)
       if(serviceFilter)query.set('service',serviceFilter)
       request<Page<Call>>(base+'/'+runId+'/calls?'+query).then(page=>{if(active)setCalls(page)})
-        .catch(e=>{if(active)setError(errorText(e))})
+        .catch(e=>{if(active)setError(e)})
     }else{
       setTimeline(null)
       request<Page<Event>>(base+'/'+runId+'/events?offset='+offset+'&limit=200')
-        .then(page=>{if(active)setTimeline(page)}).catch(e=>{if(active)setError(errorText(e))})
+        .then(page=>{if(active)setTimeline(page)}).catch(e=>{if(active)setError(e)})
     }
     return ()=>{active=false}
   },[base,runId,tab,offset,revision,statusFilter,serviceFilter])
@@ -299,7 +300,7 @@ export function ExpertiseLogsPage() {
       <div><h1>Журнал операций</h1><p>Запросы DeepSeek и Росстандарта, этапы обработки, ошибки и сохранённые ответы.</p></div>
       <button className="secondary" onClick={()=>setRevision(n=>n+1)}>Обновить</button>
     </div>
-    {error && <p className="error" role="alert">{error}</p>}
+    {error != null && <ErrorMessage error={error} onRetry={()=>setRevision(n=>n+1)}/>}
     <section className="panel log-controls">
       <label>Проект или реестр
         <select value={project} onChange={e=>selectProject(e.target.value)}>
