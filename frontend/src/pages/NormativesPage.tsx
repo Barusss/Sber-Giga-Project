@@ -5,6 +5,8 @@ import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
 import {Skeleton} from '../components/Skeleton'
 import {useOptionalOperations} from '../operations/OperationsPanel'
+import {NormativeStepper} from './NormativeStepper'
+import {normativeStep} from './normativeProgress'
 
 type CheckedStandard = {
   code: string
@@ -147,6 +149,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const checking = isChecking || !!liveCheck
   const currentReferences = references?.document_id === selectedDocId && !extracting ? references : null
   const canCheckDocument = !!currentReferences?.codes.length
+  const step = normativeStep({selectedDocId, extracting, checking, references: currentReferences, report})
 
   useEffect(() => {
     setReferences(null)
@@ -469,7 +472,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
           </select></label>
         </div>
 
-        <p className="workspace-help"><strong>Шаг 1.</strong> Извлеките нормативные ссылки из выбранного документа с помощью ИИ. Если ссылки уже извлечены, переходите к проверке.</p>
+        <NormativeStepper step={step} progress={checkProgress}/>
         <div className="normative-actions">
           <button 
             onClick={handleExtract} 
@@ -479,7 +482,6 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             {extracting ? 'Извлекаем...' : '1. Извлечь нормативные ссылки'}
           </button>
         </div>
-        <p className="workspace-help"><strong>Шаг 2.</strong> Проверьте нормативы, найденные именно в выбранном файле. Общий реестр и другие документы не проверяются. Для актуальной проверки нажмите кнопку внутри списка найденных нормативов.</p>
         {selectedDocId && <div className="workspace-analysis-note">
           <strong>Нормативы выбранного файла</strong>
           <p>{documents.find(d => d.id === selectedDocId)?.filename || 'Выбранный документ'}</p>

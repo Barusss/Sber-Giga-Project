@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -42,6 +42,54 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+})
+
+test('shows document selection as the current normative step before a document is chosen', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  await screen.findByRole('heading', {name: 'Реестр пока пуст', level: 3})
+  const stepper = screen.getByRole('list', {name: 'Этапы проверки нормативов'})
+  const current = within(stepper).getAllByRole('listitem')
+    .filter(item => item.getAttribute('aria-current') === 'step')
+  expect(current).toHaveLength(1)
+  expect(current[0]).toHaveTextContent('Выбор документа')
+})
+
+test('advances normative stepper to check after selecting a document with extracted references', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) return Promise.resolve(response(200, [{id: 'p1', name: 'Проект A'}]))
+    if (url.includes('/projects/p1/documents')) {
+      return Promise.resolve(response(200, [{
+        id: 'd1', project_id: 'p1', kind: 'znp', filename: 'znp.docx', created_at: '2026-10-21T10:00:00Z',
+      }]))
+    }
+    if (url.includes('/documents/d1/normative-references')) {
+      return Promise.resolve(response(200, {
+        document_id: 'd1', codes: ['ГОСТ 1'], official_codes: ['ГОСТ 1'],
+      }))
+    }
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  await screen.findByRole('option', {name: 'Проект A'})
+  fireEvent.change(screen.getByLabelText('Проект'), {target: {value: 'p1'}})
+  await screen.findByRole('option', {name: 'znp.docx'})
+  fireEvent.change(screen.getByLabelText('Документ'), {target: {value: 'd1'}})
+  await waitFor(() => {
+    const stepper = screen.getByRole('list', {name: 'Этапы проверки нормативов'})
+    const current = within(stepper).getAllByRole('listitem')
+      .find(item => item.getAttribute('aria-current') === 'step')
+    expect(current).toHaveTextContent('Проверка в Росстандарте')
+  })
+  expect(screen.queryByText(/Шаг 1\./)).not.toBeInTheDocument()
+  expect(screen.queryByText(/Шаг 2\./)).not.toBeInTheDocument()
 })
 
 test('shows registry load error inside the saved registry card', async () => {
