@@ -658,6 +658,17 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .pilot-atom-heading { align-items:flex-start; }
 }
 
+.normative-stepper { list-style:none; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; margin:0 0 18px; padding:0; }
+.normative-stepper li { display:grid; grid-template-columns:26px minmax(0,1fr); align-items:center; gap:4px 9px; padding:10px 12px; border:1px solid var(--ui-line); border-radius:7px; background:#fff; color:var(--ui-muted); min-width:0; }
+.normative-step-number { grid-row:1; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:50%; background:#eef2f5; color:#6f8494; font-size:12px; font-weight:700; }
+.normative-step-label { font-size:13px; font-weight:620; line-height:1.35; }
+.normative-stepper li[data-state="done"] { color:#315c72; border-color:#cfe3ec; background:#f3f9fc; }
+.normative-stepper li[data-state="done"] .normative-step-number { background:#dff0f7; color:#087fae; }
+.normative-stepper li[data-state="current"] { color:#144a64; border-color:#8fcbe2; background:#eaf7fc; box-shadow:0 0 0 1px #8fcbe2 inset; }
+.normative-stepper li[data-state="current"] .normative-step-number { background:#0b94c4; color:#fff; }
+.normative-stepper small { grid-column:2; font-size:12px; color:#3d6a82; }
+@media (max-width:760px) { .normative-stepper { grid-template-columns:1fr; } }
+
 .onboarding-steps { padding:14px 16px; margin-bottom:16px; }
 .onboarding-steps ol { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
 .onboarding-steps li { display:flex; align-items:center; gap:8px; min-width:0; font-size:13px; color:var(--ui-text); }
