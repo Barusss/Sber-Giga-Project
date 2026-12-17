@@ -626,10 +626,25 @@ CONFLICT_PROMPT = """Независимая проверка возможных 
 """
 
 
+def conflict_payload(requirement, batch, *, fragments=None, range_documents=None):
+    payload = {
+        "requirement": {"id": requirement.id, "text": requirement.text,
+                        "context_sources": requirement.context_sources},
+        "candidates": [dict(row) for row in batch],
+    }
+    catalog = {}
+    if range_documents:
+        from app.requirements.evidence_ranges import add_review_catalog
+        catalog = add_review_catalog(payload, requirement, batch, fragments or {},
+                                     range_documents, candidate_field="candidates",
+                                     requirement_field="requirement")
+    return payload, catalog
+
+
 def assess_conflicts(
     requirement: TURequirement, candidates: list[dict[str, Any]], ai: Any,
     *,
-    batch_size: int = 8,
+    batch_size: int = 8, fragments=None, range_documents=None,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
     from app.requirements.tools import tool_verify_engineering_params
@@ -640,15 +655,15 @@ def assess_conflicts(
     calls = 0
     for i in range(0, len(candidates), batch_size):
         batch = candidates[i:i + batch_size]
-        payload = {
-            "requirement": {"id": requirement.id, "text": requirement.text,
-                            "context_sources": requirement.context_sources},
-            "candidates": batch,
-        }
+        from app.requirements.evidence_ranges import (
+            REVIEW_RANGE_PROMPT, resolve_review_proposals, resolve_pair, public_range,
+        )
+        payload, catalog = conflict_payload(requirement, batch, fragments=fragments,
+                                            range_documents=range_documents)
         calls += 1
         try:
             response = ai.complete_json(
-                system_prompt=CONFLICT_PROMPT,
+                system_prompt=CONFLICT_PROMPT + (REVIEW_RANGE_PROMPT if range_documents else ""),
                 user_prompt=json.dumps(payload, ensure_ascii=False),
             )
         except Exception as exc:
@@ -673,6 +688,8 @@ def assess_conflicts(
             errors.extend({"atom_id": key, "reason": "Invalid or ambiguous audit candidate ID"}
                           for key in by_id)
             continue
+        if range_documents:
+            response = resolve_review_proposals(response, "conflicts", requirement, batch, catalog)
         seen = set()
         for suggestion in response["conflicts"]:
             if not isinstance(suggestion, dict):
@@ -683,6 +700,11 @@ def assess_conflicts(
                 continue
             seen.add(key)
             tu_quote, znp_quote = suggestion.get("tu_quote"), suggestion.get("znp_quote")
+            ranges = resolve_pair(suggestion, requirement, candidate, fragments or {},
+                                  (range_documents or {}).get("znp"))
+            if "_resolved_ranges" in suggestion and ranges is None:
+                uncertain.append(key)
+                continue
             if not isinstance(tu_quote, str) or not isinstance(znp_quote, str) or not _quote_in_text(requirement.text, tu_quote) or not _quote_in_text(candidate["text"], znp_quote) or not tu_quote.strip() or not znp_quote.strip():
                 uncertain.append(key)
                 continue
@@ -707,7 +729,9 @@ def assess_conflicts(
             if sources and resolved is None:
                 uncertain.append(key)
                 continue
-            if resolved is None:
+            if ranges:
+                fragment_id, page = ranges[1].fragment_id, ranges[1].page
+            elif resolved is None:
                 raw = candidate["text"]
                 if not _quote_in_text(raw, znp_quote):
                     uncertain.append(key)
@@ -743,6 +767,9 @@ def assess_conflicts(
                 "fragment_id": fragment_id, "page": page,
                 "tu_quote": tu_quote, "quote": znp_quote,
                 "relation": "conflicts",
+                **({"evidence_ranges": [public_range(entry) for entry in ranges],
+                    "tu_fragment_id": ranges[0].fragment_id, "tu_page": ranges[0].page}
+                   if ranges else {}),
                 "reasoning": str(suggestion.get("reasoning") or "")[:500],
                 "param_check": {"mismatches": quote_params["mismatches"],
                                 "comparison_status": quote_params["comparison_status"]},
