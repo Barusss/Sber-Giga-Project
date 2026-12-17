@@ -986,17 +986,12 @@ class ZnPFirstAgent:
                 structural_rejections = sum(count for key, count in rejected.items()
                                             if key not in {"structural_metadata_not_obligation",
                                                            "insufficient_obligation_evidence"})
-                if (structural_rejections if self.grouped_matching else sum(rejected.values())) >= 12 and accepted_total == 0:
-                    stopped_due_to_invalid_evidence = True
-                    model_available = False
-                    model_error = (
-                        "Остановлена платная проверка: модель вернула 12 или более "
-                        "связей без проверяемых исходных цитат."
-                    )
-                    atom_trace["steps"].append({
-                        "tool": "invalid_response", "reason": model_error,
-                    })
-                    break
+                # A bad evidence proposal is not a provider failure. In a
+                # parallel wave later rows may contain valid evidence.
+                # Retain the diagnostic; do not disable Coverage or Targeted.
+                if structural_rejections >= 12 and accepted_total == 0:
+                    diagnostics.record("matching.invalid_evidence_threshold",
+                                       atom_index=number, rejected=structural_rejections)
                 # Do not burn through later candidate pages unless the model
                 # explicitly requests them. An empty links[] is a valid answer.
                 if not page["has_more"] or not reply.get("search_more", False):
