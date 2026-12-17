@@ -3,10 +3,34 @@ from fastapi import HTTPException
 from pydantic import SecretStr
 import pytest
 import secrets
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 
 from app.admin.access import require_admin
 from app.admin.health import build_admin_health
 from app.core.config import Settings, settings
+from app.core.db import Base
+
+
+@pytest.fixture
+def make_health_db():
+    engines = []
+    def create(*, with_migrations=True):
+        engine = create_engine("sqlite+pysqlite:///:memory:")
+        Base.metadata.create_all(engine)
+        if with_migrations:
+            with engine.begin() as connection:
+                connection.execute(text(
+                    "CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"
+                ))
+                connection.execute(text(
+                    "INSERT INTO alembic_version (version_num) VALUES ('0015')"
+                ))
+        engines.append(engine)
+        return sessionmaker(bind=engine)()
+    yield create
+    for engine in engines:
+        engine.dispose()
 
 
 @pytest.fixture
@@ -108,24 +132,39 @@ def test_existing_health_and_projects_remain_available(client, admin_access):
     assert isinstance(projects.json(), list)
 
 
-def test_build_admin_health_reports_backend_status(admin_access, monkeypatch):
+def test_build_admin_health_reports_backend_status(admin_access, make_health_db, monkeypatch):
     admin_access(git_sha="abc123")
     monkeypatch.delenv("VCS_REF", raising=False)
-    result = build_admin_health(None)
+    result = build_admin_health(make_health_db())
     assert result["backend"] == {"status": "ok", "git_sha": "abc123"}
 
 
-def test_build_admin_health_prefers_vcs_ref_environment(admin_access, monkeypatch):
+def test_build_admin_health_prefers_vcs_ref_environment(admin_access, make_health_db, monkeypatch):
     admin_access(git_sha="abc123")
     monkeypatch.setenv("VCS_REF", "deadbeef")
-    assert build_admin_health(None)["backend"]["git_sha"] == "deadbeef"
+    assert build_admin_health(make_health_db())["backend"]["git_sha"] == "deadbeef"
 
 
-def test_build_admin_health_does_not_expose_secrets(admin_access, monkeypatch):
+def test_build_admin_health_does_not_expose_secrets(admin_access, make_health_db, monkeypatch):
     admin_access(token="very-secret-admin-token")
     monkeypatch.delenv("VCS_REF", raising=False)
-    result = build_admin_health(None)
-    text = repr(result)
-    assert "very-secret-admin-token" not in text
-    assert "database_url" not in text
-    assert "deepseek_api_key" not in text
+    result = build_admin_health(make_health_db())
+    payload = repr(result)
+    assert "very-secret-admin-token" not in payload
+    assert "database_url" not in payload
+    assert "deepseek_api_key" not in payload
+
+
+def test_build_admin_health_reports_database_migration(admin_access, make_health_db):
+    admin_access()
+    result = build_admin_health(make_health_db())
+    assert result["database"] == {"status": "ok", "migration": "0015"}
+    assert result["status"] == "ok"
+
+
+def test_build_admin_health_marks_degraded_without_migration_table(admin_access, make_health_db):
+    admin_access()
+    db = make_health_db(with_migrations=False)
+    result = build_admin_health(db)
+    assert result["database"] == {"status": "error", "migration": None}
+    assert result["status"] == "degraded"
