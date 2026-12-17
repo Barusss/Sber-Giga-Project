@@ -831,3 +831,52 @@ def test_pdf_warning_does_not_spread_to_unrelated_verified_source(tmp_path):
     document.extraction_version = "text-v3"
     assert all("table_structure_unverified" in row.warnings
                for row in atomize_document(document, [clean, ambiguous]))
+
+def test_native_pdf_numbered_lines_split_without_losing_literal_text():
+    import fitz
+    pdf = fitz.open()
+    page = pdf.new_page()
+    content = "1.1. Install the transformer.\n1.2. Install the circuit breaker.\nKeep the original condition."
+    page.insert_text((40, 70), content)
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert len(blocks) == 2
+    assert "\n".join(b.text for b in blocks) == content
+    assert blocks[0].bbox[3] <= blocks[1].bbox[1]
+    assert all(b.container_id is None for b in blocks)
+
+
+def test_margin_decoration_does_not_poison_plain_prose_but_body_grid_does():
+    import fitz
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((40, 100), "1.1. Install a transformer with 10 MVA.")
+    page.draw_line((40, 30), (500, 30))
+    page.draw_line((40, 810), (500, 810))
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert all(b.container_id is None for b in blocks)
+    page.draw_line((40, 150), (500, 150))
+    assert all(b.container_id for b in extract_blocks(pdf.tobytes(), ".pdf"))
+
+
+def test_repeated_page_headers_are_retained_as_furniture_not_obligations():
+    import fitz
+    pdf = fitz.open()
+    for i in range(3):
+        page = pdf.new_page()
+        page.insert_text((40, 25), "Engineering design documentation")
+        page.insert_text((40, 100), f"1.{i+1}. Install the corresponding device.")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert sum(b.block_type == "page_furniture" for b in blocks) == 3
+    assert sum("Install" in b.text for b in blocks if b.block_type != "page_furniture") == 3
+
+
+def test_separate_numbered_tu_children_preserve_original_source_and_parent_scope():
+    heading = fragment("h", 0, "1. Оборудование", block_type="heading")
+    parent = fragment("parent", 1, "1.1. Только при наличии резервного питания.")
+    child = fragment("child", 2, "1.1.1. Установить трансформатор 10 МВА.")
+    rows = atomize_fragments("doc", [heading, parent, child],
+                             merge_numbered_children=False)
+    assert len(rows) == 2
+    assert rows[1].text == child.text
+    assert any(s.fragment_id == parent.id for s in rows[1].context_sources)
+    assert "context_scope_requires_review" in rows[1].warnings
