@@ -6,11 +6,14 @@ The resumable cumulative token budget lives in OperationJob.params separately.
 """
 from app.core.config import settings
 
+# Bump if any request-producing contract changes. Never silently replay a
+# saved operation under incompatible prompts or dispatch rules.
 PROFILE_VERSION = 1
 PINNED_FIELDS = (
     "deepseek_model", "deepseek_thinking", "deepseek_max_tokens",
     "deepseek_timeout_seconds", "deepseek_connect_attempts", "requirements_llm_max_calls",
     "requirements_llm_parallelism", "requirements_grouped_context_tokens",
+    "requirements_grouped_output_target",
     "requirements_llm_atomization_calls", "requirements_semantic_atomization_enabled",
     "requirements_source_recovery_enabled", "requirements_llm_source_recovery_calls",
 )
@@ -23,6 +26,7 @@ def new_profile(mode="standard", *, use_tools=False):
     config["deepseek_thinking"] = "enabled" if mode == "expert" else "disabled"
     config["deepseek_connect_attempts"] = 1
     if mode == "expert":
+        config["requirements_grouped_output_target"] = settings.grouped_output_target
         config["deepseek_max_tokens"] = settings.requirements_expert_max_tokens
         config["deepseek_timeout_seconds"] = max(settings.deepseek_timeout_seconds,
                                                  settings.requirements_expert_timeout_seconds)
