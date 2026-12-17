@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 import { CreateProjectDialog } from '../src/pages/CreateProjectDialog'
@@ -19,6 +19,32 @@ afterEach(() => {
 test('disables submit while the project name is empty', () => {
   render(<CreateProjectDialog onClose={vi.fn()} onCreated={vi.fn()} />)
   expect(screen.getByRole('button', {name: 'Создать и открыть'})).toBeDisabled()
+})
+
+test('focuses the project name input when opened', () => {
+  render(<CreateProjectDialog onClose={vi.fn()} onCreated={vi.fn()} />)
+  expect(screen.getByLabelText('Название проекта')).toHaveFocus()
+})
+
+test('does not allow closing while project creation is in flight', async () => {
+  const user = userEvent.setup()
+  let resolveCreate: (value: Response) => void = () => undefined
+  const pending = new Promise<Response>(resolve => { resolveCreate = resolve })
+  vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending))
+  const onClose = vi.fn()
+  const onCreated = vi.fn()
+  render(<CreateProjectDialog onClose={onClose} onCreated={onCreated} />)
+  await user.type(screen.getByLabelText('Название проекта'), 'Проект')
+  await user.click(screen.getByRole('button', {name: 'Создать и открыть'}))
+  const closeButton = screen.getByRole('button', {name: 'Закрыть окно'})
+  expect(closeButton).toBeDisabled()
+  fireEvent.click(closeButton)
+  fireEvent(screen.getByRole('dialog'), new Event('cancel', {cancelable: true}))
+  expect(onClose).not.toHaveBeenCalled()
+  resolveCreate(response(201, {
+    id: 'p1', name: 'Проект', state: 'draft', created_at: '2026-10-21T10:00:00Z',
+  }))
+  await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1))
 })
 
 test('sends a trimmed project name and calls onCreated', async () => {

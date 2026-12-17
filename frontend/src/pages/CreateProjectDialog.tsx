@@ -13,6 +13,7 @@ export function CreateProjectDialog({onClose, onCreated}: CreateProjectDialogPro
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const submitting = useRef(false)
+  const nameRef = useRef<HTMLInputElement>(null)
 
   async function create(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -32,11 +33,12 @@ export function CreateProjectDialog({onClose, onCreated}: CreateProjectDialogPro
   }
 
   return (
-    <Modal title="Новый проект" onClose={onClose}>
+    <Modal title="Новый проект" onClose={onClose}
+      initialFocusRef={nameRef} dismissible={!creating}>
       {error != null && <ErrorMessage error={error} />}
       <form onSubmit={create} className="workspace-create-form">
         <label>Название проекта
-          <input autoFocus required maxLength={180} value={name} placeholder="Название проекта"
+          <input ref={nameRef} required maxLength={180} value={name} placeholder="Название проекта"
             onChange={e => setName(e.target.value)}/>
         </label>
         <button disabled={creating || !name.trim()} type="submit">
