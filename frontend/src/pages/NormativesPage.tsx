@@ -730,11 +730,21 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         )}
         
         {!items.length && registryError == null && !registryLoading && (
-          <EmptyState
-            headingLevel={3}
-            title="Реестр пока пуст"
-            description="Добавьте норматив вручную или извлеките ссылки из документа."
-          />
+          (search.trim() || statusFilter) ? (
+            <EmptyState
+              headingLevel={3}
+              title="Нормативы по текущему фильтру не найдены"
+              description="Измените поисковый запрос или выберите другой статус."
+              action={<button type="button" className="secondary"
+                onClick={() => { setSearch(''); setStatusFilter('') }}>Сбросить фильтры</button>}
+            />
+          ) : (
+            <EmptyState
+              headingLevel={3}
+              title="Реестр пока пуст"
+              description="Добавьте норматив вручную или извлеките ссылки из документа."
+            />
+          )
         )}
       </section>
       </>}

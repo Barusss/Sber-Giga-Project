@@ -133,3 +133,46 @@ test('shows an empty state when the saved registry is empty', async () => {
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(screen.getAllByRole('button', {name: /Извлечь/})).toHaveLength(1)
 })
+
+test('shows filter empty state and resets registry filters', async () => {
+  const user = userEvent.setup()
+  const normative = {
+    id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+  }
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      const hasFilters = new URL(url).searchParams.toString().length > 0
+      return Promise.resolve(response(200, hasFilters ? [] : [normative]))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+
+  const searchInput = screen.getByPlaceholderText('Поиск по коду или названию...')
+  const statusSelect = screen.getByLabelText('Статус')
+  fireEvent.change(searchInput, {target: {value: 'ГОСТ'}})
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2))
+  expect(await screen.findByRole('heading', {
+    name: 'Нормативы по текущему фильтру не найдены', level: 3,
+  })).toBeInTheDocument()
+  expect(screen.getByText('Измените поисковый запрос или выберите другой статус.')).toBeInTheDocument()
+
+  fireEvent.change(statusSelect, {target: {value: 'obsolete'}})
+  await waitFor(() => {
+    const params = new URL(calls[calls.length - 1]).searchParams
+    expect(params.get('status')).toBe('obsolete')
+  })
+  await screen.findByRole('heading', {name: 'Нормативы по текущему фильтру не найдены', level: 3})
+
+  await user.click(screen.getByRole('button', {name: 'Сбросить фильтры'}))
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  expect(searchInput).toHaveValue('')
+  expect(statusSelect).toHaveValue('')
+  const lastParams = new URL(calls[calls.length - 1]).searchParams
+  expect(lastParams.toString()).toBe('')
+})
