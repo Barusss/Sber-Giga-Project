@@ -228,6 +228,50 @@ test('treats unknown project status query as all', async () => {
   expect(screen.getByRole('searchbox', {name: 'Поиск по проектам'})).toBeInTheDocument()
 })
 
+test('restores project sort from URL', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p2', name: 'Бета', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+    {id: 'p1', name: 'Альфа', state: 'draft', created_at: '2026-10-22T10:00:00Z'},
+    {id: 'p3', name: 'Гамма', state: 'draft', created_at: '2026-10-20T10:00:00Z'},
+  ])))
+  renderProjectsAt('/?sort=name_asc')
+  expect(screen.getByRole('combobox', {name: 'Сортировка проектов'})).toHaveValue('name_asc')
+  expect(await screen.findByText('Альфа')).toBeInTheDocument()
+  expect(projectNames()).toEqual(['Альфа', 'Бета', 'Гамма'])
+})
+
+test('updates URL when project sort changes and removes default value', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjectsAt('/')
+  await screen.findByText('Проект A')
+  const sortSelect = screen.getByRole('combobox', {name: 'Сортировка проектов'})
+
+  fireEvent.change(sortSelect, {target: {value: 'created_asc'}})
+  expect(currentSearchParams().get('sort')).toBe('created_asc')
+
+  fireEvent.change(sortSelect, {target: {value: 'created_desc'}})
+  expect(currentSearchParams().has('sort')).toBe(false)
+})
+
+test('restores combined project filters from URL without overwriting each other', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p2', name: 'Альфа новый', state: 'draft', created_at: '2026-10-22T10:00:00Z'},
+    {id: 'p1', name: 'Альфа старый', state: 'draft', created_at: '2026-10-20T10:00:00Z'},
+    {id: 'p3', name: 'Бета', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+  ])))
+  renderProjectsAt('/?q=Альфа&status=draft&sort=created_asc')
+  expect(screen.getByRole('searchbox', {name: 'Поиск по проектам'})).toHaveValue('Альфа')
+  expect(screen.getByLabelText('Статус проекта')).toHaveValue('draft')
+  expect(screen.getByRole('combobox', {name: 'Сортировка проектов'})).toHaveValue('created_asc')
+  expect(await screen.findByText('Альфа старый')).toBeInTheDocument()
+  expect(projectNames()).toEqual(['Альфа старый', 'Альфа новый'])
+
+  fireEvent.change(screen.getByRole('combobox', {name: 'Сортировка проектов'}), {target: {value: 'name_desc'}})
+  expect(currentSearchParams().get('q')).toBe('Альфа')
+  expect(currentSearchParams().get('status')).toBe('draft')
+  expect(currentSearchParams().get('sort')).toBe('name_desc')
+})
+
 test('shows onboarding empty state when there are no projects', async () => {
   const user = userEvent.setup()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

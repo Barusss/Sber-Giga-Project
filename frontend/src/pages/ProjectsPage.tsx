@@ -14,9 +14,11 @@ export function ProjectsPage() {
   const search = searchParams.get('q') ?? ''
   const rawStatus = searchParams.get('status')
   const status: 'all'|'draft'|'approved' = rawStatus === 'draft' || rawStatus === 'approved' ? rawStatus : 'all'
+  const rawSort = searchParams.get('sort')
+  const sort: ProjectSort = rawSort === 'created_asc' || rawSort === 'name_asc' || rawSort === 'name_desc'
+    ? rawSort : 'created_desc'
   const [items, setItems] = useState<Project[]>([])
   const [name, setName] = useState('')
-  const [sort, setSort] = useState<ProjectSort>('created_desc')
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<unknown>(null)
@@ -116,7 +118,7 @@ export function ProjectsPage() {
           <option value="approved">Утверждены</option>
         </select>
         <select value={sort} aria-label="Сортировка проектов"
-          onChange={e => setSort(e.target.value as ProjectSort)}>
+          onChange={e => updateQuery({sort: e.target.value === 'created_desc' ? null : e.target.value})}>
           <option value="created_desc">Сначала новые</option>
           <option value="created_asc">Сначала старые</option>
           <option value="name_asc">По названию А–Я</option>
