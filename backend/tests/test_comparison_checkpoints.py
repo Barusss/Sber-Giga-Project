@@ -838,3 +838,64 @@ def test_generation_increase_does_not_bypass_uncertain_old_request(database):
         CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
             system_prompt="unknown", user_prompt=payload)
     assert fake.calls == 1
+
+def test_authorized_uncertain_retry_uses_increased_limit_and_keeps_old_reservation(database):
+    from app.ai.deepseek import DeepSeekAPIError
+    from app.core.config import Settings
+    from app.requirements.checkpoints import ComparisonTokenBudget
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000)
+        def __init__(self):
+            self.calls = []
+        def last_usage_total(self):
+            return None if len(self.calls) == 1 else 100
+        def complete_json(self, *, system_prompt, user_prompt, max_tokens=None):
+            self.calls.append(max_tokens or self.config.deepseek_max_tokens)
+            if len(self.calls) == 1:
+                raise DeepSeekAPIError("timeout")
+            return {"links": []}
+
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    def call():
+        return CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="compare", user_prompt=payload)
+    with pytest.raises(ComparisonInterrupted):
+        call()
+    old_reserved = checkpoint_counts(job_id, Factory)["tokens_uncertain"]
+    assert old_reserved > 48000
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000],
+                      "retry_uncertain": True, "llm_token_budget": old_reserved + 1}
+        db.commit()
+    with pytest.raises(ComparisonTokenBudget):
+        call()
+    with Factory() as db:
+        assert db.scalar(select(ComparisonLLMCheckpoint)).status == "failed"
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": 2000000}
+        db.commit()
+    assert call() == {"links": []}
+    with Factory() as db:
+        rows = db.scalars(select(ComparisonLLMCheckpoint)).all()
+        assert {row.status for row in rows} == {"superseded", "succeeded"}
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "retry_uncertain": False}
+        db.commit()
+    assert call() == {"links": []}
+    assert fake.calls == [48000, 64000]
+    counts = checkpoint_counts(job_id, Factory)
+    assert counts["tokens_uncertain"] == old_reserved
+    assert counts["tokens_used"] == 100
+    assert counts["requests_attempted"] == 2
+    assert counts["uncertain"] == 0
+    assert counts["saved"] == 1
