@@ -630,10 +630,10 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                         abs(box[0] - line_boxes[0][0]) <= 4 for box in line_boxes)
                     separate_lines = all(current[1] >= previous[3] - 1
                                          for previous, current in zip(line_boxes, line_boxes[1:]))
-                    ambiguous = (page_ambiguous or not aligned or not separate_lines
-                                 or any(current[0] - previous[2] > 12
-                                        for line in lines.values()
-                                        for previous, current in zip(line, line[1:])))
+                    interior_gap = any(current[0] - previous[2] > 12
+                                       for line in lines.values()
+                                       for previous, current in zip(line, line[1:]))
+                    ambiguous = page_ambiguous or not aligned or not separate_lines or interior_gap
                     marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
                     level = None
                     if not is_furniture:
@@ -647,6 +647,11 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                 level = _numbered_heading_before_child(stripped, following)
                     if level:
                         block_type = "heading"
+                        # A proven multiline heading can be centered or
+                        # indented. Its alignment is not table geometry.
+                        # Preserve real grid/column/image uncertainty.
+                        if not page_ambiguous and separate_lines and not interior_gap:
+                            marker = None
                         sections[level] = stripped
                         for other in list(sections):
                             if other > level:
