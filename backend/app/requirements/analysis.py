@@ -403,6 +403,7 @@ def _analyze_test_subset(
     Restrict source inputs BEFORE DeepSeek atomization. Keep every child atom
     of those ten source clauses so splitting cannot silently drop evidence.
     """
+    config = getattr(agent.ai, "config", settings)
     selected_tu = select_technical_preview(tu_raw, limit=10)
     diagnostics.record(
         "comparison.preview_selected", tu_count=len(selected_tu),
@@ -433,10 +434,10 @@ def _analyze_test_subset(
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
     override = getattr(agent, "grouped_matching_override", None)
-    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+    agent.grouped_matching = (config.requirements_grouped_matching_enabled
                               if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
-        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+        config.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
@@ -453,15 +454,15 @@ def _analyze_test_subset(
     coverage_budget = min(30, max(16, expected_obligations * 2))
     ledger = TrackedRequirementsLLM(
         agent.ai,
-        max_calls=min(55, settings.requirements_llm_max_calls),
-        atomization_limit=min(7, settings.requirements_llm_atomization_calls),
+        max_calls=min(55, config.requirements_llm_max_calls),
+        atomization_limit=min(7, config.requirements_llm_atomization_calls),
         matching_limit=20,
         coverage_limit=coverage_budget,
         targeted_limit=0,
         contradictions_limit=3,
     )
     agent.ai = ledger
-    atomization = semantic_atomize(source_atoms, ledger, enabled=settings.requirements_semantic_atomization_enabled)
+    atomization = semantic_atomize(source_atoms, ledger, enabled=config.requirements_semantic_atomization_enabled)
     chosen_atoms = atomization.atoms
 
     tu_schemas: list[TURequirement] = []
@@ -571,6 +572,7 @@ def analyze_project_requirements(
     progress_callback: Callable[[str, int, int, str | None], None] | None = None,
     on_published: Callable[[CheckRequirementsResponse, Session], None] | None = None,
 ) -> CheckRequirementsResponse:
+    config = getattr(agent.ai, "config", settings)
     project_id = payload.project_id
     diagnostics.record("comparison.documents", tu_document_id=payload.tu_document_id,
                        znp_document_id=payload.znp_document_id)
@@ -626,7 +628,7 @@ def analyze_project_requirements(
         tu_longest=max((len(x.text) for x in tu_raw), default=0),
         znp_longest=max((len(x.text) for x in znp_raw), default=0),
     )
-    if (not tu_raw or not znp_raw) and (payload.test_mode or not settings.requirements_source_recovery_enabled):
+    if (not tu_raw or not znp_raw) and (payload.test_mode or not config.requirements_source_recovery_enabled):
         raise HTTPException(422, "No useful TU requirements or ZNP clauses extracted; check OCR and document structure")
     if progress_callback:
         progress_callback("preparing", 0, len(tu_raw), None)
@@ -677,32 +679,32 @@ def analyze_project_requirements(
         *source_candidates(znp_fragments, source_coverage, side="znp",
                            layout_unverified=requires_pdf_layout_review(znp_doc)),
     ]
-    recovery_limit = (settings.requirements_llm_source_recovery_calls
-                      if settings.requirements_source_recovery_enabled else 0)
+    recovery_limit = (config.requirements_llm_source_recovery_calls
+                      if config.requirements_source_recovery_enabled else 0)
     override = getattr(agent, "grouped_matching_override", None)
-    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+    agent.grouped_matching = (config.requirements_grouped_matching_enabled
                               if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
-        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+        config.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
     agent.review_conditions = bool(agent.grouped_matching and getattr(agent, 'review_conditions', False))
     agent.conflict_first = bool(agent.grouped_matching and getattr(agent, 'conflict_first', False))
     recovery_plan = planned_candidates(candidates, recovery_limit)
-    recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages)
+    recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages, config=config)
                         if agent.grouped_matching else None)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
-        max_calls=settings.requirements_llm_max_calls,
-        atomization_limit=settings.requirements_llm_atomization_calls,
+        max_calls=config.requirements_llm_max_calls,
+        atomization_limit=config.requirements_llm_atomization_calls,
         # Reverse search shares the overall request/token budgets. Do not
         # pause an entire full comparison at a separate targeted threshold.
         targeted_limit=None,
         source_recovery_limit=recovery_limit,
     )
     agent.ai = llm_ledger
-    agent.parallelism = settings.requirements_llm_parallelism
+    agent.parallelism = config.requirements_llm_parallelism
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
@@ -718,7 +720,7 @@ def analyze_project_requirements(
             section_path=a.section_path, clause_number=a.clause_number,
             sources=[asdict(source) for source in a.sources],
         ) for a in original_atoms]
-        max_rows = max(1, (settings.deepseek_max_tokens - 100) // 200)
+        max_rows = max(1, (config.deepseek_max_tokens - 100) // 200)
         grouped_baseline = sum((len(section) + max_rows - 1) // max_rows
                                for section in section_groups(structural_rows, fragments_by_id))
     # Check the first-pass budget before either path can make paid requests.
@@ -726,7 +728,7 @@ def analyze_project_requirements(
         tu_clauses=tu_raw,
         znp_source_atoms=len(original_atoms) if znp_fragments else len(znp_raw),
         atomization_eligible=(atomization_workload(original_atoms)["eligible"]
-                              if znp_fragments and settings.requirements_semantic_atomization_enabled else 0),
+                              if znp_fragments and config.requirements_semantic_atomization_enabled else 0),
         max_calls=llm_ledger.max_calls,
         atomization_limit=llm_ledger.phase_limits["atomization"],
         targeted_limit=llm_ledger.phase_limits["targeted"],
@@ -773,7 +775,7 @@ def analyze_project_requirements(
             # retrieval and independent contradiction search.
             secondary_atoms.append(candidate.atom)
     recovery_trace = {
-        "enabled": settings.requirements_source_recovery_enabled,
+        "enabled": config.requirements_source_recovery_enabled,
         "planned": len(recovery_plan),
         "planned_requests": len(recovery_batches) if recovery_batches is not None else len(recovery_plan),
         "reviewed": len(roles),
@@ -791,7 +793,7 @@ def analyze_project_requirements(
 
     if znp_fragments:
         atomization_started = perf_counter()
-        semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=settings.requirements_semantic_atomization_enabled)
+        semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=config.requirements_semantic_atomization_enabled)
         atomization_ms = (perf_counter()-atomization_started)*1000
         conservative_atoms = [*semantic_result.atoms, *recovered_znp]
         atomization_trace = semantic_result.trace()
