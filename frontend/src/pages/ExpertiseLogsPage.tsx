@@ -237,7 +237,7 @@ export function ExpertiseLogsPage() {
       setProject(prev=>prev || items[0]?.id || 'registry')
     }).catch(e=>{if(active)setError(e)})
     return ()=>{active=false}
-  },[])
+  },[revision])
   useEffect(()=>{
     if(!base)return
     let active=true

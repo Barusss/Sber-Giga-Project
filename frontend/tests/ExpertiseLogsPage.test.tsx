@@ -42,6 +42,31 @@ test('shows a friendly message and retry action when the log fails to load', asy
   expect(screen.queryByRole('status', {name: 'Загружаем операции…'})).not.toBeInTheDocument()
 })
 
+test('retry recovers when the initial project list request failed', async () => {
+  const user = userEvent.setup()
+  let projectCalls = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) {
+      projectCalls++
+      if (projectCalls === 1) return Promise.reject(new TypeError('Failed to fetch'))
+      return Promise.resolve(response([{id: 'p1', name: 'Проект A'}]))
+    }
+    if (url.includes('/expertise-logs/')) {
+      return Promise.resolve(response({items: [], next_offset: null, enabled: true, payloads_enabled: false}))
+    }
+    return Promise.resolve(response({}))
+  }))
+  renderPage()
+  await screen.findByRole('alert')
+  expect(projectCalls).toBe(1)
+  await user.click(screen.getByRole('button', {name: 'Повторить'}))
+  await waitFor(() => expect(projectCalls).toBe(2))
+  expect(await screen.findByRole('option', {name: 'Проект A'})).toBeInTheDocument()
+  expect(await screen.findByRole('heading', {name: 'Операций пока нет', level: 3})).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
 test('shows skeleton while operations load and hides it when loaded', async () => {
   let resolveRuns: (value: Response) => void = () => undefined
   const pendingRuns = new Promise<Response>(resolve => { resolveRuns = resolve })
