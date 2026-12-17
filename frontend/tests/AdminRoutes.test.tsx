@@ -54,7 +54,8 @@ test('shows admin overview when enabled with a saved token', async () => {
   saveAdminToken('secret-token')
   renderApp('/admin')
   expect(screen.getByRole('heading', {name: 'Администрирование'})).toBeInTheDocument()
-  expect(await screen.findByRole('heading', {name: 'Обзор системы'})).toBeInTheDocument()
+  expect(screen.getByRole('heading', {name: 'Обзор системы'})).toBeInTheDocument()
+  expect(await screen.findByRole('region', {name: 'Состояние системы'})).toBeInTheDocument()
 })
 
 test('renders the existing operations log under /admin/diagnostics', async () => {
