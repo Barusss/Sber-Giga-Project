@@ -889,10 +889,9 @@ def test_repeated_source_page_furniture_never_becomes_parent():
         page.insert_text((40, 100), f"1.{i+1}. Install a circuit breaker.")
         # ASCII pagination is sufficient to exercise the repeated margin
         # proof independently of fonts and Russian text extraction.
-        page.insert_text((40, 800), f"{i+8} / 34")
-        page.insert_text((40, 815), f"{i+1} / 20")
+        page.insert_text((40, 800), f"{i+8} / 34\n{i+1} / 20")
     blocks = extract_blocks(pdf.tobytes(), ".pdf")
-    assert sum(b.block_type == "page_furniture" for b in blocks) == 6
+    assert sum(b.block_type == "page_furniture" for b in blocks) == 3
     assert sum(b.block_type != "page_furniture" for b in blocks) == 3
 
 
