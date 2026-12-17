@@ -17,6 +17,7 @@ import './styles.css'
 import './project-workspace.css'
 
 export function App() {
+  const adminEnabled = import.meta.env.VITE_ADMIN_ENABLED === 'true'
   return <div className="app">
     <a href="#main-content" className="skip-link">Перейти к содержимому</a>
     <header className="app-topbar">
@@ -35,6 +36,11 @@ export function App() {
           <NavLink to="/logs" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
             Журнал операций
           </NavLink>
+          {adminEnabled && (
+            <NavLink to="/admin" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
+              Администрирование
+            </NavLink>
+          )}
         </nav>
         <div className="app-topbar-actions"><DebugPanel/></div>
       </div>

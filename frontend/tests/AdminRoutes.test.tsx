@@ -81,3 +81,17 @@ test('keeps the public operations log route', async () => {
   renderApp('/logs')
   expect(await screen.findByRole('heading', {name: 'Журнал операций'})).toBeInTheDocument()
 })
+
+test('does not show the admin navigation link when admin is disabled', async () => {
+  renderApp('/')
+  await screen.findByRole('heading', {name: 'Проекты'})
+  expect(screen.queryByRole('link', {name: 'Администрирование'})).not.toBeInTheDocument()
+})
+
+test('shows the admin navigation link when admin is enabled', async () => {
+  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
+  saveAdminToken('secret-token')
+  renderApp('/')
+  await screen.findByRole('heading', {name: 'Проекты'})
+  expect(screen.getByRole('link', {name: 'Администрирование'})).toHaveAttribute('href', '/admin')
+})
