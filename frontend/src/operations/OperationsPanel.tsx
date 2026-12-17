@@ -52,7 +52,7 @@ type ContextValue = {
   upload: (data: FormData) => Promise<Operation>
   cancel: (id: string) => Promise<void>
   pause: (id: string) => Promise<void>
-  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number) => Promise<void>
+  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number, generationLimit?: number) => Promise<void>
 }
 
 async function listJobs(base: string): Promise<Operation[]> {
@@ -145,9 +145,9 @@ export function OperationsProvider({projectId, children}: {
     await reload()
   }
 
-  async function resume(id: string, acceptReplayRisk = false, tokenBudget?: number) {
+  async function resume(id: string, acceptReplayRisk = false, tokenBudget?: number, generationLimit?: number) {
     await request(`${base}/${id}/resume`,
-      json('POST', {accept_replay_risk:acceptReplayRisk, llm_token_budget:tokenBudget}))
+      json('POST', {accept_replay_risk:acceptReplayRisk, llm_token_budget:tokenBudget, generation_limit:generationLimit}))
     await reload()
   }
 
@@ -297,9 +297,10 @@ function OperationRow({job, cancel, pause, resume}: {
   job: Operation
   cancel: (id: string) => Promise<void>
   pause: (id: string) => Promise<void>
-  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number) => Promise<void>
+  resume: (id: string, acceptReplayRisk?: boolean, tokenBudget?: number, generationLimit?: number) => Promise<void>
 }) {
   const [budgetInput, setBudgetInput] = useState('')
+  const [generationInput, setGenerationInput] = useState('')
   const [resumeError, setResumeError] = useState('')
   const working = active(job)
   const knownProgress = job.progress_current !== null && job.progress_total !== null
@@ -345,12 +346,22 @@ function OperationRow({job, cancel, pause, resume}: {
       </div></details>}
       {canControl && job.checkpoint?.token_budget_warning && <p role="alert">Достигнуто не менее 80% бюджета с учётом резервов. Подробнее в расходе.</p>}
       {canControl && (job.checkpoint?.unaccounted_attempts || 0) > 0 && <p role="alert">Есть запросы без учёта токенов. Продолжение заблокировано.</p>}
-      {job.status === 'paused' && job.stage === 'budget_paused' && job.checkpoint &&
+      {(job.status === 'paused' || job.status === 'failed') && (job.stage === 'budget_paused' || job.comparison_mode === 'expert') && job.checkpoint &&
         <label className="operation-budget-control">Новый бюджет токенов
           <input type="number" min={job.checkpoint.token_budget + 1} max={1000000000}
             value={budgetInput} onChange={event => setBudgetInput(event.target.value)}
             placeholder={String(job.checkpoint.token_budget + 1)}/>
         </label>}
+      {(job.status === 'paused' || job.status === 'failed') && job.comparison_mode === 'expert' &&
+        job.generation_limit != null && job.generation_limit < 128000 &&
+        <label className="operation-budget-control">Новый лимит генерации на запрос
+          <input type="number" min={job.generation_limit + 1} max={128000}
+            value={generationInput} onChange={event => setGenerationInput(event.target.value)}
+            placeholder={String(Math.min(128000, Math.max(64000, job.generation_limit + 16000)))}/>
+          <small>До 128 000 токенов. Увеличение не меняет уже сохранённые ответы; повтор незавершённого запроса оплачивается заново.</small>
+        </label>}
+      {job.stage === 'generation_paused' && (job.generation_limit ?? 0) >= 128000 &&
+        <p role="alert">Достигнут максимальный лимит генерации приложения. Нужна проверка размера пакета; продолжение без изменения невозможно.</p>}
       {resumeError && <p role="alert">{resumeError}</p>}
       {working && !isComparison && <div className="operation-progress" role="progressbar"
         aria-label={titles[job.kind]}
@@ -372,7 +383,7 @@ function OperationRow({job, cancel, pause, resume}: {
       onClick={() => void pause(job.id)}>Пауза</button>}
     {(job.status === 'paused' || job.status === 'failed') && canControl && <>
       <button type="button" className="secondary operation-cancel"
-        disabled={(job.checkpoint?.unaccounted_attempts || 0) > 0}
+        disabled={(job.checkpoint?.unaccounted_attempts || 0) > 0 || (job.stage === 'generation_paused' && (job.generation_limit ?? 0) >= 128000)}
         onClick={() => {
           const risk = (job.checkpoint?.uncertain || 0) > 0
           if (risk && !window.confirm(
@@ -380,7 +391,7 @@ function OperationRow({job, cancel, pause, resume}: {
             'Повторить такой запрос и продолжить сверку?'
           )) return
           let nextBudget: number|undefined
-          if (job.stage === 'budget_paused') {
+          if (job.stage === 'budget_paused' || budgetInput.trim()) {
             nextBudget = Number(budgetInput)
             if (!Number.isSafeInteger(nextBudget) || nextBudget <= (job.checkpoint?.token_budget || 0)
                 || nextBudget > 1000000000) {
@@ -388,8 +399,20 @@ function OperationRow({job, cancel, pause, resume}: {
               return
             }
           }
+          let nextGeneration: number|undefined
+          if (job.stage === 'generation_paused' || generationInput.trim()) {
+            nextGeneration = Number(generationInput)
+            if (job.comparison_mode !== 'expert' || !Number.isSafeInteger(nextGeneration)
+                || nextGeneration <= (job.generation_limit || 0) || nextGeneration > 128000) {
+              setResumeError('Укажите новый лимит генерации больше текущего, не более 128 000.')
+              return
+            }
+            if (!window.confirm('Повысить лимит генерации? Незавершённый запрос будет выполнен заново и может увеличить расход. Сохранённые ответы не повторяются.')) return
+          }
           setResumeError('')
-          void resume(job.id, risk, nextBudget).catch(error => setResumeError(String(error)))
+          void resume(job.id, risk, nextBudget, nextGeneration).then(() => {
+            setBudgetInput('');setGenerationInput('')
+          }).catch(error => setResumeError(String(error)))
         }}>Продолжить</button>
       {job.status === 'paused' && <button type="button" className="secondary operation-cancel"
         onClick={() => void cancel(job.id)}>Завершить без продолжения</button>}
