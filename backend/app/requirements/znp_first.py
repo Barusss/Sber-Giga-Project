@@ -20,6 +20,8 @@ from uuid import uuid4
 from app.ai import diagnostics
 from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
+from app.core.config import settings
+from app.requirements.matching_tools import complete_matching
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
     prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
@@ -150,6 +152,7 @@ class ZnPFirstAgent:
         compact_format: bool = False,
         review_conditions: bool = False,
         conflict_first: bool = False,
+        use_matching_tools: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -167,6 +170,7 @@ class ZnPFirstAgent:
         self.compact_format = compact_format
         self.review_conditions = review_conditions
         self.conflict_first = conflict_first
+        self.use_matching_tools = use_matching_tools
         self._fragments_by_id = None
         self._znp_document_id = None
 
@@ -215,7 +219,8 @@ class ZnPFirstAgent:
     def _group_fit_reason(self, rows):
         return fit_reason(rows, self._fragments_by_id,
                           promote_points=self.promote_points, compact_format=self.compact_format,
-                          review_conditions=self.review_conditions, conflict_first=self.conflict_first)
+                          review_conditions=self.review_conditions, conflict_first=self.conflict_first,
+                          config=getattr(self.ai, "config", settings))
 
     def _judge_group(self, rows):
         try:
@@ -224,7 +229,10 @@ class ZnPFirstAgent:
                 compact_format=self.compact_format, review_conditions=self.review_conditions,
                 conflict_first=self.conflict_first,
             )
-            reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+            if self.use_matching_tools and self.compact_format:
+                reply = complete_matching(self.ai, prompt, encoded)
+            else:
+                reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
             if ids is not None:
                 reply = ids.decode(reply)
         except DeepSeekResponseError as exc:
