@@ -34,9 +34,10 @@ export function DebugPanel() {
   }, [open])
 
   async function copyLog() {
-    const text = events.slice().reverse().map(event => {
-      const steps = event.history.map(step => `  [${formatTime(step.at)}] ${step.message}`).join('\n')
-      return `[${formatTime(event.startedAt)}] ${event.status} | ${event.title}\n${steps}`
+    const text = visible.map(group => {
+      const steps = group.history.map(step => `  [${formatTime(step.at)}] ${step.message}`).join('\n')
+      const repeat = group.count > 1 ? ` ×${group.count}` : ''
+      return `[${formatTime(group.startedAt)}] ${group.status} | ${group.title}${repeat}\n${steps}`
     }).join('\n\n')
     try {
       await navigator.clipboard.writeText(text)

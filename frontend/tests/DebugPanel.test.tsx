@@ -17,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs()
+  delete (navigator as unknown as {clipboard?: unknown}).clipboard
 })
 
 test('is hidden when the diagnostics flag is not enabled', () => {
@@ -61,6 +62,28 @@ test('groups repeated events into one card with a repeat counter', async () => {
   expect(screen.getByText('×3')).toBeInTheDocument()
   expect(screen.getByText('GET /other')).toBeInTheDocument()
   expect(screen.queryByText('×1')).not.toBeInTheDocument()
+})
+
+test('copies grouped diagnostics in display order with repeat counts', async () => {
+  const user = userEvent.setup()
+  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', {value: {writeText}, configurable: true})
+  addEvent('GET /old')
+  addEvent('GET /repeat')
+  addEvent('GET /repeat')
+  addEvent('GET /repeat')
+  addEvent('GET /new')
+  render(<DebugPanel />)
+  await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))
+  await user.click(screen.getByRole('button', {name: 'Скопировать'}))
+  expect(writeText).toHaveBeenCalledTimes(1)
+  const copied = writeText.mock.calls[0][0] as string
+  expect(copied).toContain('×3')
+  expect(copied).not.toContain('×1')
+  expect(copied.indexOf('GET /new')).toBeLessThan(copied.indexOf('GET /repeat'))
+  expect(copied.indexOf('GET /repeat')).toBeLessThan(copied.indexOf('GET /old'))
+  expect(await screen.findByText('Журнал скопирован')).toBeInTheDocument()
 })
 
 test('shows polling errors when errors-only filter is enabled', async () => {
