@@ -42,6 +42,9 @@ export function DebugPanel() {
     }
   }
 
+  const enabled = import.meta.env.VITE_DEBUG_DIAGNOSTICS === 'true'
+  if (!enabled) return null
+
   return (
     <>
       <button className="diagnostics-toggle" type="button"
