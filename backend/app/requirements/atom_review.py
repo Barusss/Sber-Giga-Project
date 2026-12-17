@@ -103,9 +103,11 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         compact_format=llm_profile is not None,
         conflict_first=llm_profile is not None,
         use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
+        evidence_version=(llm_profile or {}).get("evidence_version", 1),
     )
     if llm_profile is not None:
-        agent.bind_source_document(pair.znp_document_id, fragments_by_id)
+        agent.bind_source_document(pair.znp_document_id, fragments_by_id,
+                                   tu_document_id=pair.tu_document_id)
     requirements_by_id = {item.id: item for item in tu_items}
     try:
         model.check_control()
@@ -161,6 +163,8 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
                         "confidence": verified["confidence"]
                             if verified["model_confidence_available"] else None,
                         "warnings": verified["warnings"],
+                        **({"evidence_ranges": verified["evidence_ranges"]}
+                           if "evidence_ranges" in verified else {}),
                     })
         result = {
             "atom_id": atom_id,
