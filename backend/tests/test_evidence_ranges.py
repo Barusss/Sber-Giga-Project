@@ -72,3 +72,140 @@ def test_context_only_and_outside_direct_source_rejected():
     for start, end in [(True, 6), (0, len(raw)+1), (3, 3), (-1, 4)]:
         with pytest.raises(ValueError):
             make_range(owner, "tu", "d", fragments, "f", start, end)
+
+def comparison_fixture(*, long=False, znp_value=150):
+    from types import SimpleNamespace
+    from test_znp_first import requirement, atom
+
+    tu = requirement("1.1. Предусмотреть мощность 150 кВт.")
+    zn = atom(1, f"2.1. Предусмотреть мощность {znp_value} кВт."
+              + ("\nОписание оборудования. " * 40 if long else ""))
+    fragments = {}
+    for side, owner, fid in (("tu", tu, "tu-fragment"), ("znp", zn, "znp-fragment")):
+        owner.fragment_id = fid
+        owner.page = 1
+        owner.fragment_text = owner.text
+        owner.sources = [{"fragment_id": fid, "page": 1, "start_offset": 0,
+                          "end_offset": len(owner.text), "text": owner.text}]
+        fragments[fid] = SimpleNamespace(id=fid, document_id=side, page=1,
+                                          text=owner.text, block_type="paragraph",
+                                          container_id=None)
+    return tu, zn, fragments
+
+
+def test_matching_v2_long_range_reaches_common_link_gate_and_coverage():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_znp_first import PositiveAI
+
+    class Select(PositiveAI):
+        def complete_json(self, *, system_prompt, user_prompt):
+            packet = json.loads(user_prompt)
+            if "znp_atoms" in packet:
+                assert packet["evidence_version"] == 2
+                z = packet["znp_atoms"][0]
+                t = packet["tu_candidates"]["tu-1"]
+                return {"links": [{"atom_id": z["id"], "role": "technical",
+                                   "role_reason": "Технический текст", "search_more": False,
+                                   "links": [{"requirement_id": "tu-1", "relation": "supports",
+                                              "tu_range_id": t["range_ids"][0],
+                                              "znp_range_id": z["range_ids"][0],
+                                              "confidence": .95}]}]}
+            return super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    tu, zn, fragments = comparison_fixture(long=True)
+    agent = ZnPFirstAgent(ai_client=Select(), embedder=EmbeddingService(enabled=False),
+                          grouped_matching=True, evidence_version=2, targeted_enabled=False)
+    agent.bind_source_document("znp", fragments, tu_document_id="tu")
+    result = agent.verify_all([tu], [zn])
+    row = result.checked_requirements[0]
+    match = row.validation_details["matches"][0]
+    assert match["quote"] == zn.text and len(match["quote"]) > 600
+    assert match["evidence_ranges"][1]["text"] == zn.text
+    assert match["evidence_ranges"][1]["start_offset"] == 0
+    assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 1
+
+
+def test_range_packet_rejects_wrong_owner_and_preserves_aliases():
+    from app.requirements.grouped_matching import build_payload, resolve_source_quotes
+    from app.requirements.compact_payload import LocalIds
+    from app.requirements.znp_first import ZnPFirstAgent
+
+    tu, zn, fragments = comparison_fixture()
+    candidate = {"requirement_id": tu.id, "clause_number": tu.clause_number,
+                 "text": tu.text, "sources": tu.sources}
+    catalog = {}
+    packet = build_payload([(zn, [candidate], [])], fragments,
+                           range_documents={"tu": "tu", "znp": "znp"}, range_catalog=catalog)
+    t = packet["tu_candidates"][tu.id]["range_ids"][0]
+    z = packet["znp_atoms"][0]["range_ids"][0]
+    ids = LocalIds()
+    encoded = ids.encode(packet)
+    reply = {"links": [{"atom_id": encoded["znp_atoms"][0]["id"], "links": [{
+        "requirement_id": next(iter(encoded["tu_candidates"])), "relation": "supports",
+        "tu_range_id": t, "znp_range_id": z}]}]}
+    decoded = ids.decode(reply)
+    resolve_source_quotes(decoded, packet, range_catalog=catalog)
+    selected = decoded["links"][0]["links"][0]
+    assert ZnPFirstAgent._validated_link(zn, tu, selected, 1, fragments_by_id=fragments,
+                                        znp_document_id="znp")["evidence_ranges"]
+    for wrong in (t, "foreign", None):
+        proposal = {"requirement_id": tu.id, "relation": "supports",
+                    "tu_range_id": t, "znp_range_id": wrong,
+                    "tu_quote": tu.text, "znp_quote": zn.text}
+        resolve_source_quotes({"links": [{"atom_id": zn.id, "links": [proposal]}]},
+                              packet, range_catalog=catalog)
+        assert ZnPFirstAgent._validated_link(zn, tu, proposal, 1,
+                                             fragments_by_id=fragments) is None
+
+
+def test_targeted_and_audit_resolve_ranges_with_same_provenance():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    from app.requirements.coverage import assess_conflicts
+
+    tu, zn, fragments = comparison_fixture(znp_value=200)
+
+    class Select:
+        def complete_json(self, *, system_prompt, user_prompt):
+            packet = json.loads(user_prompt)
+            if "znp_candidates" in packet:
+                target, rows, field = packet["tu_requirement"], packet["znp_candidates"], "links"
+            else:
+                target, rows, field = packet["requirement"], packet["candidates"], "conflicts"
+            z = rows[0]
+            return {field: [{"atom_id": z["atom_id"], "relation": "conflicts",
+                             "tu_range_id": target["range_ids"][0],
+                             "znp_range_id": z["range_ids"][0],
+                             "confidence": .95, "reasoning": "Разные мощности"}],
+                    "uncertain_ids": []}
+
+    model = Select()
+    agent = ZnPFirstAgent(ai_client=model, embedder=EmbeddingService(enabled=False),
+                          evidence_version=2)
+    agent.bind_source_document("znp", fragments, tu_document_id="tu")
+    reply = agent._judge_targeted(tu, [{"clause_id": zn.id}], {zn.id: zn})
+    link = agent._validated_link(zn, tu, reply["links"][0], 1,
+                                  fragments_by_id=fragments, znp_document_id="znp")
+    assert link["evidence_ranges"][1]["text"] == zn.text
+    candidate = {"atom_id": zn.id, "clause_number": zn.clause_number, "text": zn.text,
+                 "sources": zn.sources, "context_sources": [],
+                 "fragment_id": zn.fragment_id, "page": zn.page}
+    confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], model,
+        fragments=fragments, range_documents={"tu": "tu", "znp": "znp"})
+    assert confirmed and confirmed[0]["evidence_ranges"][1]["id"] == link["evidence_ranges"][1]["id"]
+    assert not uncertain and not errors
+
+
+def test_public_range_revalidation_never_remaps_changed_source():
+    from app.requirements.evidence_ranges import public_range, restore_public_pair
+
+    tu, zn, fragments = comparison_fixture()
+    pair = [make_range(owner, side, side, fragments, owner.fragment_id, 0, len(owner.text))
+            for side, owner in (("tu", tu), ("znp", zn))]
+    records = [public_range(entry) for entry in pair]
+    assert restore_public_pair(records, tu, zn, fragments, "znp") == tuple(pair)
+    fragments[zn.fragment_id].text += " Другая редакция."
+    assert restore_public_pair(records, tu, zn, fragments, "znp") is None
