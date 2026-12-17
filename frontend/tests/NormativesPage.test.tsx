@@ -118,3 +118,18 @@ test('keeps manual save errors separate from registry load errors', async () => 
   expect(alert).toHaveTextContent('Сервер не смог выполнить запрос. Повторите попытку позже.')
   expect(screen.queryByRole('button', {name: 'Повторить'})).not.toBeInTheDocument()
 })
+
+test('shows an empty state when the saved registry is empty', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(await screen.findByRole('heading', {name: 'Реестр пока пуст', level: 3})).toBeInTheDocument()
+  expect(screen.getByText('Добавьте норматив вручную или извлеките ссылки из документа.')).toBeInTheDocument()
+  expect(screen.queryByText('Реестр пуст.')).not.toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  expect(screen.getAllByRole('button', {name: /Извлечь/})).toHaveLength(1)
+})
