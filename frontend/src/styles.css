@@ -329,3 +329,11 @@ nav.documents-page-nav{display:block;overflow:auto;max-height:700px;padding:20px
   .empty-state{padding:18px 8px}
   .empty-state-action,.empty-state-action>*{width:100%}
 }
+
+.modal{padding:0;border:0;border-radius:10px;width:min(520px,calc(100vw - 24px));max-width:100%;background:#fff;color:var(--ui-text);box-shadow:0 18px 60px #12283a33;overscroll-behavior:contain}
+.modal::backdrop{background:#111e2b66}
+.modal-inner{display:grid;gap:16px;padding:20px;min-width:0}
+.modal-header{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.modal-header h2{margin:0;font-size:20px}
+.modal-close{flex:0 0 auto}
+@media (max-width:480px){.modal-inner{padding:16px}.modal-header{flex-wrap:wrap}}
