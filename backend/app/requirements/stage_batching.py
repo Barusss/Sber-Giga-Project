@@ -152,7 +152,7 @@ def stage_batches(phase, jobs, points, prompt, *, compact_format=False, config=N
     for job in jobs:
         grouped[point_key(job.requirement)].append(job)
     def fits(batch):
-        if 100 + sum(j.output_estimate for j in batch) > config.deepseek_max_tokens:
+        if 100 + sum(j.output_estimate for j in batch) > config.grouped_output_target:
             return False
         max_bytes = (config.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
                      - 256 - config.deepseek_max_tokens)
