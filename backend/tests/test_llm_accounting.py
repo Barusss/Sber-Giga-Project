@@ -84,7 +84,7 @@ def test_full_pair_phase_budget_does_not_stop_at_small_document_defaults():
     assert ledger.attempted["coverage"] == 66
     assert ledger.phase_limits["matching"] == 1600
     assert ledger.phase_limits["coverage"] == 656
-    assert ledger.phase_limits["contradictions"] == 352
+    assert ledger.phase_limits["contradictions"] is None
     assert ledger.phase_limits["targeted"] is None
     for _ in range(36):
         ledger.complete_json(system_prompt="", user_prompt='{"phase":"targeted","tu_requirement":{},"znp_candidates":[]}')
@@ -330,3 +330,23 @@ def test_rejected_conflict_is_audited_against_original_source():
     item = result.checked_requirements[0]
     assert item.status.value == "needs_review"
     assert item.validation_details["contradiction_audit"]["signaled_atom_ids"] == ["a2"]
+
+
+@pytest.mark.parametrize("count", [8, 9, 10, 11, 17])
+def test_audit_visits_every_candidate_under_global_budget(monkeypatch, count):
+    class AuditAll(Model):
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            if "candidates" in payload and "requirement" in payload:
+                return {"conflicts": [], "uncertain_ids": []}
+            return super().complete_json(**kwargs)
+
+    monkeypatch.setattr("app.requirements.znp_first.conflict_candidates",
+                        lambda r, atoms: [{"atom_id": a.id, "text": a.text,
+                                           "clause_number": a.clause_number} for a in atoms])
+    result = agent(AuditAll()).verify_all([req()], [atom(i) for i in range(1, count + 1)])
+    audit = result.checked_requirements[0].validation_details["contradiction_audit"]
+    assert audit["candidates_checked"] == count
+    assert set(audit["checked_atom_ids"]) == {f"a{i}" for i in range(1, count + 1)}
+    assert audit["remaining_atom_ids"] == []
+    assert audit["complete"]
