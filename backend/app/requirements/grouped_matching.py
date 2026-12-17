@@ -255,7 +255,9 @@ RANGE_PROMPT = """
 evidence_ranges обозначает [source_id, начало, конец] в исходной строке
 source_pool[source_id] → text_pool[text_id] (границы полуоткрытые).
 Предпочитай tu_range_id и znp_range_id из range_ids соответствующих
-требования и атома. Для пары диапазонов цитаты не повторяй. Для диапазонов
+требования и атома. Для пары диапазонов цитаты не повторяй. При необходимости точного уточнения
+факта можно передать уникальную дословную подстроку выбранного диапазона.
+Для диапазонов
 ограничение 600 символов не действует. Если нужно несколько доказательств,
 верни несколько отдельных пар. Выбирай диапазон, содержащий сам факт,
 а не название раздела. Перед решением прочитай целиком исходный фрагмент,
@@ -414,9 +416,9 @@ def resolve_source_quotes(reply, payload, *, range_catalog=None):
                     if (not isinstance(key, str) or key not in owner.get("range_ids", [])
                             or range_catalog is None or key not in range_catalog):
                         break
-                    entry = range_catalog[key]
-                    quote = link.get(side + "_quote")
-                    if quote is not None and quote != entry.text:
+                    from app.requirements.evidence_ranges import narrow_range
+                    entry = narrow_range(range_catalog[key], link.get(side + "_quote"))
+                    if entry is None:
                         break
                     selected.append(entry)
                 if len(selected) == 2:
