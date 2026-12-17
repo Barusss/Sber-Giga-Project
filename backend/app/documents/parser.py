@@ -489,6 +489,37 @@ def _split_native_numbered_blocks(page, native):
                 yield part, [round(float(x), 2) for x in bounds]
 
 
+def _margin_rule(drawing, page):
+    # A single horizontal page decoration outside the body does not make
+    # ordinary paragraphs into a table. Any other vector geometry remains
+    # ambiguous, including grids in the body.
+    items = drawing.get("items", [])
+    if len(items) != 1 or items[0][0] != "l":
+        return False
+    a, b = items[0][1:]
+    return (abs(a.y - b.y) <= 0.5
+            and (a.y <= page.rect.height * 0.07
+                 or a.y >= page.rect.height * 0.93))
+
+
+def _repeated_margin_headers(document):
+    """Repeated short native text at the same top-page position is furniture."""
+    pages = Counter()
+    for page in document:
+        keys = set()
+        for entry in page.get_text("blocks", sort=True):
+            if len(entry) <= 6 or entry[6] != 0:
+                continue
+            text = entry[4].strip()
+            if (text and len(text) <= 200 and "\n" not in text
+                    and entry[3] <= page.rect.height * 0.075
+                    and not _NUMBERED_LINE.match(text)
+                    and not _OCR_CLAUSE_VERBS.search(text)):
+                keys.add((text, round(entry[1] / 2)))
+        pages.update(keys)
+    return {key for key, count in pages.items() if count >= 3}
+
+
 def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
     blocks: list[ExtractedBlock] = []
     if extension == ".pdf":
@@ -497,6 +528,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
         with fitz.open(stream=data, filetype="pdf") as document:
             if len(document) > settings.max_pdf_pages:
                 raise ValueError("PDF page limit exceeded")
+            headers = _repeated_margin_headers(document)
             for page_idx, page in enumerate(document, start=1):
                 native = [
                     (entry[4].strip(), [round(float(coord), 2) for coord in entry[:4]])
@@ -525,47 +557,48 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                                      container_id=marker))
                     continue
 
-                # Only a simple native text flow avoids the review barrier.
-                # Separate blocks, graphic rules and large inter-word gaps can
-                # carry field/value relationships absent from flattened text.
-                body = [(text, box) for text, box in native
-                        if not _native_page_footer(text, box, page, page_idx)]
+                def furniture(text, box):
+                    return (_native_page_footer(text, box, page, page_idx)
+                            or (text, round(box[1] / 2)) in headers)
+
+                native = list(_split_native_numbered_blocks(page, native))
+                body = [(text, box) for text, box in native if not furniture(text, box)]
                 boxes = sorted((box for _, box in body), key=lambda box: box[1])
-                one_column = bool(boxes) and all(abs(box[0] - boxes[0][0]) <= 4 for box in boxes)
                 separated = all(current[1] >= previous[3] - 1
                                 for previous, current in zip(boxes, boxes[1:]))
-                words = [word for word in page.get_text("words", sort=True)
-                         if not any(box[0] <= word[0] and box[1] <= word[1]
-                                    and box[2] >= word[2] and box[3] >= word[3]
-                                    for text, box in native if _native_page_footer(text, box, page, page_idx))]
-                # Wrapped prose is not a table. Check the actual line geometry
-                # instead of treating a newline inside a block as ambiguity.
-                lines = {}
-                for word in words:
-                    lines.setdefault((word[5], word[6]), []).append(word)
-                line_boxes = sorted(
-                    ((min(w[0] for w in line), min(w[1] for w in line),
-                      max(w[2] for w in line), max(w[3] for w in line))
-                     for line in lines.values()), key=lambda box: box[1],
-                )
-                aligned_lines = bool(line_boxes) and all(
-                    abs(box[0] - line_boxes[0][0]) <= 4 for box in line_boxes)
-                separate_lines = all(current[1] >= previous[3] - 1
-                                     for previous, current in zip(line_boxes, line_boxes[1:]))
-                ambiguous = (not one_column or not separated or not aligned_lines or not separate_lines
-                             or bool(page.get_drawings()) or bool(page.get_images())
-                             or any(current[0] - previous[2] > 12
-                                    for line in lines.values()
-                                    for previous, current in zip(line, line[1:])))
-                marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous else None
-                for pos, (content, bbox) in enumerate(_split_native_numbered_blocks(page, native)):
-                    # A digital PDF already has text boundaries provided by
-                    # MuPDF; we do not modify the original source string.
+                # Parallel blocks and real body drawings can encode a grid;
+                # in that case retain the page-wide safety barrier.
+                page_ambiguous = (not separated or bool(page.get_images())
+                                  or any(not _margin_rule(d, page) for d in page.get_drawings()))
+                words = page.get_text("words", sort=True)
+                for pos, (content, bbox) in enumerate(native):
                     stripped = content.strip()
                     block_type = "paragraph"
-                    if _native_page_footer(stripped, bbox, page, page_idx):
+                    is_furniture = furniture(stripped, bbox)
+                    if is_furniture:
                         block_type = "page_furniture"
-                    level = _ocr_heading_level(stripped) if "\n" not in stripped else None
+                    # Check local line geometry. A different indented block
+                    # elsewhere on a single-column page is not evidence of
+                    # ambiguity in this source.
+                    lines = {}
+                    for word in words:
+                        if (bbox[0] - .1 <= word[0] and bbox[1] - .1 <= word[1]
+                                and bbox[2] + .1 >= word[2] and bbox[3] + .1 >= word[3]):
+                            lines.setdefault((word[5], word[6]), []).append(word)
+                    line_boxes = sorted(
+                        ((min(w[0] for w in line), min(w[1] for w in line),
+                          max(w[2] for w in line), max(w[3] for w in line))
+                         for line in lines.values()), key=lambda box: box[1])
+                    aligned = bool(line_boxes) and all(
+                        abs(box[0] - line_boxes[0][0]) <= 4 for box in line_boxes)
+                    separate_lines = all(current[1] >= previous[3] - 1
+                                         for previous, current in zip(line_boxes, line_boxes[1:]))
+                    ambiguous = (page_ambiguous or not aligned or not separate_lines
+                                 or any(current[0] - previous[2] > 12
+                                        for line in lines.values()
+                                        for previous, current in zip(line, line[1:])))
+                    marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
+                    level = _ocr_heading_level(stripped) if not is_furniture and "\n" not in stripped else None
                     if level:
                         block_type = "heading"
                         sections[level] = stripped
