@@ -366,7 +366,8 @@ def prepare_tu_sources(db: Session, document: Document):
     ).order_by(Fragment.page, Fragment.position)).all()
     if not fragments:
         return clauses, {}, None
-    structural = atomize_document(document, fragments)
+    structural = atomize_document(document, fragments,
+                                  merge_numbered_children=not requires_pdf_layout_review(document))
     if requires_pdf_layout_review(document) and structural:
         clauses = [_clause_from_atom(atom) for atom in structural
                    if not is_service_clause(atom.text)]
