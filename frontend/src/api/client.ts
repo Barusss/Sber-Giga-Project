@@ -95,7 +95,7 @@ export type RequirementCheckItem = {
       obligation_id: string; text: string; status: string; reasoning: string
       evidence_ids?: string[]; checked?: boolean
       model_covered?: boolean; model_object_consistent?: boolean
-      selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean
+      selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean; scope_resolved_by_model?: boolean
       obligation_param_check?: {supports_safe?: boolean; mismatches?: string[]}
     }>
     contradiction_audit?: {
