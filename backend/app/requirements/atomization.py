@@ -102,8 +102,16 @@ def _explicit_unit_header(fragment, previous, following):
 def atomize_document(document, fragments):
     path = Path(document.stored_path)
     data = path.read_bytes() if path.suffix.lower() == ".pdf" and path.is_file() else None
+    # review1 records ambiguity on each affected page in container_id.
+    # Propagate it through actual source/context fragments, not to every
+    # unrelated clause in a document that happens to contain a table.
+    # Legacy extraction without page markers stays fail-closed.
+    localized = document.extraction_version.endswith("+review1") and any(
+        (fragment.container_id or "").startswith(TABLE_REVIEW)
+        for fragment in fragments
+    )
     return atomize_fragments(document.id, fragments, pdf_data=data,
-                            unverified_pdf=requires_pdf_layout_review(document))
+                            unverified_pdf=requires_pdf_layout_review(document) and not localized)
 
 
 def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_data: bytes | None = None,
