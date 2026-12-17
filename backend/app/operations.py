@@ -425,7 +425,7 @@ def _worker(job_id: str):
                 else:
                     result = _run_comparisons(db, job)
                 diagnostics.capture("operation", "response", result)
-                incomplete = (job.kind == "comparison" and any(
+                incomplete = (job.kind in ("comparison", "comparison_batch") and any(
                     entry.get("assessment_state") == "incomplete"
                     for entry in result.get("runs", [])
                 ))
