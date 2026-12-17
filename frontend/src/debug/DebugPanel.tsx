@@ -9,10 +9,14 @@ export function DebugPanel() {
   const events = useSyncExternalStore(subscribeDiagnostics, getDiagnostics)
   const [open, setOpen] = useState(false)
   const [errorsOnly, setErrorsOnly] = useState(false)
+  const [showPolling, setShowPolling] = useState(false)
   const [copyMessage, setCopyMessage] = useState('')
   const active = events.filter(event => event.status === 'running').length
   const errors = events.filter(event => event.status === 'error').length
-  const visible = errorsOnly ? events.filter(event => event.status === 'error') : events
+  const baseVisible = errorsOnly ? events.filter(event => event.status === 'error') : events
+  const visible = errorsOnly
+    ? baseVisible
+    : baseVisible.filter(event => showPolling || (event.kind ?? 'operation') !== 'polling')
 
   useEffect(() => {
     const show = () => setOpen(true)
@@ -71,6 +75,10 @@ export function DebugPanel() {
               <label className="diagnostics-check">
                 <input type="checkbox" checked={errorsOnly} onChange={event => setErrorsOnly(event.target.checked)} />
                 Только ошибки
+              </label>
+              <label className="diagnostics-check">
+                <input type="checkbox" checked={showPolling} onChange={event => setShowPolling(event.target.checked)} />
+                Показывать фоновые запросы
               </label>
               <div className="diagnostics-buttons">
                 <button type="button" className="secondary" onClick={copyLog} disabled={!events.length}>Скопировать</button>

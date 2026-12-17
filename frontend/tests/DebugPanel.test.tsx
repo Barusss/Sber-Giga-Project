@@ -2,7 +2,13 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { DebugPanel } from '../src/debug/DebugPanel'
-import { clearDiagnostics } from '../src/debug/diagnostics'
+import { beginDiagnostic, clearDiagnostics } from '../src/debug/diagnostics'
+
+function addEvent(title: string, options: {polling?: boolean; status?: 'success' | 'error'} = {}) {
+  const operation = beginDiagnostic(title, '', {polling: options.polling})
+  if (options.status === 'error') operation.error('Ошибка сети')
+  else operation.success('Готово')
+}
 
 beforeEach(() => {
   clearDiagnostics()
@@ -27,4 +33,28 @@ test('opens the drawer and closes it with Escape when enabled', async () => {
   expect(screen.getByRole('dialog', {name: 'Журнал диагностики'})).toBeInTheDocument()
   fireEvent.keyDown(window, {key: 'Escape'})
   expect(screen.queryByRole('dialog', {name: 'Журнал диагностики'})).not.toBeInTheDocument()
+})
+
+test('hides polling events by default and shows them via the checkbox', async () => {
+  const user = userEvent.setup()
+  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
+  addEvent('GET /normal', {polling: false})
+  addEvent('GET /poll', {polling: true})
+  render(<DebugPanel />)
+  await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))
+  expect(screen.getByText('GET /normal')).toBeInTheDocument()
+  expect(screen.queryByText('GET /poll')).not.toBeInTheDocument()
+  await user.click(screen.getByLabelText('Показывать фоновые запросы'))
+  expect(screen.getByText('GET /poll')).toBeInTheDocument()
+})
+
+test('shows polling errors when errors-only filter is enabled', async () => {
+  const user = userEvent.setup()
+  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
+  addEvent('GET /poll-error', {polling: true, status: 'error'})
+  render(<DebugPanel />)
+  await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))
+  expect(screen.queryByText('GET /poll-error')).not.toBeInTheDocument()
+  await user.click(screen.getByLabelText('Только ошибки'))
+  expect(screen.getByText('GET /poll-error')).toBeInTheDocument()
 })
