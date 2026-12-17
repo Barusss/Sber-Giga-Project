@@ -383,7 +383,8 @@ def _container_boundary(previous: Fragment, current: Fragment) -> bool:
                 and previous.container_id == current.container_id)
 
 
-def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False) -> list[Clause]:
+def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False,
+                    merge_numbered_children: bool = True) -> list[Clause]:
     """Group ordered fragments into atomic, deduplicated clauses.
 
     Numbered lines start clauses. Headings never become clauses by themselves:
@@ -579,8 +580,8 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             pending_heading = None
             continue
 
-        if (conservative and clause_number is not None and current is not None
-                and clause_number.startswith(current.clause_number + ".")):
+        if (conservative and merge_numbered_children and clause_number is not None
+                and current is not None and clause_number.startswith(current.clause_number + ".")):
             current.sections.append((fragment, text))
         elif clause_number is not None:
             current = _Draft(
