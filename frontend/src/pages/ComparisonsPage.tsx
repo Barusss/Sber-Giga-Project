@@ -25,14 +25,16 @@ export type ComparisonPair = {
   tu_filename: string
   znp_filename: string
   created_at: string
-  status: 'queued'|'ready'|'reviewed'
+  status: 'queued'|'ready'|'reviewed'|'incomplete'
   run_count: number
   current_run_id: string | null
   latest: RunSummary | null
+  latest_attempt?: RunSummary | null
 }
 
 const statusLabels: Record<ComparisonPair['status'], string> = {
   queued: 'Ожидает запуска',
+  incomplete: 'Сверка не завершена',
   ready: 'На рассмотрении',
   reviewed: 'Рассмотрено',
 }
@@ -92,7 +94,8 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
   const tuDocs = documents.filter(doc => doc.kind === 'tu')
   const znpDocs = documents.filter(doc => doc.kind === 'znp')
   const existing = new Map(pairs.map(pair => [`${pair.tu_document_id}|${pair.znp_document_id}`, pair]))
-  const waiting = pairs.filter(pair => pair.status === 'queued')
+  const waiting = pairs.filter(pair => pair.status === 'queued' && !pair.latest_attempt)
+  const unfinished = pairs.filter(pair => pair.status === 'incomplete')
   const toReview = pairs.filter(pair => pair.status === 'ready')
   const reviewed = pairs.filter(pair => pair.status === 'reviewed')
 
@@ -173,6 +176,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
       <span><strong>{pairs.length}</strong> сверок</span>
       <span><strong>{pairs.reduce((total, pair) => total + pair.run_count, 0)}</strong> запусков</span>
       <span><strong>{waiting.length}</strong> ожидают</span>
+      <span><strong>{unfinished.length}</strong> не завершено</span>
       <span><strong>{toReview.length}</strong> на рассмотрении</span>
       <span><strong>{reviewed.length}</strong> рассмотрено</span>
     </div>
@@ -189,10 +193,11 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
                 const key = `${tu.id}|${znp.id}`
                 const pair = existing.get(key)
                 return <td key={znp.id}>
-                  {pair ? <Link to={`${base}/${pair.id}`} className={'workspace-matrix-cell '+pair.status}
+                  {pair ? <Link to={`${base}/${pair.id}${pair.status === 'incomplete' && pair.latest_attempt ? '?run='+pair.latest_attempt.id : ''}`} className={'workspace-matrix-cell '+pair.status}
                     title={`${tu.filename} / ${znp.filename}: ${statusLabels[pair.status]}`}>
-                    <span>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : pair.status === 'queued' ? 'Открыть и запустить' : pair.status === 'reviewed' ? 'Открыть решения' : 'Открыть результат'}</span>
-                    {pair.latest && !pair.latest.test_mode && <small>{pair.latest.stats.fulfilled ?? 0}/{pair.latest.stats.total ?? 0} соответствуют · {pair.latest.stats.needs_review ?? 0} требуют решения</small>}
+                    <span>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : pair.status === 'incomplete' ? 'Открыть диагностику' : pair.status === 'queued' ? 'Открыть и запустить' : pair.status === 'reviewed' ? 'Открыть решения' : 'Открыть результат'}</span>
+                    {pair.status === 'incomplete' && <small>Итог не опубликован</small>}
+                    {pair.status !== 'incomplete' && pair.latest && !pair.latest.test_mode && <small>{pair.latest.stats.fulfilled ?? 0}/{pair.latest.stats.total ?? 0} соответствуют · {pair.latest.stats.needs_review ?? 0} требуют решения</small>}
                   </Link> : <label className={'workspace-matrix-cell new '+(selected.includes(key) ? 'selected' : '')}>
                     <input type="checkbox" checked={selected.includes(key)} disabled={busy || approved}
                       onChange={() => toggle(key)} aria-label={`Добавить сверку ${tu.filename} и ${znp.filename}`}/>
@@ -220,6 +225,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
         <select aria-label="Фильтр сверок" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
           <option value="all">Все статусы</option>
           <option value="queued">Ожидают запуска</option>
+          <option value="incomplete">Не завершено</option>
           <option value="ready">На рассмотрении</option>
           <option value="reviewed">Рассмотрено</option>
         </select>
@@ -229,7 +235,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
         <tbody>{visible.map(pair => <tr key={pair.id}>
           <td className="workspace-doc-name">{pair.tu_filename}</td><td className="workspace-doc-name">{pair.znp_filename}</td>
           <td>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : statusLabels[pair.status]}</td><td>{pair.run_count}</td>
-          <td><div className="workspace-row-actions"><Link to={`${base}/${pair.id}`} className="workspace-link">Открыть</Link>
+          <td><div className="workspace-row-actions"><Link to={`${base}/${pair.id}${pair.status === 'incomplete' && pair.latest_attempt ? '?run='+pair.latest_attempt.id : ''}`} className="workspace-link">Открыть</Link>
             {!approved && <button type="button" className="workspace-danger" disabled={busy || runningPairs.has(pair.id)} onClick={() => remove(pair)}>Удалить пару</button>}
           </div></td>
         </tr>)}</tbody>
