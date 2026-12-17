@@ -880,3 +880,33 @@ def test_separate_numbered_tu_children_preserve_original_source_and_parent_scope
     assert rows[1].text == child.text
     assert any(s.fragment_id == parent.id for s in rows[1].context_sources)
     assert "context_scope_requires_review" in rows[1].warnings
+
+def test_repeated_source_page_furniture_never_becomes_parent():
+    import fitz
+    pdf = fitz.open()
+    for i in range(3):
+        page = pdf.new_page()
+        page.insert_text((40, 100), f"1.{i+1}. Install a circuit breaker.")
+        # ASCII pagination is sufficient to exercise the repeated margin
+        # proof independently of fonts and Russian text extraction.
+        page.insert_text((40, 800), f"{i+8} / 34")
+        page.insert_text((40, 815), f"{i+1} / 20")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert sum(b.block_type == "page_furniture" for b in blocks) == 6
+    assert sum(b.block_type != "page_furniture" for b in blocks) == 3
+
+
+def test_wrapped_root_heading_requires_explicit_child():
+    from app.documents.parser import _numbered_heading_before_child
+    assert _numbered_heading_before_child(
+        "6. Требования к релейной защите и\nпротивоаварийному управлению",
+        "6.1. Общие требования",
+    ) == 1
+    assert _numbered_heading_before_child(
+        "6. Требования к релейной защите и\nпротивоаварийному управлению",
+        "5.1. Общие требования",
+    ) is None
+    assert _numbered_heading_before_child(
+        "6. Предусмотреть защиту и\nрезервное питание",
+        "6.1. Установить выключатель.",
+    ) is None
