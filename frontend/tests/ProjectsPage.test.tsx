@@ -56,26 +56,31 @@ test('does not issue another request while retry is in flight', async () => {
   renderProjects()
   await screen.findByRole('alert')
   await user.click(screen.getByRole('button', { name: 'Повторить' }))
-  const retryButton = screen.getByRole('button', { name: 'Повторяем…' })
-  expect(retryButton).toBeDisabled()
-  await user.click(retryButton)
+  expect(screen.getByRole('status', { name: 'Загружаем проекты…' })).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument()
   expect(fetchMock).toHaveBeenCalledTimes(2)
   resolveSecond(okProjects())
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('status', { name: 'Загружаем проекты…' })).not.toBeInTheDocument()
 })
 
-test('does not show the empty state while projects are loading', async () => {
+test('shows skeleton and keeps toolbar while projects are loading', async () => {
   let resolveFetch: (value: Response) => void = () => undefined
   const pending = new Promise<Response>(resolve => { resolveFetch = resolve })
   vi.stubGlobal('fetch', vi.fn().mockReturnValue(pending))
   renderProjects()
   expect(screen.getByRole('heading', { name: 'Проекты' })).toBeInTheDocument()
+  expect(screen.getByRole('searchbox', { name: 'Поиск по проектам' })).toBeInTheDocument()
+  expect(screen.getByRole('status', { name: 'Загружаем проекты…' })).toBeInTheDocument()
   expect(screen.queryByRole('heading', { name: 'Проектов пока нет' })).not.toBeInTheDocument()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   resolveFetch({
     ok: true, status: 200, statusText: 'OK', json: async () => [],
   } as unknown as Response)
   expect(await screen.findByRole('heading', { name: 'Проектов пока нет' })).toBeInTheDocument()
+  expect(screen.queryByRole('status', { name: 'Загружаем проекты…' })).not.toBeInTheDocument()
 })
 
 test('shows onboarding empty state when there are no projects', async () => {

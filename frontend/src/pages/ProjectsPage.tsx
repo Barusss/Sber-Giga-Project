@@ -3,6 +3,7 @@ import {Link, useNavigate} from 'react-router-dom'
 import {Project, json, request} from '../api/client'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
+import {Skeleton} from '../components/Skeleton'
 
 export function ProjectsPage() {
   const navigate = useNavigate()
@@ -22,7 +23,8 @@ export function ProjectsPage() {
     if (inFlight.current) return
     inFlight.current = true
     if (isRetry) setRetrying(true)
-    else setLoading(true)
+    setLoadError(null)
+    setLoading(true)
     try {
       setItems(await request<Project[]>('/projects'))
       setLoadError(null)
@@ -31,7 +33,7 @@ export function ProjectsPage() {
     } finally {
       inFlight.current = false
       if (isRetry) setRetrying(false)
-      else setLoading(false)
+      setLoading(false)
     }
   }, [])
 
@@ -91,7 +93,9 @@ export function ProjectsPage() {
           <option value="approved">Утверждены</option>
         </select>
       </div>
-      {loadError == null && !loading && (filtered.length ? (
+      {loadError == null && (loading ? (
+        <Skeleton rows={4} columns={4} label="Загружаем проекты…" />
+      ) : filtered.length ? (
         <div className="workspace-table-scroll"><table className="workspace-table">
           <thead><tr><th>Название</th><th>Статус</th><th>Создан</th><th></th></tr></thead>
           <tbody>{filtered.map(project => <tr key={project.id}>
