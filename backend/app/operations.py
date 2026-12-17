@@ -311,7 +311,10 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
         kwargs["checkpoint_job_id"] = job.id
         kwargs["checkpoint_session_factory"] = SessionLocal
         result = execute_comparison(job.project_id, pair_id, db, **kwargs)
-        results.append({"pair_id": pair_id, "run_id": result["run"]["id"]})
+        entry = {"pair_id": pair_id, "run_id": result["run"]["id"]}
+        if result["run"].get("assessment_state") == "incomplete":
+            entry["assessment_state"] = "incomplete"
+        results.append(entry)
         done.add(pair_id)
         _update(db, job.id, stage="comparing",
                 message=f"Выполнено сверок: {index + 1} из {len(pair_ids)}",
@@ -422,8 +425,13 @@ def _worker(job_id: str):
                 else:
                     result = _run_comparisons(db, job)
                 diagnostics.capture("operation", "response", result)
+                incomplete = (job.kind == "comparison" and any(
+                    entry.get("assessment_state") == "incomplete"
+                    for entry in result.get("runs", [])
+                ))
                 _update(db, job_id, status="completed", stage="complete",
-                        message="Операция завершена", result=result)
+                        message=("Сверка не завершена: сохранена диагностика"
+                                 if incomplete else "Операция завершена"), result=result)
             except _JobCancelled:
                 db.rollback()
                 _update(db, job_id, status="cancelled", stage="cancelled",
