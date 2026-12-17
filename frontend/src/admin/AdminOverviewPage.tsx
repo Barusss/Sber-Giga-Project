@@ -29,7 +29,26 @@ export function AdminOverviewPage() {
       {loading ? (
         <Skeleton rows={3} columns={3} label="Загружаем состояние системы…" />
       ) : health ? (
-        <div className="admin-health-grid" role="region" aria-label="Состояние системы" />
+        <div className="admin-health-grid" role="region" aria-label="Состояние системы">
+          <article className="admin-health-card">
+            <h3>Backend</h3>
+            <p className="admin-health-value">
+              <span className={'admin-health-status ' + (health.backend.status === 'ok' ? 'ok' : 'error')}>
+                {health.backend.status === 'ok' ? 'Работает' : 'Недоступен'}
+              </span>
+            </p>
+            <p className="muted">Git SHA: <code>{health.backend.git_sha}</code></p>
+          </article>
+          <article className="admin-health-card">
+            <h3>База данных</h3>
+            <p className="admin-health-value">
+              <span className={'admin-health-status ' + (health.database.status === 'ok' ? 'ok' : 'error')}>
+                {health.database.status === 'ok' ? 'Работает' : 'Ошибка'}
+              </span>
+            </p>
+            <p className="muted">Миграция: <span>{health.database.migration ?? '—'}</span></p>
+          </article>
+        </div>
       ) : null}
     </section>
   )

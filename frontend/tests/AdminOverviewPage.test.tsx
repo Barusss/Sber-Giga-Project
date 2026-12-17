@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AdminOverviewPage } from '../src/admin/AdminOverviewPage'
 import { saveAdminToken } from '../src/admin/auth'
@@ -53,4 +53,36 @@ test('requests admin health with the stored token', async () => {
   const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
   expect(String(url)).toContain('/api/v1/admin/health')
   expect(new Headers(init.headers).get('X-Admin-Token')).toBe('secret-token')
+})
+
+test('shows backend and database health cards', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson(healthPayload())))
+  render(<AdminOverviewPage />)
+  await screen.findByRole('region', {name: 'Состояние системы'})
+
+  const backendCard = screen.getByRole('heading', {name: 'Backend'}).closest('article') as HTMLElement
+  expect(within(backendCard).getByText('Работает')).toBeInTheDocument()
+  expect(within(backendCard).getByText('abc123')).toBeInTheDocument()
+
+  const databaseCard = screen.getByRole('heading', {name: 'База данных'}).closest('article') as HTMLElement
+  expect(within(databaseCard).getByText('Работает')).toBeInTheDocument()
+  expect(within(databaseCard).getByText('0015')).toBeInTheDocument()
+})
+
+test('shows database error and a dash for a missing migration', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({
+    ...healthPayload(),
+    status: 'degraded',
+    database: {status: 'error', migration: null},
+  })))
+  render(<AdminOverviewPage />)
+  await screen.findByRole('region', {name: 'Состояние системы'})
+
+  expect(within(
+    screen.getByRole('heading', {name: 'Backend'}).closest('article') as HTMLElement,
+  ).getByText('Работает')).toBeInTheDocument()
+  const databaseCard = screen.getByRole('heading', {name: 'База данных'}).closest('article') as HTMLElement
+  expect(within(databaseCard).getByText('Ошибка')).toBeInTheDocument()
+  expect(within(databaseCard).getByText('—')).toBeInTheDocument()
+  expect(within(databaseCard).queryByText('Работает')).not.toBeInTheDocument()
 })
