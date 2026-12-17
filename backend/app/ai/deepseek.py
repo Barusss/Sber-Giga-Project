@@ -90,8 +90,10 @@ class DeepSeekClient:
         conversation: list[dict[str, Any]] | None = None,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: str = "auto",
+        max_tokens: int | None = None,
     ) -> str | dict[str, Any]:
         """Return model text; json_mode asks DeepSeek for one JSON object."""
+        max_tokens = self._config.deepseek_max_tokens if max_tokens is None else max_tokens
         self._request_usage.total = None
         self._request_usage.call_id = None
         key = self._config.deepseek_api_key.get_secret_value().strip()
@@ -113,7 +115,7 @@ class DeepSeekClient:
             ],
             "thinking": {"type": self._config.deepseek_thinking},
             "stream": False,
-            "max_tokens": self._config.deepseek_max_tokens,
+            "max_tokens": max_tokens,
         }
         if self._config.deepseek_thinking == "disabled":
             body["temperature"] = 0
@@ -137,7 +139,7 @@ class DeepSeekClient:
             model=self._config.deepseek_model,
             thinking=self._config.deepseek_thinking,
             json_mode=json_mode,
-            max_tokens=self._config.deepseek_max_tokens,
+            max_tokens=max_tokens,
             timeout_seconds=self._config.deepseek_timeout_seconds,
             request_bytes=len(request_bytes),
             prompt_chars=len(system_prompt) + len(user_prompt),
@@ -297,7 +299,7 @@ class DeepSeekClient:
         if finish_reason == "length":
             diagnostics.record(
                 "provider.response.rejected", call_id=call_id, code="finish_reason_length",
-                max_tokens=self._config.deepseek_max_tokens,
+                max_tokens=max_tokens,
                 completion_tokens=usage.get("completion_tokens"),
             )
             raise DeepSeekResponseError(
@@ -330,12 +332,12 @@ class DeepSeekClient:
         return self.complete(system_prompt="", user_prompt="", conversation=messages,
                              tools=tools, tool_choice=tool_choice)
 
-    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
+    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools, max_tokens=None) -> dict:
         # Independent finalization needs no hidden reasoning transcript.
-        message = self.complete_tool_turn(messages=[
+        message = self.complete(system_prompt="", user_prompt="", conversation=[
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
-        ], tools=tools, tool_choice="auto")
+        ], tools=tools, tool_choice="auto", max_tokens=max_tokens)
         return {key: message[key] for key in ("content", "tool_calls") if key in message}
 
     def complete_json(
@@ -343,10 +345,11 @@ class DeepSeekClient:
         *,
         system_prompt: str,
         user_prompt: str,
+        max_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Generate and parse one JSON object for facts or requirement extraction."""
         raw = self.complete(
-            system_prompt=system_prompt, user_prompt=user_prompt, json_mode=True,
+            system_prompt=system_prompt, user_prompt=user_prompt, json_mode=True, max_tokens=max_tokens,
         )
         try:
             value = json.loads(raw)
