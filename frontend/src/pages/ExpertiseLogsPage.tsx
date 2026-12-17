@@ -5,7 +5,7 @@ import './expertise-logs.css'
 
 type Run = {run_id:string; timestamp:string; operation_kind?:string; job_id?:string; document_id?:string; capture_payloads:boolean}
 type Event = {timestamp:string; event:string; phase?:string; call_id?:string; [key:string]:unknown}
-type Call = {call_id:string; timestamp:string; phase?:string; service:string; status:string; model?:string; status_code?:number; elapsed_ms?:number; prompt_tokens?:number; completion_tokens?:number; total_tokens?:number; prompt_cache_hit_tokens?:number; prompt_cache_miss_tokens?:number; error_type?:string; events:number}
+type Call = {call_id:string; timestamp:string; phase?:string; service:string; status:string; model?:string; status_code?:number; elapsed_ms?:number; prompt_tokens?:number; completion_tokens?:number; reasoning_tokens?:number; total_tokens?:number; prompt_cache_hit_tokens?:number; prompt_cache_miss_tokens?:number; error_type?:string; events:number}
 type Page<T> = {items:T[]; next_offset:number|null}
 type RunPage = Page<Run> & {enabled:boolean; payloads_enabled:boolean}
 type Capture = {available:boolean; reason?:string; data?:unknown}
@@ -50,6 +50,8 @@ const events:Record<string,string> = {
   'matching.role_rejected':'Отклонена служебная классификация технического текста',
   'matching.row_rejected':'Предложения модели по положению не приняты; нужна отдельная проверка',
   'matching.llm_failure':'Ошибка модели при сопоставлении',
+  'matching.tool':'Вызов локального инструмента',
+  'matching.tools.skipped':'Инструменты пропущены из-за лимита контекста',
   'provider.request.start':'Запрос DeepSeek подготовлен',
   'provider.http.attempt':'HTTP-запрос DeepSeek',
   'provider.http.response':'HTTP-ответ DeepSeek',
@@ -81,7 +83,7 @@ const fieldNames:Record<string,string> = {
   status:'Статус', stage:'Этап', phase:'Фаза', current:'Обработано', total:'Всего',
   elapsed_ms:'Длительность, мс', status_code:'HTTP', error_type:'Тип ошибки',
   reason:'Причина', finish_reason:'Причина завершения', prompt_tokens:'Входные токены',
-  completion_tokens:'Выходные токены', total_tokens:'Всего токенов',
+  completion_tokens:'Выходные токены', reasoning_tokens:'Токены углублённого анализа', total_tokens:'Всего токенов',
   prompt_cache_hit_tokens:'Токенов из кеша', prompt_cache_miss_tokens:'Токенов без кеша',
   model:'Модель', candidate_count:'Кандидатов', atom_index:'Номер положения',
   clause_number:'Положение', batch:'Пакет', accepted:'Принято доказательств',
@@ -363,7 +365,7 @@ export function ExpertiseLogsPage() {
               <td><span className={'log-status '+c.status}>{label(c.status,statuses)}</span>
                 {c.status_code!==undefined&&<><br/><small>HTTP {c.status_code}</small></>}
                 {c.error_type&&<><br/><small>{c.error_type}</small></>}</td>
-              <td>{num(c.prompt_tokens)} / {num(c.completion_tokens)}<br/><small>Всего: {num(c.total_tokens)}</small>{c.prompt_cache_hit_tokens!==undefined&&<><br/><small>Кеш: {num(c.prompt_cache_hit_tokens)}</small></>}</td>
+              <td>{num(c.prompt_tokens)} / {num(c.completion_tokens)}<br/><small>Всего: {num(c.total_tokens)}</small>{c.reasoning_tokens!==undefined&&<><br/><small>Углублённый анализ: {num(c.reasoning_tokens)}</small></>}{c.prompt_cache_hit_tokens!==undefined&&<><br/><small>Кеш: {num(c.prompt_cache_hit_tokens)}</small></>}</td>
               <td>{c.elapsed_ms===undefined?'—':(c.elapsed_ms/1000).toFixed(2)+' с'}</td>
               <td><button className="secondary" onClick={()=>openCall(c.call_id)}>Открыть</button></td>
             </tr>)}</tbody>
