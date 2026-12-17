@@ -79,3 +79,28 @@ def test_require_admin_uses_constant_time_compare(admin_access, monkeypatch):
     )
     require_admin("test-admin-token")
     assert calls == [(b"test-admin-token", b"test-admin-token")]
+
+
+def test_admin_health_requires_token(client, admin_access):
+    admin_access()
+    assert client.get("/api/v1/admin/health").status_code == 401
+    assert client.get("/api/v1/admin/health", headers={"X-Admin-Token": "wrong"}).status_code == 401
+    response = client.get("/api/v1/admin/health", headers={"X-Admin-Token": "test-admin-token"})
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+
+
+def test_admin_health_hidden_when_disabled(client, admin_access):
+    admin_access(enabled=False)
+    assert client.get("/api/v1/admin/health").status_code == 404
+    assert client.get(
+        "/api/v1/admin/health", headers={"X-Admin-Token": "test-admin-token"},
+    ).status_code == 404
+
+
+def test_existing_health_and_projects_remain_available(client, admin_access):
+    admin_access(enabled=False)
+    assert client.get("/health").json() == {"status": "ok"}
+    projects = client.get("/api/v1/projects")
+    assert projects.status_code == 200
+    assert isinstance(projects.json(), list)
