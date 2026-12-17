@@ -38,6 +38,7 @@ from app.requirements.coverage import (
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
+    explicit_object_ids_disjoint, coverage_scope_allows,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -565,6 +566,15 @@ class ZnPFirstAgent:
         scope_consistent = scope_overlap(requirement.text, atom.text) and not semantic_scope_conflict(
             tu_scope, znp_scope,
         )
+        # Lexical overlap ranks candidates. It is not proof that a semantic
+        # paraphrase refers to a different object. Preserve the hard scope
+        # conflicts and let independent Coverage decide the rest.
+        coverage_scope_consistent = not (
+            semantic_scope_conflict(tu_scope, znp_scope)
+            or semantic_scope_conflict(tu_quote, znp_quote)
+            or explicit_object_ids_disjoint(tu_quote, znp_quote)
+            or explicit_object_ids_disjoint(tu_scope, znp_scope)
+        )
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
                     or "object_scope_unknown" in quote_params["mismatch_types"]
@@ -609,6 +619,7 @@ class ZnPFirstAgent:
             "quote_comparison_status": quote_params["comparison_status"],
             "quote_mismatch_types": quote_params["mismatch_types"],
             "scope_consistent": scope_consistent,
+            "coverage_scope_consistent": coverage_scope_consistent,
             "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
         }
@@ -1067,7 +1078,7 @@ class ZnPFirstAgent:
         def evidence_for(requirement):
             return [entry for entry in links[requirement.id]
                     if entry["relation"] in {"supports", "partial"}
-                    and entry.get("scope_consistent", True)]
+                    and coverage_scope_allows(entry)]
 
         def coverage_for(requirement, evidence):
             if self.grouped_matching:
@@ -1233,7 +1244,7 @@ class ZnPFirstAgent:
                 source_links=len(entries),
             )
             evidence = [x for x in entries if x["relation"] in {"supports", "partial"}
-                        and x.get("scope_consistent", True)]
+                        and coverage_scope_allows(x)]
             initial_evidence = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
             initial = (prepared_initial if prepared_initial is not None
                        else coverage_for(requirement, evidence) if model_available else [])
@@ -1401,7 +1412,7 @@ class ZnPFirstAgent:
                 accepted=len(targeted),
             )
             evidence = [x for x in entries if x["relation"] in {"supports", "partial"}
-                        and x.get("scope_consistent", True)]
+                        and coverage_scope_allows(x)]
             # Never pay for the same coverage analysis twice when targeted
             # retrieval added no new evidence.
             if initial and initial_evidence == json.dumps(evidence, ensure_ascii=False, sort_keys=True):
@@ -1711,7 +1722,7 @@ class ZnPFirstAgent:
                 and not any(blocking_coverage_warnings(entry)
                             for entry in matches
                             if entry["link_id"] in approved_evidence_ids
-                            or entry.get("proposed_relation") in {"supports", "conflicts"})
+                            or entry.get("proposed_relation") == "conflicts")
                 # A demoted contradiction is not proof of absence of a
                 # contradiction. Leave semantically plausible opposition
                 # for explicit review rather than silently accepting it.
