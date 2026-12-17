@@ -179,3 +179,93 @@ def resolve_pair(proposal, requirement, atom, fragments, znp_document_id=None):
 def public_range(entry):
     from dataclasses import asdict
     return {"id": entry.id, **asdict(entry)}
+
+
+REVIEW_RANGE_PROMPT = """
+Если в задании есть evidence_version=2, выбирай tu_range_id и znp_range_id
+из range_ids собственного требования и кандидата. evidence_ranges[id]
+содержит [source_id, start, end], полуоткрытые границы в range_sources[source_id].
+Тексты источников переданы целиком. Для этих ID цитаты не переписывай.
+Для нескольких фактов верни отдельные пары. Читай весь исходный контекст
+и сохраняй условия, отрицания, единицы, режим и исключения. Ссылка на
+заголовок не является техническим доказательством. Если диапазоны не
+подходят, разрешены прежние дословные цитаты.
+"""
+
+
+def add_review_catalog(payload, requirement, candidates, fragments, documents, *,
+                       candidate_field, requirement_field):
+    """Project the same verified ranges into Targeted or independent audit.
+
+    IDs are local to one task (not to a batch of stage_jobs). Keep full
+    source text for contextual reading; compact staging deduplicates it.
+    """
+    catalog, ranges, texts, text_ids = {}, {}, {}, {}
+    by_id = {_owner_id(candidate): candidate for candidate in candidates}
+    owners = [("tu", requirement, payload[requirement_field])]
+    owners.extend(("znp", by_id[row["atom_id"]], row)
+                  for row in payload[candidate_field] if row["atom_id"] in by_id)
+    for side, owner, projected in owners:
+        projected["range_ids"] = []
+        for entry in source_candidates(owner, side, documents[side], fragments):
+            parent = (entry.fragment_id, entry.parent_start, entry.parent_end)
+            if parent not in text_ids:
+                sid = f"s{len(texts) + 1}"
+                text_ids[parent] = sid
+                raw = _field(fragments[entry.fragment_id], "text")
+                texts[sid] = raw[entry.parent_start:entry.parent_end]
+            key = f"e{len(ranges) + 1}"
+            ranges[key] = [text_ids[parent], entry.start_offset - entry.parent_start,
+                           entry.end_offset - entry.parent_start]
+            catalog[key] = entry
+            projected["range_ids"].append(key)
+    payload.update(evidence_version=2, evidence_ranges=ranges, range_sources=texts)
+    return catalog
+
+
+def resolve_review_proposals(reply, field, requirement, candidates, catalog):
+    """Materialize authorized pairs, not arbitrary model-provided offsets."""
+    if not isinstance(reply, dict) or not isinstance(reply.get(field), list):
+        return reply
+    allowed = {_owner_id(candidate) for candidate in candidates}
+    for proposal in reply[field]:
+        if not isinstance(proposal, dict):
+            continue
+        proposal.pop("_resolved_ranges", None)
+        if not any(side + "_range_id" in proposal for side in ("tu", "znp")):
+            continue
+        aid = proposal.get("atom_id")
+        pair = []
+        if isinstance(aid, str) and aid in allowed:
+            for side, owner_id in (("tu", _owner_id(requirement)), ("znp", aid)):
+                key = proposal.get(side + "_range_id")
+                entry = catalog.get(key) if isinstance(key, str) else None
+                if (entry is None or entry.side != side or entry.owner_id != owner_id
+                        or (proposal.get(side + "_quote") is not None
+                            and proposal.get(side + "_quote") != entry.text)):
+                    break
+                pair.append(entry)
+        if len(pair) == 2:
+            proposal["_resolved_ranges"] = tuple(pair)
+            proposal["tu_quote"], proposal["znp_quote"] = (entry.text for entry in pair)
+        else:
+            proposal["tu_quote"] = proposal["znp_quote"] = None
+    return reply
+
+
+def restore_public_pair(records, requirement, atom, fragments, znp_document_id):
+    """Verify persisted ranges against the original owners at publication."""
+    if not isinstance(records, list) or len(records) != 2:
+        return None
+    try:
+        entries = []
+        for record in records:
+            entry = EvidenceRange(**{k: v for k, v in record.items() if k != "id"})
+            if record.get("id") != entry.id:
+                return None
+            entries.append(entry)
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return resolve_pair({"_resolved_ranges": tuple(entries), "tu_quote": entries[0].text,
+                         "znp_quote": entries[1].text},
+                        requirement, atom, fragments, znp_document_id)
