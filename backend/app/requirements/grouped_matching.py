@@ -30,6 +30,13 @@ section_path, source_ids и table_container_ids определяют собст�
  "confidence":0.0,"reasoning":"краткое объяснение"}]}.
 Цитата должна быть подстрокой и текста атома/ТУ, и одного его исходного
 фрагмента (если он передан); znp_quote максимум 600 символов.
+Для точной привязки предпочтительно верни tu_source_id и znp_source_id
+из source_ids именно выбранного кандидата и текущего атома.
+Если весь исходный фрагмент является подходящим коротким доказательством
+(до 600 символов), цитату можно не повторять: сервер возьмёт её по ID.
+Если нужен только отрывок длинного фрагмента, дополнительно верни
+tu_quote/znp_quote как точную непрерывную подстроку указанного фрагмента.
+context_source_ids и point_source_ids не дают права цитировать другой пункт.
 Не склеивай цитаты из разных строк, не выдумывай ID.
 Для каждого атома сначала прочитай его полный текст по text_id, затем
 проверь ВСЕ существенные самостоятельные требования: числа, пределы,
@@ -301,6 +308,49 @@ def build_payload(rows, fragments_by_id=None, *, promote_points=False):
                 tu[rid]["point_source_ids"] = refs(item["point_sources"])
     return {"phase": "matching", "znp_atoms": atoms,
             "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
+
+
+def resolve_source_quotes(reply, payload):
+    """Resolve only the source IDs belonging to this atom and candidate.
+
+    Legacy literal quotes stay supported. An invalid explicit source ID
+    must not silently fall back to a different source or to a guessed quote.
+    """
+    from app.requirements.tools import _normalize_quote_text
+    if not isinstance(reply, dict) or not isinstance(reply.get("links"), list):
+        return reply
+    atoms = {row["id"]: row for row in payload["znp_atoms"]}
+    candidates = payload["tu_candidates"]
+    sources, texts = payload["source_pool"], payload["text_pool"]
+    for row in reply["links"]:
+        if not isinstance(row, dict) or not isinstance(row.get("atom_id"), str):
+            continue
+        atom = atoms.get(row["atom_id"])
+        if atom is None or not isinstance(row.get("links"), list):
+            continue
+        allowed = set(atom["candidate_ids"]) | set(atom["context_candidate_ids"])
+        for link in row["links"]:
+            if not isinstance(link, dict):
+                continue
+            rid = link.get("requirement_id")
+            if not isinstance(rid, str) or rid not in allowed:
+                continue
+            for side, owner in (("tu", candidates[rid]), ("znp", atom)):
+                key, quote_key = side + "_source_id", side + "_quote"
+                if key not in link:
+                    continue
+                sid = link[key]
+                if not isinstance(sid, str) or sid not in owner["source_ids"]:
+                    link[quote_key] = None
+                    continue
+                text = texts[sources[sid]["text_id"]]
+                quote = link.get(quote_key)
+                if quote is None:
+                    link[quote_key] = text if 0 < len(text.strip()) <= 600 else None
+                elif (not isinstance(quote, str) or not quote.strip()
+                      or _normalize_quote_text(quote) not in _normalize_quote_text(text)):
+                    link[quote_key] = None
+    return reply
 
 
 def encode_payload(rows, fragments_by_id=None, *, promote_points=False):
