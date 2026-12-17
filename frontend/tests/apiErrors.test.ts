@@ -72,3 +72,30 @@ test.each([500, 502, 503, 504])('HTTP %i is a retryable server error', (status) 
 test('HTTP 400 is not classified as a server error', () => {
   expect(createHttpError(400, 'Bad Request', null).kind).not.toBe('server')
 })
+
+test('HTTP 400 keeps a non-empty string backend detail as message', () => {
+  const error = createHttpError(400, 'Bad Request', '  Поле обязательно  ')
+  expect(error.kind).toBe('http')
+  expect(error.message).toBe('Поле обязательно')
+  expect(error.detail).toBe('Поле обязательно')
+})
+
+test('HTTP 400 without detail gives a friendly fallback', () => {
+  const error = createHttpError(400, 'Bad Request', null)
+  expect(error.message).toBe('Не удалось выполнить запрос. Проверьте введённые данные и повторите попытку.')
+  expect(error.detail).toBe('400 Bad Request')
+})
+
+test('HTTP 400 with object detail serializes it instead of [object Object]', () => {
+  const payload = {field: 'name', reason: 'required'}
+  const error = createHttpError(400, 'Bad Request', payload)
+  expect(error.detail).toBe(JSON.stringify(payload))
+  expect(error.message).not.toContain('[object Object]')
+})
+
+test('HTTP 422 with array detail keeps technical JSON', () => {
+  const payload = [{loc: ['body', 'name'], msg: 'required'}]
+  const error = createHttpError(422, 'Unprocessable Entity', payload)
+  expect(error.detail).toBe(JSON.stringify(payload))
+  expect(error.message).toBe('Не удалось выполнить запрос. Проверьте введённые данные и повторите попытку.')
+})

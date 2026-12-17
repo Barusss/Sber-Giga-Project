@@ -84,7 +84,9 @@ export function createHttpError(status: number, statusText: string, backendDetai
       {status, retryable: true},
     )
   }
-  return new ApiError('http', `${status} ${statusText}`.trim(), technical, {status, retryable: false})
+  const backendText = typeof backendDetail === 'string' ? backendDetail.trim() : ''
+  const message = backendText || 'Не удалось выполнить запрос. Проверьте введённые данные и повторите попытку.'
+  return new ApiError('http', message, technical, {status, retryable: false})
 }
 
 export function normalizeApiError(error: unknown): ApiError {
