@@ -23,7 +23,10 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.core.config import settings
 from app.requirements.matching_tools import complete_matching
-from app.requirements.evidence_ranges import resolve_pair, public_range
+from app.requirements.evidence_ranges import (
+    resolve_pair, public_range, add_review_catalog, resolve_review_proposals,
+    REVIEW_RANGE_PROMPT,
+)
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
     prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
@@ -330,7 +333,7 @@ class ZnPFirstAgent:
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
         znp_by_id: dict[str, ZNPClause],
     ) -> dict[str, Any]:
-        return {
+        payload = {
             "phase": "targeted",
             "tu_requirement": {
                 "id": requirement.id,
@@ -357,11 +360,32 @@ class ZnPFirstAgent:
                 ],
             } for item in candidates],
         }
+        if self._range_documents():
+            add_review_catalog(payload, requirement,
+                               [znp_by_id[row["clause_id"]] for row in candidates],
+                               self._fragments_by_id, self._range_documents(),
+                               candidate_field="znp_candidates", requirement_field="tu_requirement")
+        return payload
+
+    def _targeted_prompt(self):
+        return TARGETED_PROMPT + (REVIEW_RANGE_PROMPT if self._range_documents() else "")
+
+    def _resolve_targeted_ranges(self, requirement, candidates, znp_by_id, reply):
+        if not self._range_documents():
+            return reply
+        payload = self._targeted_payload(requirement, candidates, znp_by_id)
+        owners = [znp_by_id[row["clause_id"]] for row in candidates]
+        catalog = add_review_catalog(payload, requirement, owners,
+                                     self._fragments_by_id, self._range_documents(),
+                                     candidate_field="znp_candidates", requirement_field="tu_requirement")
+        return resolve_review_proposals(reply, "links", requirement, owners, catalog)
+
     def _judge_targeted(self, requirement, candidates, znp_by_id):
-        return self.ai.complete_json(
-            system_prompt=TARGETED_PROMPT,
+        reply = self.ai.complete_json(
+            system_prompt=self._targeted_prompt(),
             user_prompt=json.dumps(self._targeted_payload(requirement, candidates, znp_by_id), ensure_ascii=False),
         )
+        return self._resolve_targeted_ranges(requirement, candidates, znp_by_id, reply)
 
     def _judge_targeted_adaptive(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
@@ -1231,14 +1255,15 @@ class ZnPFirstAgent:
                                              self._targeted_payload(requirement, target[0], znp_by_id),
                                              100 + 180 * len(target[0])))
                 prepared.append((requirement, initial, target))
-            replies = run_stage_jobs("targeted", jobs, points, TARGETED_PROMPT,
+            replies = run_stage_jobs("targeted", jobs, points, self._targeted_prompt(),
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, initial, target in prepared:
                 future = None
                 if target and target[0]:
                     selected = target[0]
                     ids = {row["clause_id"] for row in selected}
-                    reply = replies.get(requirement.id)
+                    reply = self._resolve_targeted_ranges(requirement, selected, znp_by_id,
+                                                           replies.get(requirement.id))
                     valid = isinstance(reply, dict) and isinstance(reply.get("links"), list)
                     future = Future()
                     future.set_result({
