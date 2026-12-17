@@ -1,8 +1,19 @@
 """Admin access, health endpoint and diagnostics configuration tests."""
+from fastapi import HTTPException
 from pydantic import SecretStr
 import pytest
+import secrets
 
+from app.admin.access import require_admin
 from app.core.config import Settings, settings
+
+
+@pytest.fixture
+def admin_access(monkeypatch):
+    def configure(*, enabled=True, token="test-admin-token"):
+        monkeypatch.setattr(settings, "admin_enabled", enabled)
+        monkeypatch.setattr(settings, "admin_token", SecretStr(token))
+    return configure
 
 
 def test_admin_defaults_are_disabled(monkeypatch):
@@ -23,3 +34,48 @@ def test_admin_settings_read_from_environment(monkeypatch):
     assert loaded.admin_token.get_secret_value() == "secret-token"
     assert loaded.git_sha == "abc123"
     assert "secret-token" not in repr(loaded.admin_token)
+
+
+def test_require_admin_hides_when_disabled(admin_access):
+    admin_access(enabled=False)
+    with pytest.raises(HTTPException) as exc:
+        require_admin(None)
+    assert exc.value.status_code == 404
+
+
+def test_require_admin_hides_when_token_is_empty(admin_access):
+    admin_access(enabled=True, token="")
+    with pytest.raises(HTTPException) as exc:
+        require_admin(None)
+    assert exc.value.status_code == 404
+
+
+def test_require_admin_rejects_missing_header(admin_access):
+    admin_access()
+    with pytest.raises(HTTPException) as exc:
+        require_admin(None)
+    assert exc.value.status_code == 401
+
+
+def test_require_admin_rejects_wrong_token(admin_access):
+    admin_access()
+    with pytest.raises(HTTPException) as exc:
+        require_admin("wrong-token")
+    assert exc.value.status_code == 401
+
+
+def test_require_admin_accepts_correct_token(admin_access):
+    admin_access()
+    assert require_admin("test-admin-token") is None
+
+
+def test_require_admin_uses_constant_time_compare(admin_access, monkeypatch):
+    admin_access()
+    calls = []
+    real = secrets.compare_digest
+    monkeypatch.setattr(
+        "app.admin.access.secrets.compare_digest",
+        lambda left, right: calls.append((left, right)) or real(left, right),
+    )
+    require_admin("test-admin-token")
+    assert calls == [(b"test-admin-token", b"test-admin-token")]
