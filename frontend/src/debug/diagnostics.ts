@@ -69,6 +69,34 @@ export function getDiagnostics() {
   return entries
 }
 
+export type DiagnosticGroup = DiagnosticEntry & {count: number}
+
+function sameEvent(left: DiagnosticEntry, right: DiagnosticEntry): boolean {
+  return left.title === right.title
+    && left.status === right.status
+    && left.detail === right.detail
+    && left.kind === right.kind
+}
+
+export function groupDiagnostics(entries: DiagnosticEntry[]): DiagnosticGroup[] {
+  const groups: DiagnosticGroup[] = []
+  for (const entry of entries) {
+    const previous = groups[groups.length - 1]
+    if (previous && sameEvent(previous, entry)) {
+      const newest = entry.updatedAt > previous.updatedAt ? entry : previous
+      groups[groups.length - 1] = {
+        ...previous,
+        count: previous.count + 1,
+        updatedAt: Math.max(previous.updatedAt, entry.updatedAt),
+        history: newest.history,
+      }
+    } else {
+      groups.push({...entry, count: 1})
+    }
+  }
+  return groups
+}
+
 export function clearDiagnostics() {
   // Running operations remain visible so their final status is not lost.
   entries = entries.filter(entry => entry.status === 'running')
