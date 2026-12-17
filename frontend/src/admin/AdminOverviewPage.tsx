@@ -48,6 +48,11 @@ export function AdminOverviewPage() {
             </p>
             <p className="muted">Миграция: <span>{health.database.migration ?? '—'}</span></p>
           </article>
+          <article className="admin-health-card">
+            <h3>Операции</h3>
+            <p className="admin-health-value">{`Активные: ${health.operations.active ?? '—'}`}</p>
+            <p className="muted">{`С ошибками: ${health.operations.failed ?? '—'}`}</p>
+          </article>
         </div>
       ) : null}
     </section>

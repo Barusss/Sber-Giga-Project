@@ -69,6 +69,31 @@ test('shows backend and database health cards', async () => {
   expect(within(databaseCard).getByText('0015')).toBeInTheDocument()
 })
 
+test('shows active and failed operations counts', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({
+    ...healthPayload(),
+    operations: {active: 3, failed: 1},
+  })))
+  render(<AdminOverviewPage />)
+  await screen.findByRole('region', {name: 'Состояние системы'})
+  const operationsCard = screen.getByRole('heading', {name: 'Операции'}).closest('article') as HTMLElement
+  expect(within(operationsCard).getByText('Активные: 3')).toBeInTheDocument()
+  expect(within(operationsCard).getByText('С ошибками: 1')).toBeInTheDocument()
+})
+
+test('shows dashes when operation counts are unavailable', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({
+    ...healthPayload(),
+    status: 'degraded',
+    operations: {active: null, failed: null},
+  })))
+  render(<AdminOverviewPage />)
+  await screen.findByRole('region', {name: 'Состояние системы'})
+  const operationsCard = screen.getByRole('heading', {name: 'Операции'}).closest('article') as HTMLElement
+  expect(within(operationsCard).getByText('Активные: —')).toBeInTheDocument()
+  expect(within(operationsCard).getByText('С ошибками: —')).toBeInTheDocument()
+})
+
 test('shows database error and a dash for a missing migration', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okJson({
     ...healthPayload(),
