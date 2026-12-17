@@ -4,7 +4,7 @@ This is a provenance primitive, not an engineering verdict. The caller must
 still establish roles, applicable context, table geometry and entailment.
 No model-provided offsets or text are trusted during resolution.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import re
@@ -150,6 +150,22 @@ def source_candidates(owner, side, document_id, fragments):
     return result
 
 
+def narrow_range(entry, quote):
+    """Optional exact refinement within one allowed range, never a text search
+    across fragments or an invented offset. Repeated substrings are ambiguous.
+    The full original parent remains in the semantic context.
+    """
+    if quote is None:
+        return entry
+    if not isinstance(quote, str) or not quote.strip():
+        return None
+    offset = entry.text.find(quote)
+    if offset < 0 or entry.text.find(quote, offset + 1) >= 0:
+        return None
+    return replace(entry, start_offset=entry.start_offset + offset,
+                   end_offset=entry.start_offset + offset + len(quote), text=quote)
+
+
 def resolve_pair(proposal, requirement, atom, fragments, znp_document_id=None):
     """Reverify server-resolved ranges at the common link gate.
 
@@ -185,7 +201,8 @@ REVIEW_RANGE_PROMPT = """
 Если в задании есть evidence_version=2, выбирай tu_range_id и znp_range_id
 из range_ids собственного требования и кандидата. evidence_ranges[id]
 содержит [source_id, start, end], полуоткрытые границы в range_sources[source_id].
-Тексты источников переданы целиком. Для этих ID цитаты не переписывай.
+Тексты источников переданы целиком. Для этих ID цитаты не переписывай. При необходимости точнее указать факт
+можно дополнительно дать дословную уникальную подстроку выбранного диапазона.
 Для нескольких фактов верни отдельные пары. Читай весь исходный контекст
 и сохраняй условия, отрицания, единицы, режим и исключения. Ссылка на
 заголовок не является техническим доказательством. Если диапазоны не
@@ -240,9 +257,10 @@ def resolve_review_proposals(reply, field, requirement, candidates, catalog):
             for side, owner_id in (("tu", _owner_id(requirement)), ("znp", aid)):
                 key = proposal.get(side + "_range_id")
                 entry = catalog.get(key) if isinstance(key, str) else None
-                if (entry is None or entry.side != side or entry.owner_id != owner_id
-                        or (proposal.get(side + "_quote") is not None
-                            and proposal.get(side + "_quote") != entry.text)):
+                if entry is None or entry.side != side or entry.owner_id != owner_id:
+                    break
+                entry = narrow_range(entry, proposal.get(side + "_quote"))
+                if entry is None:
                     break
                 pair.append(entry)
         if len(pair) == 2:
