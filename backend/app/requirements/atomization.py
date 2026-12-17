@@ -99,7 +99,7 @@ def _explicit_unit_header(fragment, previous, following):
     return bound > 0
 
 
-def atomize_document(document, fragments):
+def atomize_document(document, fragments, *, merge_numbered_children=True):
     path = Path(document.stored_path)
     data = path.read_bytes() if path.suffix.lower() == ".pdf" and path.is_file() else None
     # review1 records ambiguity on each affected page in container_id.
@@ -111,11 +111,13 @@ def atomize_document(document, fragments):
         for fragment in fragments
     )
     return atomize_fragments(document.id, fragments, pdf_data=data,
-                            unverified_pdf=requires_pdf_layout_review(document) and not localized)
+                            unverified_pdf=requires_pdf_layout_review(document) and not localized,
+                            merge_numbered_children=merge_numbered_children)
 
 
 def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_data: bytes | None = None,
-                      unverified_pdf: bool = False) -> list[DocumentAtom]:
+                      unverified_pdf: bool = False,
+                      merge_numbered_children: bool = True) -> list[DocumentAtom]:
     """Keep each extracted clause whole; reject unverifiable source mappings."""
     by_id = {}
     for fragment in fragments:
@@ -161,7 +163,8 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
     seen_nonordinal_numbers: set[str] = set()
     preamble_sources = ()
     fragment_cursor = 0
-    for clause in extract_clauses(fragments, conservative=True):
+    for clause in extract_clauses(fragments, conservative=True,
+                                  merge_numbered_children=merge_numbered_children):
         first = by_id[clause.fragment_ids[0]]
         while fragment_cursor < len(ordered):
             fragment = ordered[fragment_cursor]
