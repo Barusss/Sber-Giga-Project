@@ -43,7 +43,7 @@ from app.requirements.coverage import (
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
-    explicit_object_ids_disjoint, coverage_scope_allows,
+    explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -1873,8 +1873,16 @@ class ZnPFirstAgent:
                         "text": candidate.text, "fragment_id": candidate.fragment_id,
                         "sources": candidate.sources, "search_score": score,
                     })
+            shadow = []
+            if self.evidence_version == 2 and len(obligations[requirement.id]) == 1:
+                probe = matching_shadow(requirement, obligations[requirement.id][0], evidence_for(requirement))
+                if probe is not None:
+                    actual = obligation_checks[0] if obligation_checks else {}
+                    shadow.append({**probe, "coverage_status": actual.get("status"),
+                                   "coverage_checked": bool(actual.get("checked"))})
             details = {
                 "version": 3,
+                **({"matching_shadow": shadow} if self.evidence_version == 2 else {}),
                 "pipeline": "znp_first_conservative",
                 "matches": matches + audit["confirmed"],
                 "display_link_id": matched["link_id"] if matched else None,
@@ -1933,6 +1941,12 @@ class ZnPFirstAgent:
             stats=stats,
             trace_info={
                 "pipeline": "znp_first_conservative",
+                **({"evidence_version": 2, "hybrid_shadow": {
+                    "eligible": sum(len((item.validation_details or {}).get("matching_shadow", [])) for item in checked),
+                    "agreed": sum(row["coverage_status"] == "fulfilled" and row["coverage_checked"]
+                                  for item in checked for row in (item.validation_details or {}).get("matching_shadow", [])),
+                    "official_verdict_changed": False,
+                }} if self.evidence_version == 2 else {}),
                 "execution_time_ms": round((time.perf_counter() - start) * 1000, 2),
                 "local_timings_ms": {**{k: round(v, 3) for k, v in retriever.timings_ms.items()},
                                      'link_validation': round(validation_ms, 3)},
