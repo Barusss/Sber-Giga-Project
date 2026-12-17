@@ -14,6 +14,7 @@ from app.ai import diagnostics
 from typing import Any
 
 from app.ai.deepseek import DeepSeekError
+from app.core.config import settings
 
 
 class LLMCallLimitExceeded(DeepSeekError):
@@ -114,8 +115,19 @@ class TrackedRequirementsLLM:
             cap = self.phase_limits.get(phase)
             return self.exhausted or (cap is not None and self.attempted[phase] >= cap)
 
+    @property
+    def config(self):
+        return getattr(self.model, "config", settings)
+
     def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt, tools=tools)
+
+    def _complete(self, *, system_prompt: str, user_prompt: str, tools=None) -> dict:
         phase = self.phase(user_prompt)
+        extra = {"tools": tools} if tools is not None else {}
         subject = ""
         candidate_count = None
         if diagnostics.enabled():
@@ -138,7 +150,7 @@ class TrackedRequirementsLLM:
             with self._lock:
                 if hasattr(self.model, "checkpoint_lookup"):
                     saved = self.model.checkpoint_lookup(
-                        system_prompt=system_prompt, user_prompt=user_prompt,
+                        system_prompt=system_prompt, user_prompt=user_prompt, **extra,
                     )
                     if saved is not None:
                         self.replayed[phase] += 1
@@ -167,9 +179,8 @@ class TrackedRequirementsLLM:
                     total_cap=self.max_calls,
                 )
             try:
-                response = self.model.complete_json(
-                    system_prompt=system_prompt, user_prompt=user_prompt,
-                )
+                complete = self.model.complete_json if tools is None else self.model.complete_tool_selection
+                response = complete(system_prompt=system_prompt, user_prompt=user_prompt, **extra)
             except Exception as exc:
                 with self._lock:
                     self.errors[phase] += 1
