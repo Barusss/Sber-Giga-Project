@@ -13,6 +13,7 @@ from io import BytesIO
 from uuid import uuid4
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -33,6 +34,7 @@ from app.normatives.extraction import extract_normative_facts
 from app.normatives.verification import DEFAULT_STANDARDS_BATCH, check_document_standards
 from app.requirements.workspace import run_comparison as execute_comparison
 from app.requirements.atom_review import run_atom_recheck
+from app.requirements.operation_profile import new_profile
 from app.requirements.checkpoints import (
     ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, checkpoint_counts,
 )
@@ -63,6 +65,8 @@ class OperationRequest(BaseModel):
     allow_incomplete_sources: bool = False
     run_id: str | None = None
     atom_id: str | None = None
+    comparison_mode: Literal["standard", "expert"] = "standard"
+    use_matching_tools: bool = False
 
 
 def _project(db: Session, project_id: str) -> Project:
@@ -83,6 +87,9 @@ def _out(job: OperationJob) -> dict:
         "test_mode": bool(job.params.get("test_mode", False)),
         "run_id": job.params.get("run_id"),
         "atom_id": job.params.get("atom_id"),
+        "comparison_mode": (job.params.get("llm_profile") or {}).get("mode"),
+        "use_matching_tools": bool((job.params.get("llm_profile") or {}).get("use_tools")),
+        "generation_limit": (job.params.get("llm_profile") or {}).get("config", {}).get("deepseek_max_tokens"),
         "pause_requested": bool(job.pause_requested),
         "checkpoint": (
             checkpoint_counts(job.id, SessionLocal)
@@ -291,6 +298,8 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
         for flag in ("grouped_matching", "stage_batching", "promote_points", "compact_format", "review_conditions", "conflict_first"):
             if flag in job.params:
                 kwargs[flag] = job.params[flag]
+        if "llm_profile" in job.params:
+            kwargs["llm_profile"] = job.params["llm_profile"]
         kwargs["checkpoint_job_id"] = job.id
         kwargs["checkpoint_session_factory"] = SessionLocal
         result = execute_comparison(job.project_id, pair_id, db, **kwargs)
@@ -331,6 +340,7 @@ def _run_atom_recheck(db: Session, job: OperationJob) -> dict:
         atom_id=job.params["atom_id"],
         job_id=job.id,
         session_factory=SessionLocal,
+        **({"llm_profile": job.params["llm_profile"]} if "llm_profile" in job.params else {}),
     )
     _update(db, job.id, stage="snapshot", current=1, total=1)
     return result
@@ -492,6 +502,10 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
     _project(db, project_id)
     if payload.kind not in KINDS:
         raise HTTPException(422, "Unsupported operation")
+    if payload.kind not in COMPARISON_KINDS and (payload.comparison_mode != "standard" or payload.use_matching_tools):
+        raise HTTPException(422, "Comparison profile is only available for comparison operations")
+    if payload.use_matching_tools and payload.comparison_mode != "expert":
+        raise HTTPException(422, "Matching tools require expert mode")
     if payload.test_mode and payload.kind != "comparison":
         raise HTTPException(422, "Test mode supports one comparison pair only")
     if payload.kind == "comparison_atom_recheck" and (
@@ -514,13 +528,18 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
             raise HTTPException(422, "All pairs must belong to this project")
         grouped = (settings.requirements_grouped_matching_enabled if payload.test_mode
                    else settings.new_comparison_grouped_matching)
+        expert = payload.comparison_mode == "expert"
+        if expert:
+            grouped = True
+        profile = new_profile(payload.comparison_mode, use_tools=payload.use_matching_tools)
         params = {
             "pair_ids": list(dict.fromkeys(payload.pair_ids)),
             "test_mode": payload.test_mode,
             "allow_incomplete_sources": payload.allow_incomplete_sources,
-            "llm_token_budget": settings.requirements_llm_token_budget,
+            "llm_profile": profile,
+            "llm_token_budget": settings.requirements_expert_token_budget if expert else settings.requirements_llm_token_budget,
             "grouped_matching": grouped,
-            "stage_batching": settings.requirements_stage_batching_enabled and grouped,
+            "stage_batching": grouped and (expert or settings.requirements_stage_batching_enabled),
             "promote_points": True,
             "compact_format": True,
             "review_conditions": False,
