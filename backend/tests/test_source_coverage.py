@@ -798,3 +798,36 @@ def test_unnumbered_technical_paragraph_after_table_caption_is_preserved(conserv
     if conservative:
         ledger = source_coverage_ledger(fragments, atomize_fragments("doc", fragments))
         assert next(row for row in ledger["records"] if row["fragment_id"] == "requirement")["role"] == "atom_source"
+
+def test_wrapped_native_prose_is_not_an_unverified_table():
+    import fitz
+    from app.documents.parser import pdf_layout_version
+
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((40, 50), "1. A wrapped engineering requirement.\nThe second line belongs to the same text block.")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert any("\n" in block.text for block in blocks)
+    assert all(block.container_id is None for block in blocks)
+    assert pdf_layout_version("text-v3", blocks) == "text-v3+flow1"
+
+
+def test_pdf_warning_does_not_spread_to_unrelated_verified_source(tmp_path):
+    from types import SimpleNamespace
+    from app.requirements.atomization import atomize_document
+
+    clean = fragment("clean", 0, "1.1. Предусмотреть защиту 10 кВ.")
+    ambiguous = fragment("ambiguous", 0, "2.1. Предусмотреть мощность 7 МВА.",
+                         section_path="Раздел 2")
+    ambiguous.page = 2
+    ambiguous.container_id = "table_structure_unverified:2"
+    document = SimpleNamespace(id="doc", filename="mixed.pdf",
+                               stored_path=str(tmp_path / "mixed.pdf"),
+                               extraction_version="text-v3+review1")
+    rows = atomize_document(document, [clean, ambiguous])
+    by_id = {s.fragment_id: row for row in rows for s in row.sources}
+    assert "table_structure_unverified" not in by_id["clean"].warnings
+    assert "table_structure_unverified" in by_id["ambiguous"].warnings
+    document.extraction_version = "text-v3"
+    assert all("table_structure_unverified" in row.warnings
+               for row in atomize_document(document, [clean, ambiguous]))
