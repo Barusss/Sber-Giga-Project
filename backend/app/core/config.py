@@ -12,6 +12,10 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 class Settings(BaseSettings):
     database_url: str = "sqlite+pysqlite:///./local.db"
     cors_origins: str = "http://localhost:5173"
+    # Optional admin area; disabled by default and protected by a shared token.
+    admin_enabled: bool = False
+    admin_token: SecretStr = SecretStr("")
+    git_sha: str = "unknown"
     upload_dir: Path = Path("./uploads")
     max_upload_mb: int = 20
 
