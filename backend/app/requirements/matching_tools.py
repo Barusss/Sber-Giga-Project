@@ -214,7 +214,7 @@ def complete_matching(ai, prompt, encoded):
     from app.requirements.checkpoints import estimate_reservation
 
     config = getattr(ai, "config", settings)
-    selection = prompt + TOOL_PROMPT + SELECTION_PROMPT
+    selection = prompt + TOOL_PROMPT + "\nИтоговый ответ должен быть одним JSON-объектом без Markdown." + SELECTION_PROMPT
     if estimate_reservation(selection, encoded, config=config, tools=MATCHING_TOOLS) > config.requirements_grouped_context_tokens:
         # The original packet fits without tool definitions. Preserve all
         # evidence and avoid an unnecessary selection request.
@@ -234,7 +234,9 @@ def complete_matching(ai, prompt, encoded):
         output, report = dispatcher.execute(function["name"], function["arguments"])
         size = len(json.dumps(output, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         total_bytes += size
-        diagnostics.record("matching.tool", **report, output_bytes=size)
+        if report.get("tool") not in {"get_candidate_context", "verify_params"}:
+            report["tool"] = "unknown"
+        diagnostics.record("matching.tool", **report, phase="matching", substage="dispatch", output_bytes=size)
         if total_bytes > MAX_TOOL_BYTES:
             raise DeepSeekResponseError("Matching tool outputs exceed byte budget; no final request sent.")
         outputs.append({"call_id": call["id"], "name": function["name"], "result": output})
