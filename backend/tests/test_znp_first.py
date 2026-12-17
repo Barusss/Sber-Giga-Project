@@ -815,3 +815,34 @@ def test_context_warning_does_not_override_explicit_scope_or_negative_coverage()
     for change in ({"covered": False}, {"object_consistent": False}, {"evidence_ids": ["invented"]}):
         assert validate_coverage_response(req, build_obligations(req)[0], [link],
                                           {**row, **change})["status"] != "fulfilled"
+
+def test_coverage_semantics_does_not_receive_local_extraction_blockers():
+    from app.requirements.coverage import (
+        build_obligations, coverage_payload, grouped_coverage_payload,
+        validate_coverage_response,
+    )
+    req, zn = requirement(), atom(1)
+    req.warnings = ["table_structure_unverified", "context_scope_requires_review"]
+    req.context_sources = [{"fragment_id": "tu-parent", "text": "Электроснабжение объекта."}]
+    zn.context_sources = [{"fragment_id": "znp-parent", "text": "Проект электроснабжения."}]
+    proposal = dict(relation="supports", tu_quote=req.text, znp_quote=zn.text, confidence=1)
+    link = ZnPFirstAgent._validated_link(zn, req, proposal, 1)
+    obligations = build_obligations(req)
+    assert obligations[0].uncertain_scope
+    single = coverage_payload(req, obligations[0], [link])
+    group = grouped_coverage_payload(req, obligations, [link])
+    assert "uncertain_scope" not in single["obligation"]
+    assert "uncertain_scope" not in group["obligations"][0]
+    for packet in (single, group):
+        assert "warnings" not in packet["tu_requirement"]
+        assert "warnings" not in packet["evidence"][0]
+        assert packet["tu_requirement"]["context_sources"] == req.context_sources
+        assert packet["evidence"][0]["context_sources"] == zn.context_sources
+        assert packet["evidence"][0]["znp_quote"] == zn.text
+    verdict = validate_coverage_response(req, obligations[0], [link], {
+        "covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+        "reasoning": "Техническое условие подтверждено в другом документе.",
+    })
+    assert verdict["model_covered"] is True
+    assert verdict["status"] == "needs_review"
+    assert "table_structure_unverified" in verdict["selected_blocking_warnings"]
