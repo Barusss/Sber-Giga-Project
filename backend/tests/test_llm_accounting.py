@@ -285,3 +285,48 @@ def test_invalid_proposals_do_not_poison_valid_rows_or_coverage(bad_first):
     assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 1
     assert result.trace_info["comparison_stages"]["coverage"]["fulfilled"] == 1
     assert not result.trace_info["stopped_due_to_invalid_evidence"]
+
+@pytest.mark.parametrize("bad", [
+    {"conflicts": [{"atom_id": "foreign"}], "uncertain_ids": ["foreign"]},
+    {"conflicts": [], "uncertain_ids": [[]]},
+    {"conflicts": [], "uncertain_ids": ["a1", "a1"]},
+    {"conflicts": [{"atom_id": "a1"}], "uncertain_ids": ["a1"]},
+])
+def test_invalid_audit_dispositions_never_clear_candidate(monkeypatch, bad):
+    class Unknown(Model):
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            if "candidates" in payload and "requirement" in payload:
+                return bad
+            return super().complete_json(**kwargs)
+
+    monkeypatch.setattr("app.requirements.znp_first.conflict_candidates",
+                        lambda r, atoms: [{"atom_id": a.id, "text": a.text,
+                                           "clause_number": a.clause_number} for a in atoms])
+    result = agent(Unknown()).verify_all([req()], [atom(1)])
+    assert result.checked_requirements[0].status.value != "fulfilled"
+    audit = result.trace_info["comparison_stages"]["contradictions"]
+    assert audit["checked"] == 0 and audit["unreviewed"] == 1 and audit["failed"]
+
+
+def test_rejected_conflict_is_audited_against_original_source():
+    class Mixed(Model):
+        audited = None
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            reply = super().complete_json(**kwargs)
+            if "znp_atom" in payload and payload["znp_atom"]["id"] == "a2":
+                reply["links"][0].update(relation="conflicts", znp_quote="invalid")
+            if "candidates" in payload and "requirement" in payload:
+                self.audited = payload["candidates"]
+                return {"conflicts": [], "uncertain_ids": ["a2"]}
+            return reply
+
+    model = Mixed()
+    result = agent(model).verify_all([req()], [atom(1), atom(2)])
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 1
+    assert model.audited and model.audited[0]["atom_id"] == "a2"
+    assert model.audited[0]["text"] == atom(2).text
+    item = result.checked_requirements[0]
+    assert item.status.value == "needs_review"
+    assert item.validation_details["contradiction_audit"]["signaled_atom_ids"] == ["a2"]
