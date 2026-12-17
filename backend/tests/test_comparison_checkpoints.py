@@ -759,3 +759,82 @@ def test_tool_selection_fingerprint_contains_schemas():
     selection = request_fingerprint("compare", _matching_tool_packet(), tools=MATCHING_TOOLS)
     assert plain != selection
     assert selection != request_fingerprint("compare", _matching_tool_packet(), tools=MATCHING_TOOLS[:1])
+
+def test_expert_generation_increase_replays_success_and_retries_only_truncated(database):
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.core.config import Settings
+    from app.requirements.checkpoints import ComparisonGenerationLimit
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000,
+                          deepseek_thinking="enabled")
+        def __init__(self):
+            self.calls = []
+        def last_usage_total(self):
+            return 100
+        def complete_json(self, *, system_prompt, user_prompt, max_tokens=None):
+            limit = self.config.deepseek_max_tokens if max_tokens is None else max_tokens
+            self.calls.append((system_prompt, limit))
+            if system_prompt == "incomplete" and limit == 48000:
+                raise DeepSeekResponseError("DeepSeek response was truncated")
+            return {"links": []}
+
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    first = CheckpointedDeepSeek(job_id, fake, Factory)
+    assert first.complete_json(system_prompt="finished", user_prompt=payload) == {"links": []}
+    with pytest.raises(ComparisonGenerationLimit):
+        first.complete_json(system_prompt="incomplete", user_prompt=payload)
+    with pytest.raises(ComparisonGenerationLimit):
+        first.complete_json(system_prompt="incomplete", user_prompt=payload)
+    assert fake.calls == [("finished", 48000), ("incomplete", 48000)]
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000]}
+        db.commit()
+    resumed = CheckpointedDeepSeek(job_id, fake, Factory)
+    assert resumed.complete_json(system_prompt="finished", user_prompt=payload) == {"links": []}
+    assert resumed.complete_json(system_prompt="incomplete", user_prompt=payload) == {"links": []}
+    assert resumed.complete_json(system_prompt="new", user_prompt=payload) == {"links": []}
+    assert fake.calls == [("finished", 48000), ("incomplete", 48000),
+                          ("incomplete", 64000), ("new", 64000)]
+    assert checkpoint_counts(job_id, Factory)["requests_attempted"] == 4
+    assert checkpoint_counts(job_id, Factory)["tokens_used"] == 400
+    assert fake.config.deepseek_max_tokens == 48000
+
+
+def test_generation_increase_does_not_bypass_uncertain_old_request(database):
+    from app.ai.deepseek import DeepSeekAPIError
+    from app.core.config import Settings
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000)
+        calls = 0
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            raise DeepSeekAPIError("timeout")
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    with pytest.raises(ComparisonInterrupted):
+        CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="unknown", user_prompt=payload)
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000]}
+        db.commit()
+    with pytest.raises(ComparisonUncertain):
+        CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="unknown", user_prompt=payload)
+    assert fake.calls == 1
