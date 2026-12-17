@@ -60,6 +60,9 @@
 .workspace-table tr:hover td { background:#fbfdfe; }
 .workspace-project-name,.workspace-link { color:#0888ba; font-size:14px; font-weight:660; text-decoration:none; }
 .workspace-project-name:hover,.workspace-link:hover { text-decoration:underline; }
+.workspace-project-row { position:relative; cursor:pointer; }
+.workspace-project-name::after { content:""; position:absolute; inset:0; z-index:1; }
+.workspace-project-row:focus-within td { background:var(--ui-blue-light); }
 .workspace-doc-name { max-width:35ch; overflow-wrap:anywhere; font-size:13px; }
 .workspace-row-actions { display:flex; justify-content:flex-start; align-items:center; gap:11px; flex-wrap:wrap; }
 .workspace-row-actions button { min-height:32px; padding:6px 10px; font-size:12px; }

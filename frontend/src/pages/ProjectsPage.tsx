@@ -97,14 +97,13 @@ export function ProjectsPage() {
         <Skeleton rows={4} columns={4} label="Загружаем проекты…" />
       ) : filtered.length ? (
         <div className="workspace-table-scroll"><table className="workspace-table">
-          <thead><tr><th>Название</th><th>Статус</th><th>Создан</th><th></th></tr></thead>
-          <tbody>{filtered.map(project => <tr key={project.id}>
+          <thead><tr><th>Название</th><th>Статус</th><th>Создан</th></tr></thead>
+          <tbody>{filtered.map(project => <tr key={project.id} className="workspace-project-row">
             <td><Link className="workspace-project-name" to={`/projects/${project.id}`}>{project.name}</Link></td>
             <td><span className={'workspace-state '+(project.state === 'approved' ? 'approved':'')}>
               {project.state === 'approved' ? 'Утверждён':'В работе'}
             </span></td>
             <td>{new Date(project.created_at).toLocaleDateString('ru-RU')}</td>
-            <td><Link to={`/projects/${project.id}`} className="workspace-link">Открыть</Link></td>
           </tr>)}</tbody>
         </table></div>
       ) : items.length ? (

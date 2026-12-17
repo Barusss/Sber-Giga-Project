@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -81,6 +81,15 @@ test('shows skeleton and keeps toolbar while projects are loading', async () => 
   } as unknown as Response)
   expect(await screen.findByRole('heading', { name: 'Проектов пока нет' })).toBeInTheDocument()
   expect(screen.queryByRole('status', { name: 'Загружаем проекты…' })).not.toBeInTheDocument()
+})
+
+test('project row has one native project link and no duplicate open link', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjects()
+  expect(await screen.findByRole('link', { name: 'Проект A' })).toHaveAttribute('href', '/projects/p1')
+  expect(screen.queryByRole('link', { name: 'Открыть' })).not.toBeInTheDocument()
+  const table = screen.getByRole('table')
+  expect(within(table).getAllByRole('link')).toHaveLength(1)
 })
 
 test('shows onboarding empty state when there are no projects', async () => {
