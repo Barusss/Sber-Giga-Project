@@ -86,15 +86,22 @@ def grouped_phase(phase: str, user_prompt: str) -> bool:
     )
 
 
-def request_fingerprint(system_prompt: str, user_prompt: str) -> str:
-    payload = json.dumps({
+def request_fingerprint(system_prompt: str, user_prompt: str, *, config=None, tools=None) -> str:
+    config = config if config is not None else settings
+    request = {
         "schema": CHECKPOINT_SCHEMA,
-        "model": settings.deepseek_model,
-        "thinking": settings.deepseek_thinking,
-        "max_tokens": settings.deepseek_max_tokens,
+        "model": config.deepseek_model,
+        "thinking": config.deepseek_thinking,
+        "max_tokens": config.deepseek_max_tokens,
         "system": system_prompt,
         "user": user_prompt,
-    }, ensure_ascii=False, sort_keys=True)
+    }
+    # Preserve historical JSON fingerprints. Tool selection has a distinct
+    # identity that includes the exact function schemas sent to the provider.
+    if tools is not None:
+        request["tools"] = tools
+        request["tool_choice"] = "auto"
+    payload = json.dumps(request, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -123,11 +130,13 @@ def token_totals(db, job_id: str) -> dict:
     }
 
 
-def estimate_reservation(system_prompt: str, user_prompt: str) -> int:
+def estimate_reservation(system_prompt: str, user_prompt: str, *, config=None, tools=None) -> int:
     # Conservative UTF-8 byte estimate plus framing and maximum completion.
     # This is not an exact tokenizer or a provider billing guarantee.
+    config = config if config is not None else settings
+    tool_bytes = len(json.dumps(tools, ensure_ascii=False).encode("utf-8")) + 512 if tools is not None else 0
     return (len(system_prompt.encode("utf-8")) + len(user_prompt.encode("utf-8"))
-            + 256 + settings.deepseek_max_tokens)
+            + 256 + config.deepseek_max_tokens + tool_bytes)
 
 
 def checkpoint_counts(job_id: str, session_factory=None) -> dict:
@@ -194,6 +203,10 @@ class CheckpointedDeepSeek:
         self._active: set[str] = set()
         self._budget_stop = False
 
+    @property
+    def config(self):
+        return getattr(self.model, "config", settings)
+
     def bind_ledger(self, ledger) -> None:
         self.ledger = ledger
 
@@ -201,14 +214,14 @@ class CheckpointedDeepSeek:
         with self._lock, self.session_factory() as db:
             _control(db, self.job_id)
 
-    def _identity(self, system_prompt: str, user_prompt: str):
-        fingerprint = request_fingerprint(system_prompt, user_prompt)
+    def _identity(self, system_prompt: str, user_prompt: str, *, tools=None):
+        fingerprint = request_fingerprint(system_prompt, user_prompt, config=self.config, tools=tools)
         from app.requirements.llm_tracking import TrackedRequirementsLLM
         phase = TrackedRequirementsLLM.phase(user_prompt)
         return fingerprint, phase
 
-    def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str):
-        fingerprint, phase = self._identity(system_prompt, user_prompt)
+    def checkpoint_lookup(self, *, system_prompt: str, user_prompt: str, tools=None):
+        fingerprint, phase = self._identity(system_prompt, user_prompt, tools=tools)
         with self._lock, self.session_factory() as db:
             job = _control(db, self.job_id)
             if fingerprint in self._active:
@@ -232,7 +245,7 @@ class CheckpointedDeepSeek:
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt},
                     ],
-                    "replayed": True, "model": settings.deepseek_model,
+                    "replayed": True, "model": self.config.deepseek_model,
                 })
                 diagnostics.capture(call_id, "response", {
                     "answer": row.response, "replayed": True,
@@ -256,19 +269,25 @@ class CheckpointedDeepSeek:
             return None
 
     def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt, tools=tools)
+
+    def _complete(self, *, system_prompt: str, user_prompt: str, tools=None) -> dict:
         with self._lock:
             cached = self.checkpoint_lookup(
-                system_prompt=system_prompt, user_prompt=user_prompt,
+                system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
             )
             if cached is not None:
                 return cached
-            fingerprint, phase = self._identity(system_prompt, user_prompt)
+            fingerprint, phase = self._identity(system_prompt, user_prompt, tools=tools)
             with self.session_factory() as db:
                 job = _control(db, self.job_id)
                 attempted = db.scalar(select(
                     func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
                 ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
-                if attempted >= settings.requirements_llm_max_calls:
+                if attempted >= self.config.requirements_llm_max_calls:
                     raise ComparisonInterrupted(
                         f"Общий лимит платных запросов исчерпан ({attempted}). "
                         "Увеличьте его осознанно и возобновите работу."
@@ -297,7 +316,7 @@ class CheckpointedDeepSeek:
                     db.add(row)
                 elif not bool(job.params.get("retry_uncertain", False)):
                     raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
-                reserve = estimate_reservation(system_prompt, user_prompt)
+                reserve = estimate_reservation(system_prompt, user_prompt, config=self.config, tools=tools)
                 # The wrapper lock serializes admission and settlement of all
                 # parallel calls within this comparison. Historical unknown
                 # usage is shown separately and is never represented as exact.
@@ -329,12 +348,19 @@ class CheckpointedDeepSeek:
                 "checkpoint.sent", fingerprint=fingerprint[:16], phase=phase,
             )
             try:
-                result = self.model.complete_json(
-                    system_prompt=system_prompt, user_prompt=user_prompt,
-                )
-                if not isinstance(result, dict):
-                    raise ValueError("DeepSeek must return a JSON object")
-                validate_phase_reply(phase, result, grouped=grouped_phase(phase, user_prompt))
+                if tools is not None:
+                    from app.requirements.matching_tools import validate_selection
+                    result = self.model.complete_tool_selection(
+                        system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
+                    )
+                    result = validate_selection(result)
+                else:
+                    result = self.model.complete_json(
+                        system_prompt=system_prompt, user_prompt=user_prompt,
+                    )
+                    if not isinstance(result, dict):
+                        raise ValueError("DeepSeek must return a JSON object")
+                    validate_phase_reply(phase, result, grouped=grouped_phase(phase, user_prompt))
             except Exception as exc:
                 split_targeted = (
                     (phase == "targeted" or grouped_phase(phase, user_prompt))
