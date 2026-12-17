@@ -209,3 +209,72 @@ def test_public_range_revalidation_never_remaps_changed_source():
     assert restore_public_pair(records, tu, zn, fragments, "znp") == tuple(pair)
     fragments[zn.fragment_id].text += " Другая редакция."
     assert restore_public_pair(records, tu, zn, fragments, "znp") is None
+
+
+def test_exact_narrowing_and_shadow_only_for_complete_identical_statement():
+    from app.requirements.evidence_ranges import narrow_range
+    from app.requirements.coverage import build_obligations, matching_shadow
+    from app.requirements.znp_first import ZnPFirstAgent
+
+    tu, zn, fragments = comparison_fixture()
+    pair = [make_range(owner, side, side, fragments, owner.fragment_id, 0, len(owner.text))
+            for side, owner in (("tu", tu), ("znp", zn))]
+    quote = "Предусмотреть мощность 150 кВт."
+    narrowed = [narrow_range(entry, quote) for entry in pair]
+    assert all(entry and entry.text == quote and entry.start_offset == 5 for entry in narrowed)
+    assert narrow_range(pair[1], "Придуманный факт") is None
+    long_tu, long_zn, long_fragments = comparison_fixture(long=True)
+    long_entry = make_range(long_zn, "znp", "znp", long_fragments, long_zn.fragment_id, 0, len(long_zn.text))
+    assert narrow_range(long_entry, "Описание оборудования.") is None
+
+    proposal = {"requirement_id": tu.id, "relation": "supports", "confidence": .95,
+                "tu_quote": tu.text, "znp_quote": zn.text, "_resolved_ranges": pair}
+    # Use the real catalogue resolver; do not rely on a fabricated range payload.
+    from app.requirements.grouped_matching import build_payload, resolve_source_quotes
+    catalog = {}
+    packet = build_payload([(zn, [{"requirement_id": tu.id, "clause_number": tu.clause_number,
+                                   "text": tu.text, "sources": tu.sources}], [])], fragments,
+                           range_documents={"tu": "tu", "znp": "znp"}, range_catalog=catalog)
+    proposal.pop("_resolved_ranges")
+    proposal.update(tu_range_id=packet["tu_candidates"][tu.id]["range_ids"][0],
+                    znp_range_id=packet["znp_atoms"][0]["range_ids"][0])
+    resolve_source_quotes({"links": [{"atom_id": zn.id, "links": [proposal]}]},
+                          packet, range_catalog=catalog)
+    link = ZnPFirstAgent._validated_link(zn, tu, proposal, 1, fragments_by_id=fragments,
+                                         znp_document_id="znp")
+    assert link is not None
+    obligation = build_obligations(tu)[0]
+    assert matching_shadow(tu, obligation, [link])["would_fulfill"]
+    assert matching_shadow(tu, obligation, [{**link, "quote": "Иной факт"}]) is None
+    tu.context_sources = tu.sources
+    assert matching_shadow(tu, obligation, [link]) is None
+
+
+def test_sibling_warning_localized_only_with_exact_source_and_retained_on_sibling():
+    from types import SimpleNamespace
+    from app.documents.parser import TABLE_REVIEW
+    from app.requirements.coverage import build_obligations, blocking_coverage_warnings
+    from test_znp_first import requirement
+
+    lines = ["1.1. Требования к оборудованию:", "- Предусмотреть мощность 150 кВт.",
+             "- Предусмотреть резервное питание."]
+    tu = requirement("\n".join(lines))
+    tu.warnings = [TABLE_REVIEW]
+    fragments = {}
+    tu.sources = []
+    for i, line in enumerate(lines):
+        fid = f"f{i}"
+        fragments[fid] = SimpleNamespace(id=fid, document_id="tu", page=1, text=line,
+                                         block_type="paragraph", extraction_method="text",
+                                         container_id=TABLE_REVIEW + ":2" if i == 2 else None)
+        tu.sources.append({"fragment_id": fid, "page": 1, "start_offset": 0,
+                           "end_offset": len(line), "text": line})
+    first, second = build_obligations(tu, fragments=fragments)
+    assert not first.uncertain_scope and second.uncertain_scope
+    assert first.local_source_risks[0]["source_ids"] == ["f2"]
+    entry = {"warnings": [TABLE_REVIEW], "tu_warnings": [TABLE_REVIEW], "znp_warnings": []}
+    assert blocking_coverage_warnings(entry, first) == []
+    assert blocking_coverage_warnings(entry, second) == [TABLE_REVIEW]
+    assert blocking_coverage_warnings({**entry, "znp_warnings": [TABLE_REVIEW]}, first) == [TABLE_REVIEW]
+    tu.context_sources = [tu.sources[2]]
+    assert build_obligations(tu, fragments=fragments)[0].uncertain_scope
