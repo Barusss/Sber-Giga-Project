@@ -564,6 +564,18 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
     return _out(_enqueue(db, project_id, payload.kind, params))
 
 
+@router.get("/projects/{project_id}/operations/comparison-profiles")
+def comparison_profiles(project_id: str, db: Session = Depends(get_db)):
+    if db.get(Project, project_id) is None:
+        raise HTTPException(404, "Project not found")
+    return {
+        mode: {"max_output_tokens": new_profile(mode)["config"]["deepseek_max_tokens"],
+               "token_budget": settings.requirements_expert_token_budget if mode == "expert" else settings.requirements_llm_token_budget,
+               "tools_available": mode == "expert"}
+        for mode in ("standard", "expert")
+    }
+
+
 @router.get("/projects/{project_id}/operations")
 def list_operations(project_id: str, db: Session = Depends(get_db)):
     if db.get(Project, project_id) is None:
