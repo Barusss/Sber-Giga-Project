@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { ApiError, normalizeApiError } from '../src/api/errors'
+import { ApiError, createHttpError, normalizeApiError } from '../src/api/errors'
 
 test('unknown error becomes ApiError with friendly message and detail', () => {
   const result = normalizeApiError(new Error('boom'))
@@ -35,4 +35,12 @@ test('abort error is not retryable and is not treated as timeout', () => {
   expect(error.kind).toBe('aborted')
   expect(error.retryable).toBe(false)
   expect(error.message).toBe('Запрос отменён.')
+})
+
+test('HTTP 401 is not retryable and asks to sign in again', () => {
+  const error = createHttpError(401, 'Unauthorized', null)
+  expect(error.kind).toBe('unauthorized')
+  expect(error.status).toBe(401)
+  expect(error.retryable).toBe(false)
+  expect(error.message).toBe('Сессия недействительна. Войдите в систему повторно.')
 })

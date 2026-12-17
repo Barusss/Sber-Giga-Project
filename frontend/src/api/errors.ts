@@ -40,6 +40,29 @@ function errorName(error: unknown): string {
   return typeof name === 'string' ? name : ''
 }
 
+function serializeDetail(detail: unknown): string {
+  if (detail === null || detail === undefined) return ''
+  if (typeof detail === 'string') return detail.trim()
+  try {
+    return JSON.stringify(detail) ?? String(detail)
+  } catch {
+    return String(detail)
+  }
+}
+
+export function createHttpError(status: number, statusText: string, backendDetail: unknown): ApiError {
+  const technical = serializeDetail(backendDetail) || `${status} ${statusText}`.trim()
+  if (status === 401) {
+    return new ApiError(
+      'unauthorized',
+      'Сессия недействительна. Войдите в систему повторно.',
+      technical,
+      {status, retryable: false},
+    )
+  }
+  return new ApiError('http', `${status} ${statusText}`.trim(), technical, {status, retryable: false})
+}
+
 export function normalizeApiError(error: unknown): ApiError {
   if (error instanceof ApiError) return error
   const detail = rawDetail(error)
