@@ -1,11 +1,29 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ProjectsPage } from '../src/pages/ProjectsPage'
 
 function renderProjects() {
   return render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+}
+
+function SearchProbe() {
+  const location = useLocation()
+  return <div data-testid="location-search">{location.search}</div>
+}
+
+function currentSearchParams(): URLSearchParams {
+  return new URLSearchParams(screen.getByTestId('location-search').textContent ?? '')
+}
+
+function renderProjectsAt(initialEntry: string) {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <ProjectsPage />
+      <SearchProbe />
+    </MemoryRouter>,
+  )
 }
 
 function okProjects(): Response {
@@ -153,6 +171,30 @@ test('sorts projects by name', async () => {
   expect(projectNames()).toEqual(['Альфа', 'Бета', 'Гамма'])
   await user.selectOptions(sortSelect, 'name_desc')
   expect(projectNames()).toEqual(['Гамма', 'Бета', 'Альфа'])
+})
+
+test('restores project search from URL and filters projects', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p1', name: 'Альфа', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+    {id: 'p2', name: 'Бета', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+  ])))
+  renderProjectsAt('/?q=Альфа')
+  expect(screen.getByRole('searchbox', {name: 'Поиск по проектам'})).toHaveValue('Альфа')
+  expect(await screen.findByText('Альфа')).toBeInTheDocument()
+  expect(screen.queryByText('Бета')).not.toBeInTheDocument()
+})
+
+test('updates URL query when typing in project search and clears it when emptied', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjectsAt('/')
+  const search = screen.getByRole('searchbox', {name: 'Поиск по проектам'})
+  await screen.findByText('Проект A')
+
+  fireEvent.change(search, {target: {value: 'Проект'}})
+  expect(currentSearchParams().get('q')).toBe('Проект')
+
+  fireEvent.change(search, {target: {value: ''}})
+  expect(currentSearchParams().has('q')).toBe(false)
 })
 
 test('shows onboarding empty state when there are no projects', async () => {

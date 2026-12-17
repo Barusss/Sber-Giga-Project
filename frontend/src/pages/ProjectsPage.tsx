@@ -1,17 +1,19 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
-import {Link, useNavigate} from 'react-router-dom'
+import {Link, useNavigate, useSearchParams} from 'react-router-dom'
 import {Project, json, request} from '../api/client'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
+import {mergeQuery, type QueryUpdates} from '../components/queryParams'
 import {Skeleton} from '../components/Skeleton'
 
 type ProjectSort = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc'
 
 export function ProjectsPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const search = searchParams.get('q') ?? ''
   const [items, setItems] = useState<Project[]>([])
   const [name, setName] = useState('')
-  const [search, setSearch] = useState('')
   const [status, setStatus] = useState<'all'|'draft'|'approved'>('all')
   const [sort, setSort] = useState<ProjectSort>('created_desc')
   const [showCreate, setShowCreate] = useState(false)
@@ -43,6 +45,10 @@ export function ProjectsPage() {
   useEffect(() => {
     void loadProjects()
   }, [loadProjects])
+
+  function updateQuery(updates: QueryUpdates) {
+    setSearchParams(mergeQuery(searchParams, updates), {replace: true})
+  }
 
   const filtered = useMemo(() => items.filter(project =>
     (status === 'all' || project.state === status)
@@ -100,7 +106,7 @@ export function ProjectsPage() {
     {error && <p className="error" role="alert">{error}</p>}
     <section className="panel">
       <div className="workspace-toolbar">
-        <input type="search" value={search} onChange={e => setSearch(e.target.value)}
+        <input type="search" value={search} onChange={e => updateQuery({q: e.target.value})}
           placeholder="Поиск по проектам" aria-label="Поиск по проектам"/>
         <select value={status} aria-label="Статус проекта"
           onChange={e => setStatus(e.target.value as typeof status)}>
@@ -133,7 +139,7 @@ export function ProjectsPage() {
         <EmptyState
           title="По вашему запросу ничего не найдено"
           description="Измените поиск или сбросьте фильтр статуса."
-          action={<button type="button" className="secondary" onClick={() => { setSearch(''); setStatus('all') }}>
+          action={<button type="button" className="secondary" onClick={() => { updateQuery({q: null}); setStatus('all') }}>
             Сбросить фильтры
           </button>}
         />
