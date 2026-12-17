@@ -41,7 +41,7 @@ from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
-    conflict_candidates, assess_conflicts, scope_overlap, semantic_scope_conflict,
+    conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows,
 )
@@ -1603,11 +1603,12 @@ class ZnPFirstAgent:
                 selected = candidates
                 for offset in range(0, len(selected), 8):
                     batch = selected[offset:offset+8]
+                    payload, _ = conflict_payload(requirement, batch, fragments=self._fragments_by_id,
+                                                  range_documents=self._range_documents())
                     jobs.append(StageJob(f"{requirement.id}:{offset}", requirement,
-                                         {"requirement": {"id": requirement.id, "text": requirement.text,
-                                                          "context_sources": requirement.context_sources},
-                                          "candidates": batch}, 100 + 180 * len(batch)))
-            replies = run_stage_jobs("contradictions", jobs, points, CONFLICT_PROMPT,
+                                         payload, 100 + 180 * len(batch)))
+            prompt = CONFLICT_PROMPT + (REVIEW_RANGE_PROMPT if self._range_documents() else "")
+            replies = run_stage_jobs("contradictions", jobs, points, prompt,
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             scheduled = {j.id for j in jobs}
             for requirement, candidates in prepared:
@@ -1623,7 +1624,9 @@ class ZnPFirstAgent:
                     saved = SavedReplies([replies.get(f"{requirement.id}:{i}")
                                           for i in range(0, len(candidates), 8)])
                     future = Future()
-                    future.set_result(assess_conflicts(requirement, candidates, saved))
+                    future.set_result(assess_conflicts(requirement, candidates, saved,
+                                                     fragments=self._fragments_by_id,
+                                                     range_documents=self._range_documents()))
                 yield requirement, candidates, future
 
         def audit_inputs():
@@ -1645,7 +1648,9 @@ class ZnPFirstAgent:
                             and self.ai.phase_exhausted("contradictions")
                         ):
                             future = pool.submit(copy_context().run, assess_conflicts,
-                                                 requirement, candidates, self.ai)
+                                                 requirement, candidates, self.ai,
+                                                 fragments=self._fragments_by_id,
+                                                 range_documents=self._range_documents())
                         wave.append((requirement, candidates, future))
                     wait([entry[2] for entry in wave if entry[2] is not None])
                     yield from wave
@@ -1665,7 +1670,9 @@ class ZnPFirstAgent:
             )):
                 confirmed, uncertain, calls, audit_failures = (
                     audit_future.result() if audit_future is not None
-                    else assess_conflicts(requirement, selected, self.ai)
+                    else assess_conflicts(requirement, selected, self.ai,
+                                          fragments=self._fragments_by_id,
+                                          range_documents=self._range_documents())
                 )
                 failed_ids = {failure["atom_id"] for failure in audit_failures}
                 audit_failed = audit_failed or bool(audit_failures)
@@ -1870,6 +1877,7 @@ class ZnPFirstAgent:
                 "version": 3,
                 "pipeline": "znp_first_conservative",
                 "matches": matches + audit["confirmed"],
+                "display_link_id": matched["link_id"] if matched else None,
                 "review_only_matches": manual_evidence[requirement.id],
                 "manual_candidates": unresolved_leads[:6],
                 "manual_candidates_total": len(unresolved_leads),
