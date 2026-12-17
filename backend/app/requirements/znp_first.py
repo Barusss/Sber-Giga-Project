@@ -23,6 +23,7 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekError, DeepSeekResponseError
 from app.ai.embeddings import EmbeddingService
 from app.core.config import settings
 from app.requirements.matching_tools import complete_matching
+from app.requirements.evidence_ranges import resolve_pair, public_range
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
     prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
@@ -132,7 +133,10 @@ def _proposal_id(requirement_id, atom_id, proposal, distinct):
     def normalized(value):
         return " ".join(value.split()).casefold() if isinstance(value, str) else value
     signature = json.dumps([proposal.get("relation"), normalized(proposal.get("tu_quote")),
-                            normalized(proposal.get("znp_quote"))], ensure_ascii=False, sort_keys=True)
+                            normalized(proposal.get("znp_quote")),
+                            *([entry.id for entry in proposal["_resolved_ranges"]]
+                              if isinstance(proposal.get("_resolved_ranges"), tuple) else [])],
+                           ensure_ascii=False, sort_keys=True)
     return base + ":" + sha256(signature.encode("utf-8")).hexdigest()[:24]
 
 
@@ -155,6 +159,7 @@ class ZnPFirstAgent:
         review_conditions: bool = False,
         conflict_first: bool = False,
         use_matching_tools: bool = False,
+        evidence_version: int = 1,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -173,6 +178,8 @@ class ZnPFirstAgent:
         self.review_conditions = review_conditions
         self.conflict_first = conflict_first
         self.use_matching_tools = use_matching_tools
+        self.evidence_version = evidence_version
+        self._tu_document_id = None
         self._fragments_by_id = None
         self._znp_document_id = None
         self._conflict_signals = set()
@@ -185,10 +192,17 @@ class ZnPFirstAgent:
             with self._conflict_signal_lock:
                 self._conflict_signals.add((requirement_id, atom_id))
 
-    def bind_source_document(self, document_id: str, fragments_by_id: dict) -> None:
+    def bind_source_document(self, document_id: str, fragments_by_id: dict, *,
+                             tu_document_id: str | None = None) -> None:
         """Supply the original fragments used to validate layout-spanning quotes."""
         self._znp_document_id = document_id
+        self._tu_document_id = tu_document_id
         self._fragments_by_id = fragments_by_id
+
+    def _range_documents(self):
+        if self.evidence_version != 2 or not self._tu_document_id or not self._znp_document_id:
+            return None
+        return {"tu": self._tu_document_id, "znp": self._znp_document_id}
 
     def _judge(self, atom: ZNPClause, candidates: list[dict[str, Any]], context: list[dict[str, Any]], phase: str = "primary") -> dict[str, Any]:
         payload = {
@@ -231,7 +245,8 @@ class ZnPFirstAgent:
         return fit_reason(rows, self._fragments_by_id,
                           promote_points=self.promote_points, compact_format=self.compact_format,
                           review_conditions=self.review_conditions, conflict_first=self.conflict_first,
-                          config=getattr(self.ai, "config", settings))
+                          config=getattr(self.ai, "config", settings),
+                          range_documents=self._range_documents())
 
     def _judge_group(self, rows):
         try:
@@ -239,6 +254,7 @@ class ZnPFirstAgent:
                 rows, self._fragments_by_id, promote_points=self.promote_points,
                 compact_format=self.compact_format, review_conditions=self.review_conditions,
                 conflict_first=self.conflict_first,
+                range_documents=self._range_documents(),
             )
             if self.use_matching_tools and self.compact_format:
                 reply = complete_matching(self.ai, prompt, encoded)
@@ -246,9 +262,10 @@ class ZnPFirstAgent:
                 reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
             if ids is not None:
                 reply = ids.decode(reply)
-            reply = resolve_source_quotes(reply, build_payload(
-                rows, self._fragments_by_id, promote_points=self.promote_points,
-            ))
+            catalog = {}
+            packet = build_payload(rows, self._fragments_by_id, promote_points=self.promote_points,
+                                   range_documents=self._range_documents(), range_catalog=catalog)
+            reply = resolve_source_quotes(reply, packet, range_catalog=catalog if self._range_documents() else None)
         except DeepSeekResponseError as exc:
             if "truncated" not in str(exc).casefold():
                 raise
@@ -471,8 +488,13 @@ class ZnPFirstAgent:
             )) else None,
             fragments_by_id=fragments_by_id, znp_document_id=znp_document_id,
         )
+        ranges = resolve_pair(proposal, requirement, atom, fragments_by_id, znp_document_id)
+        if "_resolved_ranges" in proposal and ranges is None:
+            if rejection_counts is not None:
+                rejection_counts["invalid_evidence_range"] += 1
+            return None
         if not (quotes["tu_quote_valid"] and quotes["znp_quote_valid"]
-                and quotes["znp_quote_atomic"]):
+                and (quotes["znp_quote_atomic"] or ranges is not None)):
             if rejection_counts is not None:
                 if not quotes["tu_quote_valid"]:
                     rejection_counts["tu_quote_not_in_clause"] += 1
@@ -498,8 +520,8 @@ class ZnPFirstAgent:
                     "page": getattr(clause, "page", None)} if (
                 " ".join(value.split()).casefold() in " ".join(raw.split()).casefold()
             ) else None
-        tu_source = source_for(tu_quote, requirement)
-        znp_source = source_for(znp_quote, atom)
+        tu_source = ranges[0] if ranges else source_for(tu_quote, requirement)
+        znp_source = ranges[1] if ranges else source_for(znp_quote, atom)
         if tu_source is None or znp_source is None:
             if rejection_counts is not None:
                 rejection_counts[
@@ -512,7 +534,19 @@ class ZnPFirstAgent:
                 return source.get(name)
             return getattr(source, name, None)
 
-        link_id = _proposal_id(requirement.id, atom.id, proposal, distinct_evidence)
+        # Structural context can identify equipment, but cannot prove an
+        # independent obligation. This also protects the legacy quote path
+        # when the original fragment is available.
+        for source in (tu_source, znp_source):
+            fragment = (fragments_by_id or {}).get(source_field(source, "fragment_id"))
+            block_type = (fragment.get("block_type") if isinstance(fragment, dict)
+                          else getattr(fragment, "block_type", None))
+            if block_type in {"heading", "toc", "page_furniture"}:
+                if rejection_counts is not None:
+                    rejection_counts["structural_context_not_evidence"] += 1
+                return None
+
+        link_id = _proposal_id(requirement.id, atom.id, proposal, distinct_evidence or ranges is not None)
 
         def keep_for_review(reason):
             # The quotes passed provenance checks. A semantic heuristic may
@@ -648,6 +682,8 @@ class ZnPFirstAgent:
             "coverage_scope_consistent": coverage_scope_consistent,
             "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
+            **({"evidence_ranges": [public_range(entry) for entry in ranges]}
+               if ranges else {}),
         }
 
     def verify_all(
@@ -665,7 +701,7 @@ class ZnPFirstAgent:
         search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
         validation_ms = 0.0
-        distinct_evidence = self.review_conditions or self.conflict_first
+        distinct_evidence = self.review_conditions or self.conflict_first or self.evidence_version == 2
         manual_evidence: dict[str, list[dict[str, Any]]] = defaultdict(list)
         manual_rankings: dict[str, dict[str, float]] = defaultdict(dict)
 
