@@ -23,7 +23,7 @@ type RunDetail = {run: RunSummary; result: AnalysisResult}
 type ReviewFilter = 'all' | Status | 'local_covered_pending' | 'local_incomplete_pending'
 
 function needsDecision(item:VerificationItem) {
-  return !item.is_confirmed_by_human || item.status === 'needs_review'
+  return item.status === 'needs_review' || (item.status === 'missing' && !item.is_confirmed_by_human)
 }
 function locallyCovered(item:VerificationItem) {
   const conditions = item.validation_details?.obligation_coverage || []
@@ -524,13 +524,13 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">
               <div><strong>{pending.length ? (detail.run.is_current && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong>
-                <p>{pending.length ? 'Без окончательного решения: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Начните с требований, для которых уже найдены доказательства.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
+                <p>{pending.length ? 'Требуют проверки: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Проверяйте только требования с нерешёнными вопросами или противоречиями.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
               </div>
               {pending.length ? <button type="button" onClick={() => focusRequirement(reviewQueue[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
             {pending.length > 0 && <div className="pilot-review-queue">
               <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены автоматически — нужно решение инженера</span><small>Все условия ТУ прошли проверку доказательств. Окончательное решение инженера ещё не принято.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
+                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены — есть открытые вопросы</span><small>Доказательства проверены, но остались ограничения итоговой сверки или возможные противоречия.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
               </button>
               <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
                 <strong>{pendingWithoutCoverage.length}</strong><span>Не все условия ТУ подтверждены</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть неподтверждённые требования <span aria-hidden="true">→</span></span>
@@ -808,7 +808,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <option value="local_covered_pending">Все условия подтверждены автоматически, нужно решение</option>
               <option value="local_incomplete_pending">Не все условия подтверждены, нужно решение</option>
             </select>
-            <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Без окончательного решения инженера</label>
+            <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Только требующие проверки</label>
           </div>
           <p className="workspace-help">Показано {filtered.length} из {items.length} требований. Раскройте одно требование для просмотра условий, доказательств и решения.</p>
           {filtered.map(item => <RequirementReviewCard key={item.id} item={item} tuId={pair?.tu_document_id} znpId={pair?.znp_document_id}
