@@ -36,7 +36,7 @@ from app.requirements.workspace import run_comparison as execute_comparison
 from app.requirements.atom_review import run_atom_recheck
 from app.requirements.operation_profile import new_profile
 from app.requirements.checkpoints import (
-    ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, checkpoint_counts,
+    ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, ComparisonGenerationLimit, checkpoint_counts,
 )
 
 router = APIRouter(tags=["operations"])
@@ -54,6 +54,7 @@ KINDS = ("normative_extract", "normative_check", *COMPARISON_KINDS)
 class ResumeRequest(BaseModel):
     accept_replay_risk: bool = False
     llm_token_budget: int | None = Field(default=None, ge=1, le=1_000_000_000)
+    generation_limit: int | None = Field(default=None, ge=1, le=128_000)
 
 
 class OperationRequest(BaseModel):
@@ -78,6 +79,13 @@ def _project(db: Session, project_id: str) -> Project:
     return project
 
 
+def current_generation_limit(job: OperationJob) -> int | None:
+    increases = job.params.get("generation_limit_increases", [])
+    if increases:
+        return increases[-1]
+    return (job.params.get("llm_profile") or {}).get("config", {}).get("deepseek_max_tokens")
+
+
 def _out(job: OperationJob) -> dict:
     return {
         "id": job.id, "project_id": job.project_id, "kind": job.kind,
@@ -89,7 +97,7 @@ def _out(job: OperationJob) -> dict:
         "atom_id": job.params.get("atom_id"),
         "comparison_mode": (job.params.get("llm_profile") or {}).get("mode"),
         "use_matching_tools": bool((job.params.get("llm_profile") or {}).get("use_tools")),
-        "generation_limit": (job.params.get("llm_profile") or {}).get("config", {}).get("deepseek_max_tokens"),
+        "generation_limit": current_generation_limit(job),
         "pause_requested": bool(job.pause_requested),
         "checkpoint": (
             checkpoint_counts(job.id, SessionLocal)
@@ -427,7 +435,8 @@ def _worker(job_id: str):
             except ComparisonPause as exc:
                 db.rollback()
                 label = str(exc) or "Операция приостановлена"
-                stage = "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused"
+                stage = ("generation_paused" if isinstance(exc, ComparisonGenerationLimit)
+                         else "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused")
                 _update(db, job_id, status="paused", stage=stage,
                         message="Прогресс сохранён. Можно продолжить.", error=label)
             except Exception as exc:
@@ -654,6 +663,14 @@ def resume_operation(project_id: str, job_id: str,
         raise HTTPException(422, "Новый бюджет должен быть больше текущего")
     if job.stage == "budget_paused" and payload.llm_token_budget is None:
         raise HTTPException(422, "Увеличьте бюджет токенов перед продолжением")
+    if job.stage == "generation_paused" and payload.generation_limit is None:
+        raise HTTPException(422, "Увеличьте лимит генерации перед продолжением")
+    if payload.generation_limit is not None:
+        current_limit = current_generation_limit(job)
+        if (job.params.get("llm_profile") or {}).get("mode") != "expert" or current_limit is None:
+            raise HTTPException(422, "Увеличение лимита генерации доступно только в экспертном режиме")
+        if payload.generation_limit <= current_limit:
+            raise HTTPException(422, "Новый лимит генерации должен быть больше текущего")
     uncertain = db.scalar(select(ComparisonLLMCheckpoint.id).where(
         ComparisonLLMCheckpoint.job_id == job.id,
         ComparisonLLMCheckpoint.status.in_(("sent", "failed")),
@@ -666,6 +683,9 @@ def resume_operation(project_id: str, job_id: str,
     # Serialize resume with enqueue so a stopped job cannot be reactivated
     # next to another running comparison of the same document pair.
     with _enqueue_lock:
+        db.refresh(job)
+        if job.status not in ("paused", "failed"):
+            raise HTTPException(409, "Operation cannot be resumed from this status")
         conflicts = db.scalars(select(OperationJob).where(
             OperationJob.project_id == project_id,
             OperationJob.id != job_id,
@@ -686,6 +706,8 @@ def resume_operation(project_id: str, job_id: str,
         params["retry_uncertain"] = bool(payload.accept_replay_risk)
         if payload.llm_token_budget is not None:
             params["llm_token_budget"] = payload.llm_token_budget
+        if payload.generation_limit is not None:
+            params["generation_limit_increases"] = [*params.get("generation_limit_increases", []), payload.generation_limit]
         job.params = params
         job.pause_requested = False
         job.cancel_requested = False
