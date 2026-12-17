@@ -325,17 +325,18 @@ def prepare_group_request(rows, fragments_by_id=None, *, promote_points=False, c
 
 
 def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_format=False,
-               review_conditions=False, conflict_first=False):
+               review_conditions=False, conflict_first=False, config=None):
     """Conservative context reservation and estimated answer size, not atom caps.
 
     UTF-8 bytes overestimate token usage for the configured DeepSeek model.
     The actual tokenizer is deliberately not loaded or downloaded at runtime.
     """
+    config = config if config is not None else settings
     if compact_format:
         prompt = (group_prompt(rows) + (CONFLICT_FIRST_PROMPT if conflict_first else "")
                   + (CONDITION_PROMPT if review_conditions else "") + ID_PROMPT + POOL_PROMPT)
-        max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
-                     - 256 - settings.deepseek_max_tokens)
+        max_bytes = (config.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
+                     - 256 - config.deepseek_max_tokens)
         payload = build_payload(rows, fragments_by_id, promote_points=promote_points)
         if review_conditions:
             add_review_parts(payload)
@@ -345,8 +346,8 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
         prompt, payload, _ = prepare_group_request(rows, fragments_by_id, promote_points=promote_points,
                                                    review_conditions=review_conditions, conflict_first=conflict_first)
         reserved = (len(prompt.encode("utf-8")) + len(payload.encode("utf-8"))
-                    + 256 + settings.deepseek_max_tokens)
-        if reserved > settings.requirements_grouped_context_tokens:
+                    + 256 + config.deepseek_max_tokens)
+        if reserved > config.requirements_grouped_context_tokens:
             return "context_budget"
     # Allow a singleton to attempt the normal output limit. Longer responses
     # are handled by the existing truncation/checkpoint path.
@@ -356,7 +357,7 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
         # Reserve checklist entries and possible additional evidence relations.
         expected_output += sum(100 * max(0, len(review_parts(atom.text))-1)
                                for atom, _, _ in rows)
-    if len(rows) > 1 and expected_output > settings.deepseek_max_tokens:
+    if len(rows) > 1 and expected_output > config.deepseek_max_tokens:
         return "output_budget"
     return None
 
