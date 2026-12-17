@@ -1,6 +1,7 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link, useNavigate} from 'react-router-dom'
 import {Project, json, request} from '../api/client'
+import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
 
 export function ProjectsPage() {
@@ -12,6 +13,7 @@ export function ProjectsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
   const [loadError, setLoadError] = useState<unknown>(null)
+  const [loading, setLoading] = useState(true)
   const [retrying, setRetrying] = useState(false)
   const [creating, setCreating] = useState(false)
   const inFlight = useRef(false)
@@ -20,6 +22,7 @@ export function ProjectsPage() {
     if (inFlight.current) return
     inFlight.current = true
     if (isRetry) setRetrying(true)
+    else setLoading(true)
     try {
       setItems(await request<Project[]>('/projects'))
       setLoadError(null)
@@ -28,6 +31,7 @@ export function ProjectsPage() {
     } finally {
       inFlight.current = false
       if (isRetry) setRetrying(false)
+      else setLoading(false)
     }
   }, [])
 
@@ -87,20 +91,27 @@ export function ProjectsPage() {
           <option value="approved">Утверждены</option>
         </select>
       </div>
-      <div className="workspace-table-scroll"><table className="workspace-table">
-        <thead><tr><th>Название</th><th>Статус</th><th>Создан</th><th></th></tr></thead>
-        <tbody>{filtered.map(project => <tr key={project.id}>
-          <td><Link className="workspace-project-name" to={`/projects/${project.id}`}>{project.name}</Link></td>
-          <td><span className={'workspace-state '+(project.state === 'approved' ? 'approved':'')}>
-            {project.state === 'approved' ? 'Утверждён':'В работе'}
-          </span></td>
-          <td>{new Date(project.created_at).toLocaleDateString('ru-RU')}</td>
-          <td><Link to={`/projects/${project.id}`} className="workspace-link">Открыть</Link></td>
-        </tr>)}</tbody>
-      </table></div>
-      {!filtered.length && <p className="muted">
-        {items.length ? 'Проектов по текущему фильтру нет.' : 'Проектов пока нет. Создайте первый проект.'}
-      </p>}
+      {loadError == null && !loading && (filtered.length ? (
+        <div className="workspace-table-scroll"><table className="workspace-table">
+          <thead><tr><th>Название</th><th>Статус</th><th>Создан</th><th></th></tr></thead>
+          <tbody>{filtered.map(project => <tr key={project.id}>
+            <td><Link className="workspace-project-name" to={`/projects/${project.id}`}>{project.name}</Link></td>
+            <td><span className={'workspace-state '+(project.state === 'approved' ? 'approved':'')}>
+              {project.state === 'approved' ? 'Утверждён':'В работе'}
+            </span></td>
+            <td>{new Date(project.created_at).toLocaleDateString('ru-RU')}</td>
+            <td><Link to={`/projects/${project.id}`} className="workspace-link">Открыть</Link></td>
+          </tr>)}</tbody>
+        </table></div>
+      ) : items.length ? (
+        <p className="muted">Проектов по текущему фильтру нет.</p>
+      ) : (
+        <EmptyState
+          title="Проектов пока нет"
+          description="Создайте первый проект, чтобы загрузить документы и начать проверку."
+          action={<button type="button" onClick={() => setShowCreate(true)}>Создать первый проект</button>}
+        />
+      ))}
     </section>
   </div>
 }

@@ -62,3 +62,17 @@ test('does not issue another request while retry is in flight', async () => {
   resolveSecond(okProjects())
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
 })
+
+test('shows onboarding empty state when there are no projects', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: true, status: 200, statusText: 'OK', json: async () => [],
+  } as unknown as Response))
+  renderProjects()
+  expect(await screen.findByRole('heading', {name: 'Проектов пока нет'})).toBeInTheDocument()
+  expect(screen.getByText('Создайте первый проект, чтобы загрузить документы и начать проверку.')).toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', {name: 'Создать первый проект'}))
+  expect(screen.getByRole('heading', {name: 'Новый проект'})).toBeInTheDocument()
+  expect(screen.getByLabelText('Название проекта')).toBeInTheDocument()
+})
