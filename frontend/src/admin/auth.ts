@@ -1,4 +1,11 @@
 const KEY = 'expertise.admin.token'
+type Listener = () => void
+const listeners = new Set<Listener>()
+
+export function subscribeAdminAuth(listener: Listener): () => void {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
 
 export function getAdminToken(): string {
   return sessionStorage.getItem(KEY) ?? ''
@@ -16,4 +23,5 @@ export function saveAdminToken(token: string): void {
 
 export function clearAdminToken(): void {
   sessionStorage.removeItem(KEY)
+  for (const listener of listeners) listener()
 }

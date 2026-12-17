@@ -1,5 +1,6 @@
 import { request } from '../api/client'
-import { getAdminToken } from './auth'
+import { ApiError } from '../api/errors'
+import { clearAdminToken, getAdminToken } from './auth'
 
 export type AdminHealth = {
   status: 'ok' | 'degraded'
@@ -11,5 +12,10 @@ export type AdminHealth = {
 export async function adminRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers)
   if (!headers.has('X-Admin-Token')) headers.set('X-Admin-Token', getAdminToken())
-  return request<T>(path, {...options, headers})
+  try {
+    return await request<T>(path, {...options, headers})
+  } catch (error) {
+    if (error instanceof ApiError && error.kind === 'unauthorized') clearAdminToken()
+    throw error
+  }
 }

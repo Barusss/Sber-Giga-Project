@@ -1,8 +1,10 @@
 import { render, screen } from '@testing-library/react'
+import { useEffect } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { AdminLayout } from '../src/admin/AdminLayout'
-import { saveAdminToken } from '../src/admin/auth'
+import { adminRequest } from '../src/admin/api'
+import { getAdminToken, saveAdminToken } from '../src/admin/auth'
 
 function renderAdmin(initialEntry = '/admin') {
   return render(
@@ -62,4 +64,34 @@ test('marks only the diagnostics tab active on the diagnostics route', () => {
   expect(screen.getByRole('link', {name: 'Обзор'})).not.toHaveClass('active')
   expect(screen.getByRole('link', {name: 'Бенчмарки'})).not.toHaveClass('active')
   expect(screen.getByText('Диагностика контент')).toBeInTheDocument()
+})
+
+function UnauthorizedProbe() {
+  useEffect(() => {
+    void adminRequest('/admin/health').catch(() => undefined)
+  }, [])
+  return <div>Защищённый контент</div>
+}
+
+test('clears an invalid stored token and returns to the token form on 401', async () => {
+  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
+  saveAdminToken('stale-token')
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: false,
+    status: 401,
+    statusText: 'Unauthorized',
+    json: async () => ({detail: 'Admin access required'}),
+  } as unknown as Response))
+  render(
+    <MemoryRouter initialEntries={['/admin']}>
+      <Routes>
+        <Route path="/admin" element={<AdminLayout />}>
+          <Route index element={<UnauthorizedProbe />} />
+        </Route>
+      </Routes>
+    </MemoryRouter>,
+  )
+  expect(await screen.findByRole('heading', {name: 'Вход в администрирование'})).toBeInTheDocument()
+  expect(getAdminToken()).toBe('')
+  expect(screen.queryByText('Защищённый контент')).not.toBeInTheDocument()
 })

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { adminRequest } from '../src/admin/api'
-import { saveAdminToken } from '../src/admin/auth'
+import { getAdminToken, saveAdminToken } from '../src/admin/auth'
 import { ApiError } from '../src/api/errors'
 import { clearDiagnostics, getDiagnostics } from '../src/debug/diagnostics'
 
@@ -42,4 +42,5 @@ test('adminRequest returns an unauthorized ApiError for HTTP 401', async () => {
   const error = await adminRequest('/admin/health').catch(e => e) as ApiError
   expect(error).toBeInstanceOf(ApiError)
   expect(error.kind).toBe('unauthorized')
+  expect(getAdminToken()).toBe('')
 })

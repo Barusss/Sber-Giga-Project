@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Navigate, NavLink, Outlet } from 'react-router-dom'
 import { AdminTokenForm } from './AdminTokenForm'
-import { hasAdminToken } from './auth'
+import { hasAdminToken, subscribeAdminAuth } from './auth'
 
 export function AdminLayout() {
   const enabled = import.meta.env.VITE_ADMIN_ENABLED === 'true'
   const [authenticated, setAuthenticated] = useState(hasAdminToken)
+
+  useEffect(() => subscribeAdminAuth(() => setAuthenticated(hasAdminToken())), [])
 
   if (!enabled) return <Navigate to="/" replace />
   if (!authenticated) {
