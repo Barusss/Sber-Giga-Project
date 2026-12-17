@@ -408,6 +408,49 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     }
 
 
+def matching_shadow(requirement, obligation, supports):
+    """Evaluate the narrow fast path without changing the official verdict.
+
+    An already positive Matching decision on a complete, identical, direct
+    statement can be tested against the same local gate. No new LLM call and
+    no synthetic result presented as an actual Coverage response.
+    """
+    from app.requirements.tools import _normalize_quote_text, _strip_clause_number
+
+    if requirement.warnings or requirement.context_sources or obligation.uncertain_scope:
+        return None
+    def normalized(value):
+        return _normalize_quote_text(_strip_clause_number(value))
+    if normalized(requirement.text) != normalized(obligation.text):
+        return None
+    # Do not optimize lists, compound sentences or conditional statements.
+    # Exact wording alone cannot demonstrate independence from context.
+    value = normalized(obligation.text).rstrip(".")
+    if (not value or re.search(r"[;!?\n]|[.]\s|\b(?:если|кроме|при|либо|или|все|кажд\w*|не)\b", value)):
+        return None
+    for link in supports[:35]:
+        if (link.get("relation") != "supports" or link.get("proposed_relation") != "supports"
+                or not link.get("model_confidence_available") or link.get("confidence", 0) < .7
+                or link.get("warnings") or link.get("context_sources")
+                or len(link.get("evidence_ranges", [])) != 2
+                or not link.get("coverage_scope_consistent")):
+            continue
+        if not (normalized(link["tu_quote"]) == value.rstrip(".")
+                or normalized(link["tu_quote"]) == normalized(obligation.text)):
+            continue
+        if (normalized(link["quote"]) != normalized(obligation.text)
+                or normalized(link["atom_text"]) != normalized(link["quote"])):
+            continue
+        candidate = validate_coverage_response(requirement, obligation, supports, {
+            "covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+            "reasoning": "Теневая проверка дословного решения Matching",
+        })
+        if candidate["status"] == "fulfilled":
+            return {"obligation_id": obligation.id, "evidence_ids": candidate["evidence_ids"],
+                    "would_fulfill": True, "basis": "exact_matching_shadow"}
+    return None
+
+
 def all_obligations_covered(items: list[dict[str, Any]]) -> bool:
     return bool(items) and all(item["status"] == "fulfilled" for item in items)
 
