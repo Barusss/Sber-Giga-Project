@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, expect, test, vi } from 'vitest'
 import { ProjectsPage } from '../src/pages/ProjectsPage'
 
@@ -90,6 +90,23 @@ test('project row has one native project link and no duplicate open link', async
   expect(screen.queryByRole('link', { name: 'Открыть' })).not.toBeInTheDocument()
   const table = screen.getByRole('table')
   expect(within(table).getAllByRole('link')).toHaveLength(1)
+})
+
+test('opens a project from the keyboard using the native link', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  render(
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route path="/" element={<ProjectsPage />} />
+        <Route path="/projects/:projectId" element={<div>Страница проекта</div>} />
+      </Routes>
+    </MemoryRouter>,
+  )
+  const link = await screen.findByRole('link', { name: 'Проект A' })
+  link.focus()
+  await user.keyboard('{Enter}')
+  expect(await screen.findByText('Страница проекта')).toBeInTheDocument()
 })
 
 test('shows onboarding empty state when there are no projects', async () => {
