@@ -1886,6 +1886,13 @@ class ZnPFirstAgent:
                     "matching": matching_summary,
                     "coverage": coverage_summary,
                     "targeted": targeted_summary,
+                    "contradictions": {
+                        "candidates": sum(a["candidate_count"] for a in audits.values()),
+                        "checked": sum(a["candidates_checked"] for a in audits.values()),
+                        "unreviewed": sum(max(0, a["candidate_count"] - a["candidates_checked"])
+                                          for a in audits.values()),
+                        "failed": audit_failed,
+                    },
                 },
                 "ai_evaluated_requirements": sum(bool(v) for v in evaluated.values()),
                 "proposed_links": proposed_total,
