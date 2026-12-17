@@ -57,6 +57,22 @@ test('retry repeats the log request when the user asks', async () => {
   expect(await screen.findByRole('alert')).toHaveTextContent('Не удалось связаться с сервером.')
 })
 
+test('shows empty state when there are no operations', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response([]))
+    if (url.includes('/expertise-logs/')) {
+      return Promise.resolve(response({items: [], next_offset: null, enabled: true, payloads_enabled: false}))
+    }
+    return Promise.resolve(response({}))
+  }))
+  renderPage()
+  expect(await screen.findByRole('heading', {name: 'Операций пока нет', level: 3})).toBeInTheDocument()
+  expect(screen.getByText('Журнал наполнится после загрузки документов, извлечения нормативов или запуска сверки.')).toBeInTheDocument()
+  expect(screen.getByRole('button', {name: 'Назад'})).toBeDisabled()
+  expect(screen.getByRole('button', {name: 'Далее'})).toBeDisabled()
+})
+
 test('call detail failure stays separate from the list error', async () => {
   const user = userEvent.setup()
   const run = {

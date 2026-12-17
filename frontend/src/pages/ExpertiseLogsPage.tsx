@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState} from 'react'
 import {Project, request} from '../api/client'
 import {phaseLabel,reasonLabel} from '../components/uiLabels'
+import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
 import './expertise-logs.css'
 
@@ -319,7 +320,11 @@ export function ExpertiseLogsPage() {
       <aside className="panel log-runs">
         <h2>Операции</h2>
         {!runs && !error && <p className="muted">Загрузка…</p>}
-        {runs?.items.length===0 && <p className="muted">Записей пока нет. Журнал наполняется при новых операциях.</p>}
+        {runs?.items.length===0 && <EmptyState
+          headingLevel={3}
+          title="Операций пока нет"
+          description="Журнал наполнится после загрузки документов, извлечения нормативов или запуска сверки."
+        />}
         {runs?.items.map(r=><button key={r.run_id} className={'log-run'+(r.run_id===runId?' active':'')}
           onClick={()=>{if(r.run_id!==runId)selectRun(r.run_id)}}>
           <strong>{label(r.operation_kind,kinds)}</strong>
