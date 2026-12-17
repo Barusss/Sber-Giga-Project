@@ -81,6 +81,7 @@ def _summary(run: ComparisonRun) -> dict:
         "is_current": run.is_current,
         "stats": stats,
         "test_mode": bool((result.get("trace_info") or {}).get("test_mode", {}).get("enabled")),
+        "comparison_mode": ((result.get("trace_info") or {}).get("llm_profile") or {}).get("mode"),
         "confirmed": sum(bool(item.get("is_confirmed_by_human")) for item in items),
     }
 
@@ -265,6 +266,8 @@ def run_comparison(
 
     def publish(response, session):
         nonlocal published_run
+        if llm_profile is not None:
+            response.trace_info = {**(response.trace_info or {}), "llm_profile": llm_profile}
         if progress_callback:
             # Pause check BEFORE the atomic official-result transaction commits.
             progress_callback(
@@ -300,6 +303,8 @@ def run_comparison(
             if test_mode and progress_callback:
                 progress_callback("snapshot", response.stats["total"], response.stats["total"], None)
             if test_mode:
+                if llm_profile is not None:
+                    response.trace_info = {**(response.trace_info or {}), "llm_profile": llm_profile}
                 # Preview remains non-current and does not change findings.
                 run = ComparisonRun(
                     pair_id=pair.id, operation_job_id=checkpoint_job_id,
