@@ -59,6 +59,10 @@ class DeepSeekClient:
             else httpx.Client(timeout=self._config.deepseek_timeout_seconds)
         )
 
+    @property
+    def config(self) -> Settings:
+        return self._config
+
     def close(self) -> None:
         if self._owned_client:
             self._http_client.close()
@@ -325,6 +329,14 @@ class DeepSeekClient:
         """
         return self.complete(system_prompt="", user_prompt="", conversation=messages,
                              tools=tools, tool_choice=tool_choice)
+
+    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
+        # Independent finalization needs no hidden reasoning transcript.
+        message = self.complete_tool_turn(messages=[
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ], tools=tools, tool_choice="auto")
+        return {key: message[key] for key in ("content", "tool_calls") if key in message}
 
     def complete_json(
         self,
