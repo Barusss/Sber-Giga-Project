@@ -151,7 +151,7 @@ class DeepSeekClient:
         # Retry connection setup only; a lost response may have been billed.
         # A timed-out request may already have been billed by the provider.
         # Never replay a request with uncertain delivery or an HTTP response.
-        for attempt in range(1, 4):
+        for attempt in range(1, self._config.deepseek_connect_attempts + 1):
             started = time.monotonic()
             try:
                 diagnostics.record("provider.http.attempt", call_id=call_id, attempt=attempt)
@@ -163,15 +163,15 @@ class DeepSeekClient:
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 logger.warning(
-                    "DeepSeek network error: stage=connect type=%s attempt=%d/3 elapsed_ms=%d",
-                    type(exc).__name__, attempt, elapsed_ms,
+                    "DeepSeek network error: stage=connect type=%s attempt=%d/%d elapsed_ms=%d",
+                    type(exc).__name__, attempt, self._config.deepseek_connect_attempts, elapsed_ms,
                 )
                 diagnostics.record(
                     "provider.network.error", call_id=call_id, stage="connect",
                     error_type=type(exc).__name__, attempt=attempt,
                     elapsed_ms=elapsed_ms,
                 )
-                if attempt == 3:
+                if attempt == self._config.deepseek_connect_attempts:
                     raise DeepSeekConnectionError(
                         f"DeepSeek connection setup failed after {attempt} attempts "
                         f"({type(exc).__name__}); check container network or retry."
