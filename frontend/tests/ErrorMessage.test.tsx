@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { expect, test, vi } from 'vitest'
 import { ApiError } from '../src/api/errors'
 import { ErrorMessage } from '../src/components/ErrorMessage'
 
@@ -38,4 +39,24 @@ test('keeps long multiline technical details in a pre block', () => {
   const pre = container.querySelector('pre')
   expect(pre).not.toBeNull()
   expect(pre?.textContent).toBe(detail)
+})
+
+test('renders a retry button when onRetry is provided and calls it once', async () => {
+  const user = userEvent.setup()
+  const onRetry = vi.fn()
+  render(<ErrorMessage error={new Error('boom')} onRetry={onRetry} />)
+  const button = screen.getByRole('button', { name: 'Повторить' })
+  expect(button).toHaveAttribute('type', 'button')
+  await user.click(button)
+  expect(onRetry).toHaveBeenCalledTimes(1)
+})
+
+test('shows a disabled retrying button and ignores clicks while retrying', async () => {
+  const user = userEvent.setup()
+  const onRetry = vi.fn()
+  render(<ErrorMessage error={new Error('boom')} onRetry={onRetry} retrying />)
+  const button = screen.getByRole('button', { name: 'Повторяем…' })
+  expect(button).toBeDisabled()
+  await user.click(button)
+  expect(onRetry).not.toHaveBeenCalled()
 })
