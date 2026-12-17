@@ -357,7 +357,7 @@ def fit_reason(rows, fragments_by_id=None, *, promote_points=False, compact_form
         # Reserve checklist entries and possible additional evidence relations.
         expected_output += sum(100 * max(0, len(review_parts(atom.text))-1)
                                for atom, _, _ in rows)
-    if len(rows) > 1 and expected_output > config.deepseek_max_tokens:
+    if len(rows) > 1 and expected_output > config.grouped_output_target:
         return "output_budget"
     return None
 
