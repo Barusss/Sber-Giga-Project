@@ -9,6 +9,7 @@ import {CreateProjectDialog} from './CreateProjectDialog'
 import {ProjectsOnboarding} from './ProjectsOnboarding'
 
 type ProjectSort = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc'
+type ComparisonPeek = {latest: {id: string} | null; run_count: number}
 
 export function ProjectsPage() {
   const navigate = useNavigate()
@@ -24,6 +25,7 @@ export function ProjectsPage() {
   const [loadError, setLoadError] = useState<unknown>(null)
   const [loading, setLoading] = useState(true)
   const [retrying, setRetrying] = useState(false)
+  const [hasResults, setHasResults] = useState(false)
   const inFlight = useRef(false)
 
   const loadProjects = useCallback(async (isRetry = false) => {
@@ -47,6 +49,26 @@ export function ProjectsPage() {
   useEffect(() => {
     void loadProjects()
   }, [loadProjects])
+
+  useEffect(() => {
+    if (!items.length) {
+      setHasResults(false)
+      return
+    }
+    let active = true
+    void Promise.allSettled(items.map(project =>
+      request<ComparisonPeek[]>(`/projects/${project.id}/comparisons`),
+    )).then(results => {
+      if (!active) return
+      const found = results.some(result =>
+        result.status === 'fulfilled' && Array.isArray(result.value) && result.value.some(pair =>
+          pair != null && (pair.latest != null || (typeof pair.run_count === 'number' && pair.run_count > 0)),
+        ),
+      )
+      setHasResults(found)
+    })
+    return () => { active = false }
+  }, [items])
 
   function updateQuery(updates: QueryUpdates) {
     setSearchParams(mergeQuery(searchParams, updates), {replace: true})
@@ -75,7 +97,7 @@ export function ProjectsPage() {
       <h1>Проекты</h1>
       <button onClick={() => setShowCreate(true)}>Создать проект</button>
     </div>
-    <ProjectsOnboarding/>
+    {!hasResults && <ProjectsOnboarding/>}
     {showCreate && <CreateProjectDialog onClose={() => setShowCreate(false)}
       onCreated={created => navigate(`/projects/${created.id}`)}/>}
     {loadError != null && <ErrorMessage error={loadError} retrying={retrying}

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, expect, test, vi } from 'vitest'
@@ -65,15 +65,22 @@ test('shows actionable error when projects fail to load', async () => {
 
 test('retry reloads projects and clears the error', async () => {
   const user = userEvent.setup()
-  const fetchMock = vi.fn()
-    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    .mockResolvedValueOnce(okProjects())
+  let projectCalls = 0
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) {
+      projectCalls++
+      if (projectCalls === 1) return Promise.reject(new TypeError('Failed to fetch'))
+      return Promise.resolve(okProjects())
+    }
+    return Promise.resolve(responseWith([]))
+  })
   vi.stubGlobal('fetch', fetchMock)
   renderProjects()
   await screen.findByRole('alert')
   await user.click(screen.getByRole('button', { name: 'Повторить' }))
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
-  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(projectCalls).toBe(2)
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 })
 
@@ -81,9 +88,16 @@ test('does not issue another request while retry is in flight', async () => {
   const user = userEvent.setup()
   let resolveSecond: (value: Response) => void = () => undefined
   const second = new Promise<Response>(resolve => { resolveSecond = resolve })
-  const fetchMock = vi.fn()
-    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    .mockReturnValueOnce(second)
+  let projectCalls = 0
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) {
+      projectCalls++
+      if (projectCalls === 1) return Promise.reject(new TypeError('Failed to fetch'))
+      return second
+    }
+    return Promise.resolve(responseWith([]))
+  })
   vi.stubGlobal('fetch', fetchMock)
   renderProjects()
   await screen.findByRole('alert')
@@ -91,10 +105,10 @@ test('does not issue another request while retry is in flight', async () => {
   expect(screen.getByRole('status', { name: 'Загружаем проекты…' })).toBeInTheDocument()
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Повторить' })).not.toBeInTheDocument()
-  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(projectCalls).toBe(2)
   resolveSecond(okProjects())
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
-  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(projectCalls).toBe(2)
   expect(screen.queryByRole('status', { name: 'Загружаем проекты…' })).not.toBeInTheDocument()
 })
 
@@ -319,6 +333,65 @@ test('shows onboarding steps on the projects page', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
   renderProjects()
   expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
+})
+
+test('shows onboarding when there are no projects', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([])))
+  renderProjects()
+  expect(await screen.findByRole('heading', {name: 'Проектов пока нет'})).toBeInTheDocument()
+  expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
+})
+
+test('keeps onboarding visible when projects have no comparison results yet', async () => {
+  let resolveComparisons: (value: Response) => void = () => undefined
+  const pendingComparisons = new Promise<Response>(resolve => { resolveComparisons = resolve })
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) return Promise.resolve(okProjects())
+    if (url.includes('/comparisons')) return pendingComparisons
+    return Promise.resolve(responseWith([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  renderProjects()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/comparisons'))).toBe(true))
+  expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
+  await act(async () => {
+    resolveComparisons(responseWith([{id: 'pair1', latest: null, run_count: 0}]))
+  })
+  expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
+})
+
+test('hides onboarding after the first comparison result appears', async () => {
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) return Promise.resolve(okProjects())
+    if (url.includes('/comparisons')) {
+      return Promise.resolve(responseWith([{id: 'pair1', latest: {id: 'r1'}, run_count: 1}]))
+    }
+    return Promise.resolve(responseWith([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  renderProjects()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  await waitFor(() => expect(
+    screen.queryByRole('region', {name: 'Как начать работу'}),
+  ).not.toBeInTheDocument())
+})
+
+test('keeps onboarding visible when comparison results cannot be loaded', async () => {
+  const fetchMock = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/projects')) return Promise.resolve(okProjects())
+    if (url.includes('/comparisons')) return Promise.reject(new TypeError('Failed to fetch'))
+    return Promise.resolve(responseWith([]))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  renderProjects()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  await waitFor(() => expect(fetchMock.mock.calls.some(([u]) => String(u).includes('/comparisons'))).toBe(true))
+  await act(async () => { await Promise.resolve() })
   expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
 })
 
