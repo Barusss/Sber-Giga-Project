@@ -14,6 +14,7 @@ from hashlib import sha256
 from collections import Counter, defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
+from threading import Lock
 from typing import Any, Callable
 from uuid import uuid4
 
@@ -174,6 +175,15 @@ class ZnPFirstAgent:
         self.use_matching_tools = use_matching_tools
         self._fragments_by_id = None
         self._znp_document_id = None
+        self._conflict_signals = set()
+        self._conflict_signal_lock = Lock()
+
+    def _remember_conflict_signal(self, requirement_id, atom_id, proposal):
+        if proposal.get("relation") == "conflicts":
+            # Keep only the allowed pair; never use the rejected quotation as
+            # proof. The independent audit will receive the actual sources.
+            with self._conflict_signal_lock:
+                self._conflict_signals.add((requirement_id, atom_id))
 
     def bind_source_document(self, document_id: str, fragments_by_id: dict) -> None:
         """Supply the original fragments used to validate layout-spanning quotes."""
@@ -246,6 +256,22 @@ class ZnPFirstAgent:
                 return {}  # A single truncated atom stays incomplete.
             middle = len(rows) // 2
             return {**self._judge_group(rows[:middle]), **self._judge_group(rows[middle:])}
+        # Preserve allowed opposition signals even if the grouped response
+        # row is malformed or replaced by a later singleton retry.
+        allowed_pairs = {atom.id: {item["requirement_id"] for item in [*candidates, *context]}
+                         for atom, candidates, context in rows}
+        raw_rows = reply.get("links") if isinstance(reply, dict) else None
+        for row in raw_rows if isinstance(raw_rows, list) else []:
+            if not isinstance(row, dict) or not isinstance(row.get("atom_id"), str):
+                continue
+            aid = row["atom_id"]
+            proposals = row.get("links")
+            for proposal in proposals if isinstance(proposals, list) else []:
+                if not isinstance(proposal, dict):
+                    continue
+                rid = proposal.get("requirement_id")
+                if isinstance(rid, str) and rid in allowed_pairs.get(aid, set()):
+                    self._remember_conflict_signal(rid, aid, proposal)
         result = split_reply(reply, [atom.id for atom, _, _ in rows])
         for atom, candidates, context in rows:
             decision = result.get(atom.id)
@@ -634,6 +660,7 @@ class ZnPFirstAgent:
     ) -> CheckRequirementsResponse:
         # Unclassified raw sources stay searchable without one mandatory
         # primary matching call per bibliographic or administrative fragment.
+        self._conflict_signals.clear()
         secondary = secondary_znp_clauses or []
         search_clauses = [*znp_clauses, *secondary]
         start = time.perf_counter()
@@ -940,6 +967,7 @@ class ZnPFirstAgent:
                     if candidate is None:
                         rejected["unknown_candidate"] += 1
                         continue
+                    self._remember_conflict_signal(rid, atom.id, proposal)
                     proposal_id = _proposal_id(rid, atom.id, proposal, distinct_evidence)
                     duplicate = (proposal_id in seen_evidence if distinct_evidence
                                  else (atom.id, rid) in seen)
@@ -1350,6 +1378,7 @@ class ZnPFirstAgent:
                                     if suggestion is None:
                                         rejected["unknown_candidate"] += 1
                                         continue
+                                    self._remember_conflict_signal(requirement.id, aid, proposal)
                                     proposal_id = _proposal_id(requirement.id, aid, proposal, distinct_evidence)
                                     duplicate = (proposal_id in seen_evidence if distinct_evidence
                                                  else (aid, requirement.id) in seen)
@@ -1486,8 +1515,22 @@ class ZnPFirstAgent:
         def audit_candidates(requirement):
             covered = any(row["status"] == "fulfilled"
                           for row in coverage_results[requirement.id])
-            return (conflict_candidates(requirement, search_clauses)
-                    if covered and links.get(requirement.id) else [])
+            candidates = (conflict_candidates(requirement, search_clauses)
+                          if covered and links.get(requirement.id) else [])
+            signaled = {aid for rid, aid in self._conflict_signals if rid == requirement.id}
+            existing = {row["atom_id"]: row for row in candidates}
+            # Audit even a rejected proposal if its pair was authorized.
+            # Source material comes from the original atom, not model text.
+            for atom in search_clauses:
+                if atom.id in signaled and atom.id not in existing:
+                    candidates.append({
+                        "atom_id": atom.id, "text": atom.text,
+                        "clause_number": atom.clause_number,
+                        "sources": atom.sources, "context_sources": atom.context_sources,
+                        "fragment_id": atom.fragment_id, "page": atom.page,
+                        "mismatches": [], "shared_subject_tokens": 0, "object_ids": [],
+                    })
+            return sorted(candidates, key=lambda row: row["atom_id"] not in signaled)
 
         def batched_audit_inputs():
             prepared = [(r, audit_candidates(r)) for r in tu_requirements]
@@ -1596,7 +1639,9 @@ class ZnPFirstAgent:
                 "unreviewed_count": pending_count,
                 "llm_calls": calls,
                 "complete": not pending_count and not uncertain and not failed_ids,
-                "skipped_uncovered": not covered,
+                "skipped_uncovered": not covered and not candidates,
+                "signaled_atom_ids": sorted(aid for rid, aid in self._conflict_signals
+                                           if rid == requirement.id),
             }
             if progress_callback:
                 progress_callback(
