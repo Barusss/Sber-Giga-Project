@@ -720,7 +720,7 @@ def analyze_project_requirements(
             section_path=a.section_path, clause_number=a.clause_number,
             sources=[asdict(source) for source in a.sources],
         ) for a in original_atoms]
-        max_rows = max(1, (config.deepseek_max_tokens - 100) // 200)
+        max_rows = max(1, (config.grouped_output_target - 100) // 200)
         grouped_baseline = sum((len(section) + max_rows - 1) // max_rows
                                for section in section_groups(structural_rows, fragments_by_id))
     # Check the first-pass budget before either path can make paid requests.
