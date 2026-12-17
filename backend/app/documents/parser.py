@@ -502,6 +502,40 @@ def _margin_rule(drawing, page):
                  or a.y >= page.rect.height * 0.93))
 
 
+def _numbered_heading_before_child(text, following):
+    # A wrapped section heading can be recognized by its explicit child,
+    # not by guessing a heading from arbitrary multiline prose.
+    joined = " ".join(text.split())
+    level = _ocr_heading_level(joined)
+    parent = re.match(r"^(\d+(?:\.\d+)*)\.\s+", joined)
+    child = re.match(r"^(\d+(?:\.\d+)*)\.\s+", following)
+    if (level and parent and child
+            and child.group(1).startswith(parent.group(1) + ".")):
+        return level
+    return None
+
+
+def _repeated_margin_footers(document):
+    # Repeated pagination at a fixed bottom position, including a source
+    # page label plus the exported page counter in the same text block.
+    # Never classify a standalone engineering number by repetition alone.
+    counts = Counter()
+    for page in document:
+        keys = set()
+        for entry in page.get_text("blocks", sort=True):
+            if len(entry) <= 6 or entry[6] != 0 or entry[1] < page.rect.height * .92:
+                continue
+            text = entry[4].strip()
+            lines = text.splitlines()
+            if (len(lines) in (1, 2)
+                    and _PAGE_FOOTER.fullmatch(lines[-1])
+                    and all(_PAGE_FOOTER.fullmatch(line.removeprefix("Исходная ").removeprefix("исходная "))
+                            for line in lines)):
+                keys.add((re.sub(r"\d+", "#", text), round(entry[1] / 2)))
+        counts.update(keys)
+    return {key for key, count in counts.items() if count >= 3}
+
+
 def _repeated_margin_headers(document):
     """Repeated short native text at the same top-page position is furniture."""
     pages = Counter()
@@ -529,6 +563,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
             if len(document) > settings.max_pdf_pages:
                 raise ValueError("PDF page limit exceeded")
             headers = _repeated_margin_headers(document)
+            footers = _repeated_margin_footers(document)
             for page_idx, page in enumerate(document, start=1):
                 native = [
                     (entry[4].strip(), [round(float(coord), 2) for coord in entry[:4]])
@@ -559,7 +594,9 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
 
                 def furniture(text, box):
                     return (_native_page_footer(text, box, page, page_idx)
-                            or (text, round(box[1] / 2)) in headers)
+                            or (text, round(box[1] / 2)) in headers
+                            or (box[1] >= page.rect.height * .92 and
+                                (re.sub(r"\d+", "#", text), round(box[1] / 2)) in footers))
 
                 native = list(_split_native_numbered_blocks(page, native))
                 body = [(text, box) for text, box in native if not furniture(text, box)]
@@ -598,7 +635,16 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                         for line in lines.values()
                                         for previous, current in zip(line, line[1:])))
                     marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
-                    level = _ocr_heading_level(stripped) if not is_furniture and "\n" not in stripped else None
+                    level = None
+                    if not is_furniture:
+                        if "\n" not in stripped:
+                            level = _ocr_heading_level(stripped)
+                        elif pos + 1 < len(native):
+                            following, next_box = native[pos + 1]
+                            if (not furniture(following, next_box)
+                                    and next_box[1] >= bbox[3] - 1
+                                    and next_box[1] - bbox[3] <= 30):
+                                level = _numbered_heading_before_child(stripped, following)
                     if level:
                         block_type = "heading"
                         sections[level] = stripped
