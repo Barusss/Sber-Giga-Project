@@ -22,3 +22,17 @@ test('normalization does not rewrap an existing ApiError', () => {
   const original = new ApiError('network', 'msg', 'detail', {retryable: true})
   expect(normalizeApiError(original)).toBe(original)
 })
+
+test('timeout error is retryable', () => {
+  const error = normalizeApiError(new DOMException('signal timed out', 'TimeoutError'))
+  expect(error.kind).toBe('timeout')
+  expect(error.retryable).toBe(true)
+  expect(error.message).toBe('Сервер не ответил вовремя. Повторите попытку.')
+})
+
+test('abort error is not retryable and is not treated as timeout', () => {
+  const error = normalizeApiError(new DOMException('aborted', 'AbortError'))
+  expect(error.kind).toBe('aborted')
+  expect(error.retryable).toBe(false)
+  expect(error.message).toBe('Запрос отменён.')
+})
