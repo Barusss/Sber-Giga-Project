@@ -980,7 +980,7 @@ def analyze_project_requirements(
         znp_count=len(znp_schemas),
         budget=llm_ledger.trace(),
     )
-    agent.bind_source_document(znp_doc.id, fragments_by_id)
+    agent.bind_source_document(znp_doc.id, fragments_by_id, tu_document_id=tu_doc.id)
     verification_started = perf_counter()
     verify_kwargs = {}
     if progress_callback:
