@@ -1,5 +1,4 @@
 import {useEffect, useRef, useState} from 'react'
-import {Link} from 'react-router-dom'
 import {Project, request} from '../api/client'
 import {phaseLabel,reasonLabel} from '../components/uiLabels'
 import {EmptyState} from '../components/EmptyState'
@@ -301,12 +300,7 @@ export function ExpertiseLogsPage() {
   return <div className="expertise-logs">
     <div className="workspace-section-heading">
       <div><h1>Журнал операций</h1><p>Запросы DeepSeek и Росстандарта, этапы обработки, ошибки и сохранённые ответы.</p></div>
-      <div className="horizontal">
-        {import.meta.env.VITE_ADMIN_ENABLED === 'true' && (
-          <Link className="secondary" to="/admin/diagnostics">Диагностика администратора</Link>
-        )}
-        <button className="secondary" onClick={()=>setRevision(n=>n+1)}>Обновить</button>
-      </div>
+      <button className="secondary" onClick={()=>setRevision(n=>n+1)}>Обновить</button>
     </div>
     {error != null && <ErrorMessage error={error} onRetry={()=>setRevision(n=>n+1)}/>}
     <section className="panel log-controls">

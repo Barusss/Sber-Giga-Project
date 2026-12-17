@@ -1,4 +1,4 @@
-import React from 'react'
+import React, {useEffect, useState} from 'react'
 import ReactDOM from 'react-dom/client'
 import {BrowserRouter, NavLink, Route, Routes, Link} from 'react-router-dom'
 import {ProjectsPage} from './pages/ProjectsPage'
@@ -8,16 +8,26 @@ import {DocumentsPage} from './pages/DocumentsPage'
 import {NormativesPage} from './pages/NormativesPage'
 import {RequirementsPage} from './pages/RequirementsPage'
 import {ReportsPage} from './pages/ReportsPage'
-import {DebugPanel} from './debug/DebugPanel'
 import {SourceViewerProvider} from './components/SourceViewer'
 import {AdminLayout} from './admin/AdminLayout'
 import {AdminOverviewPage} from './admin/AdminOverviewPage'
+import {AdminDiagnosticsPage} from './admin/AdminDiagnosticsPage'
 import {AdminBenchmarksPlaceholder} from './admin/AdminBenchmarksPlaceholder'
+import {checkAdminAvailability} from './admin/api'
 import './styles.css'
 import './project-workspace.css'
 
 export function App() {
-  const adminEnabled = import.meta.env.VITE_ADMIN_ENABLED === 'true'
+  const [adminAvailable, setAdminAvailable] = useState(false)
+
+  useEffect(() => {
+    let active = true
+    void checkAdminAvailability().then(result => {
+      if (active) setAdminAvailable(result === 'enabled')
+    })
+    return () => { active = false }
+  }, [])
+
   return <div className="app">
     <a href="#main-content" className="skip-link">Перейти к содержимому</a>
     <header className="app-topbar">
@@ -36,13 +46,12 @@ export function App() {
           <NavLink to="/logs" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
             Журнал операций
           </NavLink>
-          {adminEnabled && (
+          {adminAvailable && (
             <NavLink to="/admin" className={({isActive}) => 'nav-link'+(isActive?' active':'')}>
               Администрирование
             </NavLink>
           )}
         </nav>
-        <div className="app-topbar-actions"><DebugPanel/></div>
       </div>
     </header>
     <main className="app-content" id="main-content">
@@ -58,7 +67,7 @@ export function App() {
           <Route path="/reports" element={<ReportsPage/>}/>
           <Route path="/admin" element={<AdminLayout/>}>
             <Route index element={<AdminOverviewPage/>}/>
-            <Route path="diagnostics" element={<ExpertiseLogsPage/>}/>
+            <Route path="diagnostics" element={<AdminDiagnosticsPage/>}/>
             <Route path="benchmarks" element={<AdminBenchmarksPlaceholder/>}/>
           </Route>
           <Route path="*" element={<ProjectsPage/>}/>

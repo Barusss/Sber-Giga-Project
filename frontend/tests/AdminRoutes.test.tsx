@@ -1,15 +1,22 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { App } from '../src/main'
 import { saveAdminToken } from '../src/admin/auth'
 import { clearDiagnostics } from '../src/debug/diagnostics'
 
-function okJson(body: unknown): Response {
+const healthPayload = {
+  status: 'ok',
+  backend: {status: 'ok', git_sha: 'abc123'},
+  database: {status: 'ok', migration: '0015'},
+  operations: {active: 0, failed: 0},
+}
+
+function response(status: number, body: unknown): Response {
   return {
-    ok: true,
-    status: 200,
-    statusText: 'OK',
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 401 ? 'Unauthorized' : 'Not Found',
     json: async () => body,
   } as unknown as Response
 }
@@ -21,25 +28,21 @@ function renderApp(initialEntry: string) {
 beforeEach(() => {
   clearDiagnostics()
   sessionStorage.clear()
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'false')
-  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     if (url.endsWith('/admin/health')) {
-      return Promise.resolve(okJson({
-        status: 'ok',
-        backend: {status: 'ok', git_sha: 'abc123'},
-        database: {status: 'ok', migration: '0015'},
-        operations: {active: 0, failed: 0},
-      }))
+      const token = new Headers(init?.headers).get('X-Admin-Token')
+      if (token === 'secret-token') return Promise.resolve(response(200, healthPayload))
+      return Promise.resolve(response(401, {detail: 'Admin access required'}))
     }
     if (url.includes('/expertise-logs/')) {
-      return Promise.resolve(okJson({
+      return Promise.resolve(response(200, {
         items: [], next_offset: null, enabled: true, payloads_enabled: false,
       }))
     }
-    if (url.includes('/normatives')) return Promise.resolve(okJson([]))
-    if (url.endsWith('/projects')) return Promise.resolve(okJson([]))
-    return Promise.resolve(okJson([]))
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    if (url.endsWith('/projects')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, []))
   }))
 })
 
@@ -50,49 +53,61 @@ afterEach(() => {
 })
 
 test('shows admin overview when enabled with a saved token', async () => {
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
   saveAdminToken('secret-token')
   renderApp('/admin')
-  expect(screen.getByRole('heading', {name: 'Администрирование'})).toBeInTheDocument()
+  expect(await screen.findByRole('heading', {name: 'Администрирование'})).toBeInTheDocument()
   expect(screen.getByRole('heading', {name: 'Обзор системы'})).toBeInTheDocument()
   expect(await screen.findByRole('region', {name: 'Состояние системы'})).toBeInTheDocument()
 })
 
-test('renders the existing operations log under /admin/diagnostics', async () => {
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
+test('renders the existing operations log and debug panel under /admin/diagnostics', async () => {
   saveAdminToken('secret-token')
   renderApp('/admin/diagnostics')
   expect(await screen.findByRole('heading', {name: 'Журнал операций'})).toBeInTheDocument()
+  expect(screen.getByRole('button', {name: 'Открыть журнал диагностики'})).toBeInTheDocument()
 })
 
 test('renders the benchmarks placeholder under /admin/benchmarks', async () => {
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
   saveAdminToken('secret-token')
   renderApp('/admin/benchmarks')
   expect(await screen.findByText('Бенчмарки скоро будут доступны')).toBeInTheDocument()
 })
 
-test('keeps existing user routes available when admin is disabled', async () => {
+test('keeps existing user routes available and hides the debug panel when admin is disabled', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/admin/health')) return Promise.resolve(response(404, {detail: 'Not Found'}))
+    return Promise.resolve(response(200, []))
+  }))
   renderApp('/')
   expect(await screen.findByRole('heading', {name: 'Проекты'})).toBeInTheDocument()
-  expect(screen.queryByRole('heading', {name: 'Администрирование'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', {name: 'Открыть журнал диагностики'})).not.toBeInTheDocument()
 })
 
-test('keeps the public operations log route', async () => {
+test('keeps the public operations log route without the debug panel', async () => {
   renderApp('/logs')
   expect(await screen.findByRole('heading', {name: 'Журнал операций'})).toBeInTheDocument()
+  expect(screen.queryByRole('button', {name: 'Открыть журнал диагностики'})).not.toBeInTheDocument()
 })
 
 test('does not show the admin navigation link when admin is disabled', async () => {
+  let adminProbes = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.endsWith('/admin/health')) {
+      adminProbes++
+      return Promise.resolve(response(404, {detail: 'Not Found'}))
+    }
+    return Promise.resolve(response(200, []))
+  }))
   renderApp('/')
   await screen.findByRole('heading', {name: 'Проекты'})
+  await waitFor(() => expect(adminProbes).toBeGreaterThanOrEqual(1))
   expect(screen.queryByRole('link', {name: 'Администрирование'})).not.toBeInTheDocument()
 })
 
 test('shows the admin navigation link when admin is enabled', async () => {
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
-  saveAdminToken('secret-token')
   renderApp('/')
   await screen.findByRole('heading', {name: 'Проекты'})
-  expect(screen.getByRole('link', {name: 'Администрирование'})).toHaveAttribute('href', '/admin')
+  expect(await screen.findByRole('link', {name: 'Администрирование'})).toHaveAttribute('href', '/admin')
 })

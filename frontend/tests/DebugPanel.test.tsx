@@ -12,23 +12,14 @@ function addEvent(title: string, options: {polling?: boolean; status?: 'success'
 
 beforeEach(() => {
   clearDiagnostics()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'false')
 })
 
 afterEach(() => {
-  vi.unstubAllEnvs()
   delete (navigator as unknown as {clipboard?: unknown}).clipboard
 })
 
-test('is hidden when the diagnostics flag is not enabled', () => {
-  render(<DebugPanel />)
-  expect(screen.queryByRole('button', {name: 'Открыть журнал диагностики'})).not.toBeInTheDocument()
-  expect(screen.queryByText('Диагностика')).not.toBeInTheDocument()
-})
-
-test('opens the drawer and closes it with Escape when enabled', async () => {
+test('opens the drawer and closes it with Escape', async () => {
   const user = userEvent.setup()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
   render(<DebugPanel />)
   await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))
   expect(screen.getByRole('dialog', {name: 'Журнал диагностики'})).toBeInTheDocument()
@@ -38,7 +29,6 @@ test('opens the drawer and closes it with Escape when enabled', async () => {
 
 test('hides polling events by default and shows them via the checkbox', async () => {
   const user = userEvent.setup()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
   addEvent('GET /normal', {polling: false})
   addEvent('GET /poll', {polling: true})
   render(<DebugPanel />)
@@ -51,7 +41,6 @@ test('hides polling events by default and shows them via the checkbox', async ()
 
 test('groups repeated events into one card with a repeat counter', async () => {
   const user = userEvent.setup()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
   addEvent('GET /same')
   addEvent('GET /same')
   addEvent('GET /same')
@@ -66,7 +55,6 @@ test('groups repeated events into one card with a repeat counter', async () => {
 
 test('copies grouped diagnostics in display order with repeat counts', async () => {
   const user = userEvent.setup()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
   const writeText = vi.fn().mockResolvedValue(undefined)
   Object.defineProperty(navigator, 'clipboard', {value: {writeText}, configurable: true})
   addEvent('GET /old')
@@ -88,7 +76,6 @@ test('copies grouped diagnostics in display order with repeat counts', async () 
 
 test('shows polling errors when errors-only filter is enabled', async () => {
   const user = userEvent.setup()
-  vi.stubEnv('VITE_DEBUG_DIAGNOSTICS', 'true')
   addEvent('GET /poll-error', {polling: true, status: 'error'})
   render(<DebugPanel />)
   await user.click(screen.getByRole('button', {name: 'Открыть журнал диагностики'}))

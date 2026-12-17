@@ -1,15 +1,54 @@
-import { useEffect, useState } from 'react'
-import { Navigate, NavLink, Outlet } from 'react-router-dom'
+import { useCallback, useEffect, useState } from 'react'
+import { NavLink, Outlet } from 'react-router-dom'
+import { EmptyState } from '../components/EmptyState'
+import { ErrorMessage } from '../components/ErrorMessage'
+import { Skeleton } from '../components/Skeleton'
 import { AdminTokenForm } from './AdminTokenForm'
-import { hasAdminToken, subscribeAdminAuth } from './auth'
+import { checkAdminAvailability, type AdminAvailability } from './api'
+import { clearAdminToken, hasAdminToken, subscribeAdminAuth } from './auth'
 
 export function AdminLayout() {
-  const enabled = import.meta.env.VITE_ADMIN_ENABLED === 'true'
+  const [availability, setAvailability] = useState<'checking' | AdminAvailability>('checking')
   const [authenticated, setAuthenticated] = useState(hasAdminToken)
+
+  const probe = useCallback(async () => {
+    setAvailability('checking')
+    setAvailability(await checkAdminAvailability())
+  }, [])
+
+  useEffect(() => {
+    void probe()
+  }, [probe])
 
   useEffect(() => subscribeAdminAuth(() => setAuthenticated(hasAdminToken())), [])
 
-  if (!enabled) return <Navigate to="/" replace />
+  if (availability === 'checking') {
+    return (
+      <div className="admin-gate">
+        <Skeleton rows={2} columns={1} label="Проверяем доступ к администрированию…" />
+      </div>
+    )
+  }
+
+  if (availability === 'disabled') {
+    return (
+      <div className="admin-gate">
+        <EmptyState
+          title="Администрирование отключено"
+          description="Раздел выключен на сервере. Включите ADMIN_ENABLED и задайте ADMIN_TOKEN в .env."
+        />
+      </div>
+    )
+  }
+
+  if (availability === 'unreachable') {
+    return (
+      <div className="admin-gate">
+        <ErrorMessage error={new TypeError('Failed to fetch')} onRetry={() => { void probe() }}/>
+      </div>
+    )
+  }
+
   if (!authenticated) {
     return (
       <div className="admin-gate">
@@ -26,6 +65,10 @@ export function AdminLayout() {
           <h1>Администрирование</h1>
           <p>Служебный раздел: состояние системы и диагностика.</p>
         </div>
+        <button type="button" className="secondary"
+          onClick={() => { clearAdminToken(); setAuthenticated(false) }}>
+          Выйти
+        </button>
       </div>
       <nav className="workspace-tabs admin-nav" aria-label="Разделы администрирования">
         <NavLink to="/admin" end className={tabClass}>Обзор</NavLink>

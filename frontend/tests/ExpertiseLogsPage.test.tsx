@@ -24,7 +24,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
-  vi.unstubAllEnvs()
 })
 
 test('shows a friendly message and retry action when the log fails to load', async () => {
@@ -116,26 +115,6 @@ test('shows empty state when there are no operations', async () => {
   expect(screen.getByText('Журнал наполнится после загрузки документов, извлечения нормативов или запуска сверки.')).toBeInTheDocument()
   expect(screen.getByRole('button', {name: 'Назад'})).toBeDisabled()
   expect(screen.getByRole('button', {name: 'Далее'})).toBeDisabled()
-})
-
-test('shows admin diagnostics link only when admin is enabled', async () => {
-  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
-    const url = String(input)
-    if (url.includes('/projects')) return Promise.resolve(response([]))
-    if (url.includes('/expertise-logs/')) {
-      return Promise.resolve(response({items: [], next_offset: null, enabled: true, payloads_enabled: false}))
-    }
-    return Promise.resolve(response({}))
-  }))
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'false')
-  const first = renderPage()
-  await screen.findByRole('heading', {name: 'Операций пока нет', level: 3})
-  expect(screen.queryByRole('link', {name: 'Диагностика администратора'})).not.toBeInTheDocument()
-  first.unmount()
-  vi.stubEnv('VITE_ADMIN_ENABLED', 'true')
-  renderPage()
-  expect(await screen.findByRole('link', {name: 'Диагностика администратора'}))
-    .toHaveAttribute('href', '/admin/diagnostics')
 })
 
 test('call detail failure stays separate from the list error', async () => {

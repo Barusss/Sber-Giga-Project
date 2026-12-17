@@ -334,6 +334,7 @@ nav.documents-page-nav{display:block;overflow:auto;max-height:700px;padding:20px
 .admin-layout{width:100%;max-width:1280px;min-width:0;margin-inline:auto}
 .admin-gate{max-width:560px;margin:24px auto}
 .admin-nav{margin-bottom:18px}
+.admin-diagnostics-toolbar{display:flex;justify-content:flex-end;margin-bottom:8px}
 .admin-health-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:4px;min-width:0}
 .admin-health-card{min-width:0;padding:16px;border:1px solid var(--ui-line);border-radius:8px;background:#f9fbfc;overflow-wrap:anywhere}
 .admin-health-card h3{margin:0 0 10px;font-size:15px}
