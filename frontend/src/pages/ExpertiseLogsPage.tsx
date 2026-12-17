@@ -3,6 +3,7 @@ import {Project, request} from '../api/client'
 import {phaseLabel,reasonLabel} from '../components/uiLabels'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
+import {Skeleton} from '../components/Skeleton'
 import './expertise-logs.css'
 
 type Run = {run_id:string; timestamp:string; operation_kind?:string; job_id?:string; document_id?:string; capture_payloads:boolean}
@@ -319,7 +320,7 @@ export function ExpertiseLogsPage() {
     <div className="log-layout">
       <aside className="panel log-runs">
         <h2>Операции</h2>
-        {!runs && !error && <p className="muted">Загрузка…</p>}
+        {!runs && !error && <Skeleton rows={3} columns={1} label="Загружаем операции…"/>}
         {runs?.items.length===0 && <EmptyState
           headingLevel={3}
           title="Операций пока нет"

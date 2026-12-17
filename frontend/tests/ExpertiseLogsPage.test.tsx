@@ -39,6 +39,24 @@ test('shows a friendly message and retry action when the log fails to load', asy
   )
   expect(screen.getByRole('button', {name: 'Повторить'})).toBeInTheDocument()
   expect(screen.queryByRole('heading', {name: 'Операций пока нет'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('status', {name: 'Загружаем операции…'})).not.toBeInTheDocument()
+})
+
+test('shows skeleton while operations load and hides it when loaded', async () => {
+  let resolveRuns: (value: Response) => void = () => undefined
+  const pendingRuns = new Promise<Response>(resolve => { resolveRuns = resolve })
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response([]))
+    if (url.includes('/expertise-logs/')) return pendingRuns
+    return Promise.resolve(response({}))
+  }))
+  renderPage()
+  expect(await screen.findByRole('status', {name: 'Загружаем операции…'})).toBeInTheDocument()
+  expect(screen.queryByRole('heading', {name: 'Операций пока нет'})).not.toBeInTheDocument()
+  resolveRuns(response({items: [], next_offset: null, enabled: true, payloads_enabled: false}))
+  expect(await screen.findByRole('heading', {name: 'Операций пока нет', level: 3})).toBeInTheDocument()
+  expect(screen.queryByRole('status', {name: 'Загружаем операции…'})).not.toBeInTheDocument()
 })
 
 test('retry repeats the log request when the user asks', async () => {
