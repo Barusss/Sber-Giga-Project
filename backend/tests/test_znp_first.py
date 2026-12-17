@@ -763,3 +763,55 @@ def test_numbered_equipment_scope_in_primary_validator_and_audit(
             assert len(confirmed) == 1 and uncertain == []
         else:
             assert confirmed == [] and uncertain == [zn.id]
+
+@pytest.mark.parametrize("side", ["tu", "znp", "both"])
+def test_semantic_scope_with_supplied_context_can_be_resolved_by_coverage(side):
+    req, zn = requirement(), atom(1)
+    for clause in ([req, zn] if side == "both" else [req if side == "tu" else zn]):
+        clause.warnings = ["context_scope_requires_review"]
+        clause.context_sources = [{"fragment_id": clause.id + "-parent",
+                                   "page": 1, "text": "Электроснабжение здания."}]
+    result = ZnPFirstAgent(ai_client=PositiveAI(), embedder=EmbeddingService(enabled=False),
+                           targeted_enabled=False).verify_all([req], [zn])
+    item = result.checked_requirements[0]
+    assert item.status.value == "fulfilled"
+    coverage = item.validation_details["obligation_coverage"][0]
+    assert coverage["scope_resolved_by_model"]
+    assert not coverage["selected_blocking_warnings"]
+    assert not coverage["obligation_scope_uncertain"]
+
+
+@pytest.mark.parametrize("warning", ["parent_scope_unresolved", "section_context_unresolved",
+                                    "table_structure_unverified", "ocr_numeric_operator_unverified",
+                                    "tu_source_mapping_unverified", "unknown_warning"])
+def test_model_cannot_clear_missing_or_unverified_sources(warning):
+    req, zn = requirement(), atom(1)
+    req.context_sources = [{"fragment_id": "parent", "page": 1, "text": "Электроснабжение здания."}]
+    req.warnings = ["context_scope_requires_review", warning]
+    result = ZnPFirstAgent(ai_client=PositiveAI(), embedder=EmbeddingService(enabled=False),
+                           targeted_enabled=False).verify_all([req], [zn])
+    item = result.checked_requirements[0]
+    assert item.status.value != "fulfilled"
+    coverage = item.validation_details["obligation_coverage"][0]
+    assert not coverage["scope_resolved_by_model"]
+    assert warning in coverage["selected_blocking_warnings"]
+
+
+def test_context_warning_does_not_override_explicit_scope_or_negative_coverage():
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    req, zn = requirement(), atom(1)
+    req.warnings = ["context_scope_requires_review"]
+    req.context_sources = [{"fragment_id": "tu-parent", "text": "КЛ-1"}]
+    zn.context_sources = [{"fragment_id": "znp-parent", "text": "КЛ-2"}]
+    proposal = dict(relation="supports", tu_quote=req.text, znp_quote=zn.text, confidence=1)
+    link = ZnPFirstAgent._validated_link(zn, req, proposal, 1)
+    assert link is not None
+    row = {"covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+           "reasoning": "Optimistic model"}
+    assert validate_coverage_response(req, build_obligations(req)[0], [link], row)["status"] != "fulfilled"
+    zn.context_sources = req.context_sources
+    link = ZnPFirstAgent._validated_link(zn, req, proposal, 1)
+    row["evidence_ids"] = [link["link_id"]]
+    for change in ({"covered": False}, {"object_consistent": False}, {"evidence_ids": ["invented"]}):
+        assert validate_coverage_response(req, build_obligations(req)[0], [link],
+                                          {**row, **change})["status"] != "fulfilled"
