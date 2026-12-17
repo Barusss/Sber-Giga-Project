@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-flash"
     deepseek_thinking: Literal["enabled", "disabled"] = "disabled"
     deepseek_timeout_seconds: float = Field(default=60.0, gt=0)
+    deepseek_connect_attempts: int = Field(default=3, ge=1, le=3)
     deepseek_max_tokens: int = Field(default=6000, ge=1)
     requirements_expert_max_tokens: int = Field(default=32000, ge=1, le=128000)
     requirements_expert_timeout_seconds: float = Field(default=300.0, gt=0)
