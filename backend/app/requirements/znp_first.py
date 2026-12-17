@@ -706,6 +706,8 @@ class ZnPFirstAgent:
             "coverage_scope_consistent": coverage_scope_consistent,
             "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
+            "tu_warnings": list(requirement.warnings),
+            "znp_warnings": list(atom.warnings),
             **({"evidence_ranges": [public_range(entry) for entry in ranges]}
                if ranges else {}),
         }
@@ -1134,7 +1136,9 @@ class ZnPFirstAgent:
         # Complete coverage is assessed per TU obligation, not from one merged
         # similarity score. We first look for gaps, then perform a targeted
         # second retrieval pass on ZnP; all resulting citations are revalidated.
-        obligations = {item.id: build_obligations(item) for item in tu_requirements}
+        obligations = {item.id: build_obligations(
+            item, fragments=self._fragments_by_id if self._range_documents() else None,
+        ) for item in tu_requirements}
         diagnostics.record(
             "coverage.obligations_built",
             tu_requirements=len(tu_requirements),
