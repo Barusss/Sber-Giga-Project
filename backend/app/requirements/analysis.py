@@ -254,10 +254,48 @@ def _apply_quote_provenance(
     znp_clauses: dict[str, Clause],
     fragments_by_id: dict[str, Fragment],
     znp_document_id: str | None = None,
+    *,
+    znp_owners=None,
 ) -> None:
+    from app.requirements.evidence_ranges import restore_public_pair
+
     for item in items:
+        details = item.validation_details or {}
+        display_id = details.get("display_link_id")
+        display_pair = None
+        display_has_range = False
+        invalid_links = set()
+        for link in details.get("matches", []):
+            if "evidence_ranges" not in link:
+                continue
+            owner = (znp_owners or {}).get(link.get("atom_id"))
+            pair = (restore_public_pair(link["evidence_ranges"], item.requirement, owner,
+                                        fragments_by_id, znp_document_id) if owner is not None else None)
+            if pair and (pair[0].text != link.get("tu_quote") or pair[1].text != link.get("quote")):
+                pair = None
+            if not pair:
+                invalid_links.add(link.get("link_id"))
+                link["relation"] = "partial"
+                link["warnings"] = list(dict.fromkeys([*link.get("warnings", []),
+                                                       "evidence_range_invalidated"]))
+            if display_id is not None and link.get("link_id") == display_id:
+                display_has_range, display_pair = True, pair
+        if invalid_links:
+            for condition in details.get("obligation_coverage", []):
+                if invalid_links.intersection(condition.get("evidence_ids", [])):
+                    condition["status"] = "needs_review"
+                    condition["checked"] = False
+                    condition["selected_blocking_warnings"] = list(dict.fromkeys([
+                        *condition.get("selected_blocking_warnings", []), "evidence_range_invalidated"]))
+            details["local_obligations_covered"] = all(
+                row["status"] == "fulfilled" for row in details.get("obligation_coverage", []))
+            if item.status == RequirementStatus.fulfilled:
+                item.status = RequirementStatus.needs_review
+                item.reasoning = "Исходный диапазон изменился; требуется повторная проверка доказательства."
         tu_clause = tu_clauses.get(item.requirement.id)
-        tu_fragment = _fragment_for_quote(item.tu_quote, tu_clause, fragments_by_id)
+        tu_fragment = (fragments_by_id.get(display_pair[0].fragment_id) if display_pair
+                       else None if display_has_range
+                       else _fragment_for_quote(item.tu_quote, tu_clause, fragments_by_id))
         if tu_fragment is not None:
             item.tu_fragment_id = tu_fragment.id
             item.tu_page = tu_fragment.page
@@ -275,7 +313,9 @@ def _apply_quote_provenance(
         if item.matched_clause is None:
             continue
         znp_clause = znp_clauses.get(item.matched_clause.id)
-        znp_fragment = _fragment_for_quote(item.znp_quote, znp_clause, fragments_by_id)
+        znp_fragment = (fragments_by_id.get(display_pair[1].fragment_id) if display_pair
+                        else None if display_has_range
+                        else _fragment_for_quote(item.znp_quote, znp_clause, fragments_by_id))
         if znp_fragment is not None:
             item.znp_fragment_id = znp_fragment.id
             item.znp_page = znp_fragment.page
@@ -1079,6 +1119,7 @@ def analyze_project_requirements(
     _attach_provenance(response.checked_requirements, tu_schemas, znp_schemas)
     _apply_quote_provenance(
         response.checked_requirements, tu_clauses, znp_clauses, fragments_by_id, znp_doc.id,
+        znp_owners={item.id: item for item in [*znp_schemas, *secondary_schemas]},
     )
     if incomplete:
         response.stats = requirement_stats(item.status for item in response.checked_requirements)
