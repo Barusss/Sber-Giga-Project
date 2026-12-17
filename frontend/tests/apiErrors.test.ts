@@ -1,5 +1,24 @@
-import { expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ApiError, createHttpError, normalizeApiError } from '../src/api/errors'
+import { request } from '../src/api/client'
+import { clearDiagnostics, getDiagnostics } from '../src/debug/diagnostics'
+
+function fakeResponse(status: number, body: unknown, statusText = ''): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText,
+    json: async () => body,
+  } as Response
+}
+
+beforeEach(() => {
+  clearDiagnostics()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 test('unknown error becomes ApiError with friendly message and detail', () => {
   const result = normalizeApiError(new Error('boom'))
@@ -98,4 +117,42 @@ test('HTTP 422 with array detail keeps technical JSON', () => {
   const error = createHttpError(422, 'Unprocessable Entity', payload)
   expect(error.detail).toBe(JSON.stringify(payload))
   expect(error.message).toBe('Не удалось выполнить запрос. Проверьте введённые данные и повторите попытку.')
+})
+
+test('request throws a retryable server ApiError for HTTP 503', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(503, {detail: 'Service unavailable'}, 'Service Unavailable')))
+  const error = await request('/projects').catch(e => e) as ApiError
+  expect(error).toBeInstanceOf(ApiError)
+  expect(error.kind).toBe('server')
+  expect(error.retryable).toBe(true)
+})
+
+test('request throws a network ApiError when fetch rejects', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+  const error = await request('/projects').catch(e => e) as ApiError
+  expect(error).toBeInstanceOf(ApiError)
+  expect(error.kind).toBe('network')
+})
+
+test('request returns successful JSON unchanged', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse(200, {id: 'p1', name: 'Проект'})))
+  await expect(request('/projects/p1')).resolves.toEqual({id: 'p1', name: 'Проект'})
+})
+
+test('request returns undefined for HTTP 204 without parsing JSON', async () => {
+  const json = vi.fn()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, status: 204, json} as unknown as Response))
+  await expect(request('/projects/p1', {method: 'DELETE'})).resolves.toBeUndefined()
+  expect(json).not.toHaveBeenCalled()
+})
+
+test('diagnostics receives the technical error detail, not only the friendly text', async () => {
+  const json = vi.fn().mockRejectedValue(new Error('no body'))
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+    ok: false, status: 503, statusText: 'Service Unavailable', json,
+  } as unknown as Response))
+  await request('/projects').catch(() => undefined)
+  const latest = getDiagnostics()[0]
+  expect(latest.status).toBe('error')
+  expect(latest.detail).toBe('503 Service Unavailable')
 })

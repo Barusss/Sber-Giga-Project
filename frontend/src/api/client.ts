@@ -1,4 +1,5 @@
 import {beginDiagnostic} from '../debug/diagnostics'
+import {createHttpError, normalizeApiError} from './errors'
 export const API = import.meta.env.VITE_API_URL ?? 'http://localhost:8000/api/v1'
 export type Project = {id:string; name:string; state:'draft'|'approved'; created_at:string}
 export type Document = {id:string;project_id:string;kind:'tu'|'znp'|'other';filename:string;created_at:string;pagination_kind?:'physical'|'logical'|'unknown';normative_extraction_completed?:boolean}
@@ -128,11 +129,19 @@ export async function request<T>(path:string, options:RequestInit={}):Promise<T>
   const method = options.method ?? 'GET'
   const operation = beginDiagnostic(`${method} ${path.split('?')[0]}`, 'Запрос отправлен')
   try {
-    const response = await fetch(`${API}${path}`,options)
-    if(!response.ok) {
-      let message = `${response.status}: ${response.statusText}`
-      try { const body = await response.json(); message=body.detail ?? message } catch { /* non-JSON error */ }
-      throw new Error(typeof message==='string' ? message : JSON.stringify(message))
+    let response: Response
+    try {
+      response = await fetch(`${API}${path}`, options)
+    } catch (error) {
+      throw normalizeApiError(error)
+    }
+    if (!response.ok) {
+      let backendDetail: unknown = null
+      try {
+        const body = await response.json() as {detail?: unknown} | null
+        backendDetail = body?.detail ?? null
+      } catch { /* non-JSON error */ }
+      throw createHttpError(response.status, response.statusText, backendDetail)
     }
     if (response.status === 204) {
       operation.success(`HTTP ${response.status}`)
@@ -142,8 +151,9 @@ export async function request<T>(path:string, options:RequestInit={}):Promise<T>
     operation.success(`HTTP ${response.status}`)
     return result
   } catch (error) {
-    operation.error(error instanceof Error ? error.message : String(error))
-    throw error
+    const apiError = normalizeApiError(error)
+    operation.error(apiError.detail || apiError.message)
+    throw apiError
   }
 }
 export const json = (method:string, body:unknown):RequestInit=>({method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
