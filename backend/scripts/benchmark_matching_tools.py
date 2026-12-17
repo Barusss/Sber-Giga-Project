@@ -150,7 +150,7 @@ def run_tool_round(packet, client, *, context_bytes, trace=None, first_message=N
         if final_strategy == "native":
             followup_bytes += len(wire(MATCHING_TOOLS).encode("utf-8"))
         trace["followup_input_bytes"] = followup_bytes
-        if followup_bytes + 6256 > context_bytes:
+        if followup_bytes + getattr(client, "config", settings).deepseek_max_tokens + 256 > context_bytes:
             raise DeepSeekResponseError("Tool follow-up exceeds configured context budget.")
         if dry_run:
             return None
@@ -245,7 +245,7 @@ def main():
     legacy_selection = selection_strategy == "legacy"
     messages = prompt_messages(packet, legacy_selection=legacy_selection)
     size = len(wire(messages).encode("utf-8")) + len(wire(MATCHING_TOOLS).encode("utf-8"))
-    if size + 6256 > settings.requirements_grouped_context_tokens:
+    if size + settings.deepseek_max_tokens + 256 > settings.requirements_grouped_context_tokens:
         raise SystemExit("Initial prompt exceeds configured context budget. HTTP=0.")
     config = settings.model_copy(update={"deepseek_max_tokens": 6000,
                                          "deepseek_thinking": args.thinking,
