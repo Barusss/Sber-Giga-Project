@@ -80,6 +80,8 @@ def _summary(run: ComparisonRun) -> dict:
         "created_at": run.created_at,
         "is_current": run.is_current,
         "stats": stats,
+        "assessment_state": (result.get("trace_info") or {}).get("assessment_state")
+            or ("incomplete" if (result.get("trace_info") or {}).get("partial_result") else "unknown"),
         "test_mode": bool((result.get("trace_info") or {}).get("test_mode", {}).get("enabled")),
         "comparison_mode": ((result.get("trace_info") or {}).get("llm_profile") or {}).get("mode"),
         "confirmed": sum(bool(item.get("is_confirmed_by_human")) for item in items),
@@ -273,14 +275,16 @@ def run_comparison(
             progress_callback(
                 "snapshot", response.stats["total"], response.stats["total"], None,
             )
-        for old in session.scalars(select(ComparisonRun).where(
-            ComparisonRun.pair_id == pair.id,
-            ComparisonRun.is_current.is_(True),
-        )).all():
-            old.is_current = False
+        complete = (response.trace_info or {}).get("assessment_state") != "incomplete"
+        if complete:
+            for old in session.scalars(select(ComparisonRun).where(
+                ComparisonRun.pair_id == pair.id,
+                ComparisonRun.is_current.is_(True),
+            )).all():
+                old.is_current = False
         published_run = ComparisonRun(
             pair_id=pair.id, operation_job_id=checkpoint_job_id,
-            result=response.model_dump(mode="json"), is_current=True,
+            result=response.model_dump(mode="json"), is_current=complete,
         )
         session.add(published_run)
         session.flush()
