@@ -30,6 +30,12 @@ function renderPage() {
   return render(<MemoryRouter><NormativesPage /></MemoryRouter>)
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(r => { resolve = r })
+  return {promise, resolve}
+}
+
 beforeEach(() => {
   clearDiagnostics()
 })
@@ -53,6 +59,8 @@ test('shows registry load error inside the saved registry card', async () => {
   const registryHeading = screen.getByRole('heading', { name: 'Сохранённый реестр' })
   expect(registryHeading.closest('section')).toContainElement(alert)
   expect(screen.queryByRole('heading', { name: 'Реестр пока пуст' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('status', { name: 'Загружаем сохранённый реестр…' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
 })
 
 test('retry reloads registry with current filters and keeps them', async () => {
@@ -133,6 +141,83 @@ test('shows an empty state when the saved registry is empty', async () => {
   expect(screen.queryByText('Реестр пуст.')).not.toBeInTheDocument()
   expect(screen.queryByRole('table')).not.toBeInTheDocument()
   expect(screen.getAllByRole('button', {name: /Извлечь/})).toHaveLength(1)
+})
+
+test('shows registry skeleton during first load and hides empty state', async () => {
+  const pending = deferred<Response>()
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) return pending.promise
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(screen.getByRole('status', {name: 'Загружаем сохранённый реестр…'})).toBeInTheDocument()
+  expect(screen.queryByRole('heading', {name: 'Реестр пока пуст'})).not.toBeInTheDocument()
+  expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  pending.resolve(response(200, [{
+    id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+  }]))
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  expect(screen.queryByRole('status', {name: 'Загружаем сохранённый реестр…'})).not.toBeInTheDocument()
+})
+
+test('keeps existing registry rows while refiltering and marks the registry busy', async () => {
+  const second = deferred<Response>()
+  let normativesCalls = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      normativesCalls++
+      if (normativesCalls === 1) {
+        return Promise.resolve(response(200, [{
+          id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+        }]))
+      }
+      return second.promise
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  const registry = screen.getByRole('heading', {name: 'Сохранённый реестр'}).closest('section') as HTMLElement
+
+  fireEvent.change(screen.getByPlaceholderText('Поиск по коду или названию...'), {target: {value: 'ГОСТ'}})
+  await waitFor(() => expect(normativesCalls).toBe(2))
+  expect(screen.getByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  expect(screen.queryByRole('status', {name: 'Загружаем сохранённый реестр…'})).not.toBeInTheDocument()
+  expect(registry).toHaveAttribute('aria-busy', 'true')
+
+  second.resolve(response(200, []))
+  expect(await screen.findByRole('heading', {name: 'Нормативы по текущему фильтру не найдены', level: 3})).toBeInTheDocument()
+  expect(screen.queryByText('ГОСТ 32144-2013')).not.toBeInTheDocument()
+  expect(registry).not.toHaveAttribute('aria-busy', 'true')
+})
+
+test('keeps old registry rows and shows the error above them when refresh fails', async () => {
+  let normativesCalls = 0
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      normativesCalls++
+      if (normativesCalls === 1) {
+        return Promise.resolve(response(200, [{
+          id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+        }]))
+      }
+      return Promise.reject(new TypeError('Failed to fetch'))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  fireEvent.change(screen.getByPlaceholderText('Поиск по коду или названию...'), {target: {value: 'ГОСТ'}})
+  const alert = await screen.findByRole('alert')
+  expect(screen.getByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  const table = screen.getByRole('table')
+  expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 })
 
 test('shows filter empty state and resets registry filters', async () => {

@@ -3,6 +3,7 @@ import {Link} from 'react-router-dom'
 import { Normative, Project, Document, json, request } from '../api/client'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
+import {Skeleton} from '../components/Skeleton'
 import {useOptionalOperations} from '../operations/OperationsPanel'
 
 type CheckedStandard = {
@@ -681,6 +682,9 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         </div>
         {registryError != null && <ErrorMessage error={registryError}
           onRetry={() => { void loadNormatives() }}/>}
+        {!items.length && registryError == null && registryLoading && (
+          <Skeleton rows={4} columns={6} label="Загружаем сохранённый реестр…" />
+        )}
         
         {items.length > 0 && (
         <div className="normative-table-wrap">
