@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import {Link} from 'react-router-dom'
+import {Link, useSearchParams} from 'react-router-dom'
 import { Normative, Project, Document, json, request } from '../api/client'
 import {EmptyState} from '../components/EmptyState'
 import {ErrorMessage} from '../components/ErrorMessage'
+import {mergeQuery, type QueryUpdates} from '../components/queryParams'
 import {Skeleton} from '../components/Skeleton'
 import {useOptionalOperations} from '../operations/OperationsPanel'
 import {NormativeStepper} from './NormativeStepper'
@@ -64,8 +65,9 @@ const CHECK_BATCH_SIZE = 5
 export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const operationContext = useOptionalOperations()
   const operations = operationContext?.operations ?? []
+  const [searchParams, setSearchParams] = useSearchParams()
+  const search = searchParams.get('q') ?? ''
   const [items, setItems] = useState<Normative[]>([])
-  const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState('')
   
   const [editId, setEditId] = useState<string | null>(null)
@@ -100,6 +102,10 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   useEffect(() => {
     return () => checkController.current?.abort()
   }, [])
+
+  function updateQuery(updates: QueryUpdates) {
+    setSearchParams(mergeQuery(searchParams, updates), {replace: true})
+  }
 
   useEffect(() => {
     checkResume.current = null
@@ -671,7 +677,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             <label>Поиск
             <input 
               value={search} 
-              onChange={e => setSearch(e.target.value)} 
+              onChange={e => updateQuery({q: e.target.value})} 
               placeholder="Поиск по коду или названию..." 
             /></label>
             <label>Статус
@@ -747,7 +753,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
               title="Нормативы по текущему фильтру не найдены"
               description="Измените поисковый запрос или выберите другой статус."
               action={<button type="button" className="secondary"
-                onClick={() => { setSearch(''); setStatusFilter('') }}>Сбросить фильтры</button>}
+                onClick={() => { updateQuery({q: null}); setStatusFilter('') }}>Сбросить фильтры</button>}
             />
           ) : (
             <EmptyState

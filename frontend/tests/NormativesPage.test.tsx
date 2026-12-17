@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { NormativesPage } from '../src/pages/NormativesPage'
 import { clearDiagnostics } from '../src/debug/diagnostics'
@@ -28,6 +28,24 @@ function errorResponse(status: number, detail?: unknown): Response {
 
 function renderPage() {
   return render(<MemoryRouter><NormativesPage /></MemoryRouter>)
+}
+
+function LocationProbe() {
+  const location = useLocation()
+  return <div data-testid="location-search">{location.search}</div>
+}
+
+function currentSearchParams(): URLSearchParams {
+  return new URLSearchParams(screen.getByTestId('location-search').textContent ?? '')
+}
+
+function renderPageAt(initialEntry: string) {
+  return render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <NormativesPage />
+      <LocationProbe />
+    </MemoryRouter>,
+  )
 }
 
 function deferred<T>() {
@@ -323,6 +341,41 @@ test('shows a dash for a normative without replacement', async () => {
   const row = (await screen.findByText('ГОСТ 1')).closest('tr') as HTMLElement
   const cells = within(row).getAllByRole('cell')
   expect(cells[3]).toHaveTextContent('—')
+})
+
+test('restores registry search from URL and sends it to the API', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      return Promise.resolve(response(200, []))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPageAt('/?q=ГОСТ')
+  expect(screen.getByPlaceholderText('Поиск по коду или названию...')).toHaveValue('ГОСТ')
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(1))
+  expect(new URL(calls[0]).searchParams.get('search')).toBe('ГОСТ')
+})
+
+test('updates URL query when typing in registry search and clears it when emptied', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPageAt('/')
+  await screen.findByRole('heading', {name: 'Реестр пока пуст', level: 3})
+  const searchInput = screen.getByPlaceholderText('Поиск по коду или названию...')
+
+  fireEvent.change(searchInput, {target: {value: 'ГОСТ'}})
+  expect(currentSearchParams().get('q')).toBe('ГОСТ')
+
+  fireEvent.change(searchInput, {target: {value: ''}})
+  expect(currentSearchParams().has('q')).toBe(false)
 })
 
 test('shows filter empty state and resets registry filters', async () => {
