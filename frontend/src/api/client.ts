@@ -125,13 +125,18 @@ export type RequirementCheckItem = {
   }>}|null
 }
 
-export async function request<T>(path:string, options:RequestInit={}):Promise<T> {
-  const method = options.method ?? 'GET'
-  const operation = beginDiagnostic(`${method} ${path.split('?')[0]}`, 'Запрос отправлен')
+export type RequestOptions = RequestInit & {diagnostics?: {polling?: boolean}}
+
+export async function request<T>(path:string, options:RequestOptions={}):Promise<T> {
+  const {diagnostics, ...init} = options
+  const method = init.method ?? 'GET'
+  const operation = beginDiagnostic(`${method} ${path.split('?')[0]}`, 'Запрос отправлен', {
+    polling: diagnostics?.polling,
+  })
   try {
     let response: Response
     try {
-      response = await fetch(`${API}${path}`, options)
+      response = await fetch(`${API}${path}`, init)
     } catch (error) {
       throw normalizeApiError(error)
     }
