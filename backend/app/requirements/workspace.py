@@ -92,9 +92,12 @@ def _serialize(pair: ComparisonPair, db: Session) -> dict:
     runs = sorted(pair.runs, key=lambda r: (r.created_at, r.id), reverse=True)
     current = next((r for r in runs if r.is_current), None)
     latest = _summary(current) if current else None
+    latest_attempt = next((_summary(run) for run in runs
+                           if not _summary(run)["test_mode"]), None)
     confirmed = latest["confirmed"] if latest else 0
     total = (latest["stats"].get("total") or 0) if latest else 0
-    state = "queued" if current is None else "reviewed" if total and confirmed == total else "ready"
+    state = ("incomplete" if latest_attempt and latest_attempt["assessment_state"] == "incomplete"
+             else "queued" if current is None else "reviewed" if total and confirmed == total else "ready")
     tu = db.get(Document, pair.tu_document_id)
     znp = db.get(Document, pair.znp_document_id)
     return {
@@ -109,6 +112,7 @@ def _serialize(pair: ComparisonPair, db: Session) -> dict:
         "run_count": len(runs),
         "current_run_id": current.id if current else None,
         "latest": latest,
+        "latest_attempt": latest_attempt,
     }
 
 
@@ -400,8 +404,8 @@ def confirm_run_item(project_id: str, pair_id: str, run_id: str,
                      payload: RunConfirm, db: Session = Depends(get_db)):
     pair = _pair(db, project_id, pair_id, edit=True)
     run = _run(db, pair, run_id)
-    if not run.is_current:
-        raise HTTPException(409, "Historical runs are read-only")
+    if not run.is_current or _summary(run)["assessment_state"] == "incomplete":
+        raise HTTPException(409, "Historical or incomplete runs are read-only")
     items = (run.result or {}).get("checked_requirements", [])
     item = next((v for v in items if v.get("id") == payload.verification_id), None)
     if item is None:
