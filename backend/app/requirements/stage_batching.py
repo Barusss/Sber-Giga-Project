@@ -144,17 +144,18 @@ def batch_prompt(single_prompt):
 """
 
 
-def stage_batches(phase, jobs, points, prompt, *, compact_format=False):
+def stage_batches(phase, jobs, points, prompt, *, compact_format=False, config=None):
+    config = config if config is not None else settings
     # Keep related requirements contiguous; different points may share the
     # same request, but retain distinct context IDs.
     grouped = defaultdict(list)
     for job in jobs:
         grouped[point_key(job.requirement)].append(job)
     def fits(batch):
-        if 100 + sum(j.output_estimate for j in batch) > settings.deepseek_max_tokens:
+        if 100 + sum(j.output_estimate for j in batch) > config.deepseek_max_tokens:
             return False
-        max_bytes = (settings.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
-                     - 256 - settings.deepseek_max_tokens)
+        max_bytes = (config.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
+                     - 256 - config.deepseek_max_tokens)
         if compact_format:
             return compact_fits(build_stage_payload(phase, batch, points), max_bytes)
         return len(encode_jobs(phase, batch, points).encode("utf-8")) <= max_bytes
@@ -215,7 +216,8 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1, *, com
         return result
 
     result = {}
-    batches = iter(stage_batches(phase, jobs, points, prompt, compact_format=compact_format))
+    batches = iter(stage_batches(phase, jobs, points, prompt, compact_format=compact_format,
+                                 config=getattr(ai, "config", settings)))
     with ThreadPoolExecutor(max_workers=parallelism) as pool:
         while True:
             wave = []
