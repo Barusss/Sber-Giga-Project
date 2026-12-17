@@ -44,3 +44,11 @@ test('HTTP 401 is not retryable and asks to sign in again', () => {
   expect(error.retryable).toBe(false)
   expect(error.message).toBe('Сессия недействительна. Войдите в систему повторно.')
 })
+
+test('HTTP 403 explains missing permissions', () => {
+  const error = createHttpError(403, 'Forbidden', null)
+  expect(error.kind).toBe('forbidden')
+  expect(error.status).toBe(403)
+  expect(error.retryable).toBe(false)
+  expect(error.message).toBe('Недостаточно прав для этого действия.')
+})

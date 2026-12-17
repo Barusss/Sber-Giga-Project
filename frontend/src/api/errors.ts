@@ -60,6 +60,14 @@ export function createHttpError(status: number, statusText: string, backendDetai
       {status, retryable: false},
     )
   }
+  if (status === 403) {
+    return new ApiError(
+      'forbidden',
+      'Недостаточно прав для этого действия.',
+      technical,
+      {status, retryable: false},
+    )
+  }
   return new ApiError('http', `${status} ${statusText}`.trim(), technical, {status, retryable: false})
 }
 
