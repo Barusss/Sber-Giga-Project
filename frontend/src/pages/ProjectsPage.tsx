@@ -12,9 +12,10 @@ export function ProjectsPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const search = searchParams.get('q') ?? ''
+  const rawStatus = searchParams.get('status')
+  const status: 'all'|'draft'|'approved' = rawStatus === 'draft' || rawStatus === 'approved' ? rawStatus : 'all'
   const [items, setItems] = useState<Project[]>([])
   const [name, setName] = useState('')
-  const [status, setStatus] = useState<'all'|'draft'|'approved'>('all')
   const [sort, setSort] = useState<ProjectSort>('created_desc')
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
@@ -109,7 +110,7 @@ export function ProjectsPage() {
         <input type="search" value={search} onChange={e => updateQuery({q: e.target.value})}
           placeholder="Поиск по проектам" aria-label="Поиск по проектам"/>
         <select value={status} aria-label="Статус проекта"
-          onChange={e => setStatus(e.target.value as typeof status)}>
+          onChange={e => updateQuery({status: e.target.value === 'all' ? null : e.target.value})}>
           <option value="all">Все проекты</option>
           <option value="draft">В работе</option>
           <option value="approved">Утверждены</option>
@@ -139,7 +140,7 @@ export function ProjectsPage() {
         <EmptyState
           title="По вашему запросу ничего не найдено"
           description="Измените поиск или сбросьте фильтр статуса."
-          action={<button type="button" className="secondary" onClick={() => { updateQuery({q: null}); setStatus('all') }}>
+          action={<button type="button" className="secondary" onClick={() => updateQuery({q: null, status: null})}>
             Сбросить фильтры
           </button>}
         />

@@ -197,6 +197,37 @@ test('updates URL query when typing in project search and clears it when emptied
   expect(currentSearchParams().has('q')).toBe(false)
 })
 
+test('restores project status filter from URL', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p1', name: 'Черновик', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+    {id: 'p2', name: 'Утверждённый', state: 'approved', created_at: '2026-10-22T10:00:00Z'},
+  ])))
+  renderProjectsAt('/?status=approved')
+  expect(screen.getByLabelText('Статус проекта')).toHaveValue('approved')
+  expect(await screen.findByText('Утверждённый')).toBeInTheDocument()
+  expect(screen.queryByText('Черновик')).not.toBeInTheDocument()
+})
+
+test('updates URL when project status changes and removes it for all', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjectsAt('/')
+  await screen.findByText('Проект A')
+  const statusSelect = screen.getByLabelText('Статус проекта')
+
+  fireEvent.change(statusSelect, {target: {value: 'approved'}})
+  expect(currentSearchParams().get('status')).toBe('approved')
+
+  fireEvent.change(statusSelect, {target: {value: 'all'}})
+  expect(currentSearchParams().has('status')).toBe(false)
+})
+
+test('treats unknown project status query as all', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjectsAt('/?status=garbage')
+  expect(screen.getByLabelText('Статус проекта')).toHaveValue('all')
+  expect(screen.getByRole('searchbox', {name: 'Поиск по проектам'})).toBeInTheDocument()
+})
+
 test('shows onboarding empty state when there are no projects', async () => {
   const user = userEvent.setup()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
