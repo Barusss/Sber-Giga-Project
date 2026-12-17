@@ -326,11 +326,22 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     obligation_params = tool_verify_engineering_params(obligation.text, selected_text)
     required_scope = "\n".join([obligation.text, obligation.scope,
                                 *(str(s.get("text", "")) for s in requirement.context_sources)])
+    def evidence_scope_conflict(entry):
+        stated_scope = "\n".join([
+            entry["atom_text"],
+            *(str(s.get("text", "")) for s in entry.get("context_sources", [])),
+        ])
+        # The primary lexical gate sees only clause texts. When Coverage
+        # resolves a contextual warning, compare explicit identifiers from
+        # the supplied parent context as well. No new keyword heuristics.
+        if CONTEXT_REVIEW in entry.get("warnings", []) or CONTEXT_REVIEW in requirement.warnings:
+            required_ids, stated_ids = _object_ids(required_scope), _object_ids(stated_scope)
+            if required_ids and stated_ids and required_ids.isdisjoint(stated_ids):
+                return True
+        return semantic_scope_conflict(required_scope, stated_scope)
+
     safe = safe and obligation_params["supports_safe"] and not any(
-        semantic_scope_conflict(required_scope, "\n".join([
-            allowed[key]["atom_text"],
-            *(str(s.get("text", "")) for s in allowed[key].get("context_sources", [])),
-        ])) for key in chosen
+        evidence_scope_conflict(allowed[key]) for key in chosen
     )
     complete = (
         response.get("covered") is True
