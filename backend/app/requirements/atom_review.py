@@ -121,7 +121,10 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         if selected:
             model.check_control()
             if llm_profile is not None:
-                response = agent._judge_group([(atom, selected, context)]).get(atom.id)
+                rows = [(atom, selected, context)]
+                if agent._group_fit_reason(rows):
+                    raise HTTPException(422, "Recheck context exceeds configured budget")
+                response = agent._judge_group(rows).get(atom.id)
             else:
                 response = agent._judge(atom, selected, context)
             if not isinstance(response, dict) or not isinstance(response.get("links"), list):
