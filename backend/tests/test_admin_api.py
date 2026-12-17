@@ -16,9 +16,12 @@ from app.core.models import OperationJob
 @pytest.fixture
 def make_health_db():
     engines = []
-    def create(*, with_migrations=True):
+    def create(*, with_migrations=True, with_operations=True):
         engine = create_engine("sqlite+pysqlite:///:memory:")
         Base.metadata.create_all(engine)
+        if not with_operations:
+            with engine.begin() as connection:
+                connection.execute(text("DROP TABLE operation_jobs"))
         if with_migrations:
             with engine.begin() as connection:
                 connection.execute(text(
@@ -114,7 +117,7 @@ def test_admin_health_requires_token(client, admin_access):
     assert client.get("/api/v1/admin/health", headers={"X-Admin-Token": "wrong"}).status_code == 401
     response = client.get("/api/v1/admin/health", headers={"X-Admin-Token": "test-admin-token"})
     assert response.status_code == 200
-    assert response.json()["status"] == "ok"
+    assert "status" in response.json()
 
 
 def test_admin_health_hidden_when_disabled(client, admin_access):
@@ -183,3 +186,39 @@ def test_build_admin_health_counts_operations(admin_access, make_health_db):
 def test_build_admin_health_reports_zero_operations_when_empty(admin_access, make_health_db):
     admin_access()
     assert build_admin_health(make_health_db())["operations"] == {"active": 0, "failed": 0}
+
+
+def test_admin_health_endpoint_returns_complete_payload(client, admin_access):
+    admin_access(token="very-secret-admin-token")
+    response = client.get(
+        "/api/v1/admin/health", headers={"X-Admin-Token": "very-secret-admin-token"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert set(payload) == {"status", "backend", "database", "operations"}
+    assert set(payload["backend"]) == {"status", "git_sha"}
+    assert set(payload["database"]) == {"status", "migration"}
+    assert set(payload["operations"]) == {"active", "failed"}
+    serialized = str(payload)
+    assert "very-secret-admin-token" not in serialized
+    assert "database_url" not in serialized
+    assert "deepseek_api_key" not in serialized
+
+
+def test_admin_health_composes_healthy_status(admin_access, make_health_db):
+    admin_access(git_sha="abc123")
+    from app.admin.router import health
+    result = health(make_health_db())
+    assert result["status"] == "ok"
+    assert result["backend"] == {"status": "ok", "git_sha": "abc123"}
+    assert result["database"] == {"status": "ok", "migration": "0015"}
+    assert result["operations"] == {"active": 0, "failed": 0}
+
+
+def test_admin_health_degrades_when_operations_query_fails(admin_access, make_health_db):
+    admin_access()
+    from app.admin.router import health
+    result = health(make_health_db(with_operations=False))
+    assert result["database"]["status"] == "ok"
+    assert result["operations"] == {"active": None, "failed": None}
+    assert result["status"] == "degraded"
