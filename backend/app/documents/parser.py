@@ -504,10 +504,25 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                          if not any(box[0] <= word[0] and box[1] <= word[1]
                                     and box[2] >= word[2] and box[3] >= word[3]
                                     for text, box in native if _native_page_footer(text, box, page, page_idx))]
-                ambiguous = (not one_column or not separated or any("\n" in text for text, _ in body)
+                # Wrapped prose is not a table. Check the actual line geometry
+                # instead of treating a newline inside a block as ambiguity.
+                lines = {}
+                for word in words:
+                    lines.setdefault((word[5], word[6]), []).append(word)
+                line_boxes = sorted(
+                    ((min(w[0] for w in line), min(w[1] for w in line),
+                      max(w[2] for w in line), max(w[3] for w in line))
+                     for line in lines.values()), key=lambda box: box[1],
+                )
+                aligned_lines = bool(line_boxes) and all(
+                    abs(box[0] - line_boxes[0][0]) <= 4 for box in line_boxes)
+                separate_lines = all(current[1] >= previous[3] - 1
+                                     for previous, current in zip(line_boxes, line_boxes[1:]))
+                ambiguous = (not one_column or not separated or not aligned_lines or not separate_lines
                              or bool(page.get_drawings()) or bool(page.get_images())
-                             or any(current[1] <= previous[3] and current[0] - previous[2] > 12
-                                    for previous, current in zip(words, words[1:])))
+                             or any(current[0] - previous[2] > 12
+                                    for line in lines.values()
+                                    for previous, current in zip(line, line[1:])))
                 marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous else None
                 for pos, (content, bbox) in enumerate(native):
                     # A digital PDF already has text boundaries provided by
