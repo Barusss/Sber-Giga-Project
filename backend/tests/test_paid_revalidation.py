@@ -167,7 +167,15 @@ def test_exact_old_coverage_checkpoint_reconstructed_after_jsonb_key_sorting():
     evidence[0]["context_sources"] = ordered_sources([dict(sorted(source.items()))])
     assert exact_coverage_reply(req, reconstructed, evidence, {fingerprint: saved}) == saved
     assert exact_coverage_reply(req, reconstructed, evidence, {}) is None
+    # Provenance warnings are no longer sent to the model, so changing
+    # them does not change the semantic request. The current local gate
+    # still independently blocks a structurally unverified source.
+    evidence[0]["warnings"] = ["table_structure_unverified"]
+    assert exact_coverage_reply(req, reconstructed, evidence, {fingerprint: saved}) == saved
+    assert validate_coverage_response(req, reconstructed, evidence, saved)["status"] == "needs_review"
     evidence[0]["warnings"] = []
+    assert exact_coverage_reply(req, reconstructed, evidence, {fingerprint: saved}) == saved
+    evidence[0]["context_sources"] = [{**source, "text": "def"}]
     assert exact_coverage_reply(req, reconstructed, evidence, {fingerprint: saved}) is None
 
 
