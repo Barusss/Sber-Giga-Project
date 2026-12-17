@@ -10,6 +10,7 @@ from app.admin.access import require_admin
 from app.admin.health import build_admin_health
 from app.core.config import Settings, settings
 from app.core.db import Base
+from app.core.models import OperationJob
 
 
 @pytest.fixture
@@ -168,3 +169,17 @@ def test_build_admin_health_marks_degraded_without_migration_table(admin_access,
     result = build_admin_health(db)
     assert result["database"] == {"status": "error", "migration": None}
     assert result["status"] == "degraded"
+
+
+def test_build_admin_health_counts_operations(admin_access, make_health_db):
+    admin_access()
+    db = make_health_db()
+    for status in ("queued", "running", "paused", "failed", "completed", "cancelled"):
+        db.add(OperationJob(project_id="p1", kind="comparison", status=status, params={}))
+    db.commit()
+    assert build_admin_health(db)["operations"] == {"active": 3, "failed": 1}
+
+
+def test_build_admin_health_reports_zero_operations_when_empty(admin_access, make_health_db):
+    admin_access()
+    assert build_admin_health(make_health_db())["operations"] == {"active": 0, "failed": 0}
