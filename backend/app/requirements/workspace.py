@@ -32,6 +32,7 @@ from app.requirements.source_coverage import (
 )
 from app.requirements.checkpoints import CheckpointedDeepSeek
 from app.ai.deepseek import DeepSeekClient
+from app.requirements.operation_profile import profile_config
 from app.requirements.schemas import (
     requirement_stats,
     AnalyzeProjectRequirementsRequest, ConfirmRequirementRequest, RequirementStatus,
@@ -228,6 +229,7 @@ def run_comparison(
     compact_format: bool | None = None,
     review_conditions: bool | None = None,
     conflict_first: bool | None = None,
+    llm_profile: dict | None = None,
 ):
     pair = _pair(db, project_id, pair_id, edit=True)
     if checkpoint_job_id:
@@ -237,7 +239,7 @@ def run_comparison(
         ))
         if finished is not None:
             return {"run": _summary(finished), "result": finished.result}
-    model = DeepSeekClient()
+    model = DeepSeekClient(config=profile_config(llm_profile)) if llm_profile else DeepSeekClient()
     if checkpoint_job_id:
         model = CheckpointedDeepSeek(
             checkpoint_job_id, model, session_factory=checkpoint_session_factory,
@@ -253,6 +255,7 @@ def run_comparison(
         compact_format=new_run if compact_format is None else compact_format,
         review_conditions=False if review_conditions is None else review_conditions,
         conflict_first=new_run if conflict_first is None else conflict_first,
+        use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
     )
     # A previous stage-batched job necessarily used grouped matching.
     # Other legacy jobs retain the original environment-driven behaviour.
