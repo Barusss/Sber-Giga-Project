@@ -76,6 +76,14 @@ export function createHttpError(status: number, statusText: string, backendDetai
       {status, retryable: false},
     )
   }
+  if (status >= 500 && status <= 599) {
+    return new ApiError(
+      'server',
+      'Сервер не смог выполнить запрос. Повторите попытку позже.',
+      technical,
+      {status, retryable: true},
+    )
+  }
   return new ApiError('http', `${status} ${statusText}`.trim(), technical, {status, retryable: false})
 }
 

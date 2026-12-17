@@ -60,3 +60,15 @@ test('HTTP 404 reports missing data and keeps backend detail', () => {
   expect(error.message).toBe('Запрошенные данные не найдены. Обновите страницу и повторите попытку.')
   expect(error.detail).toBe('Проект не найден')
 })
+
+test.each([500, 502, 503, 504])('HTTP %i is a retryable server error', (status) => {
+  const error = createHttpError(status, 'Server Error', null)
+  expect(error.kind).toBe('server')
+  expect(error.status).toBe(status)
+  expect(error.retryable).toBe(true)
+  expect(error.message).toBe('Сервер не смог выполнить запрос. Повторите попытку позже.')
+})
+
+test('HTTP 400 is not classified as a server error', () => {
+  expect(createHttpError(400, 'Bad Request', null).kind).not.toBe('server')
+})
