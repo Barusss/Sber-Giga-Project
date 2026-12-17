@@ -31,7 +31,7 @@ def new_profile(mode="standard", *, use_tools=False):
         config["deepseek_timeout_seconds"] = max(settings.deepseek_timeout_seconds,
                                                  settings.requirements_expert_timeout_seconds)
     return {"version": PROFILE_VERSION, "mode": mode, "use_tools": bool(use_tools),
-            "config": config}
+            "evidence_version": 2, "config": config}
 
 
 def profile_config(profile):
