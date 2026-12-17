@@ -69,6 +69,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const [statusFilter, setStatusFilter] = useState('')
   
   const [editId, setEditId] = useState<string | null>(null)
+  const [manualOpen, setManualOpen] = useState(false)
   const [code, setCode] = useState('')
   const [title, setTitle] = useState('')
   const [status, setStatus] = useState<'active' | 'obsolete' | 'unknown'>('unknown')
@@ -236,6 +237,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
 
   function startEdit(item: Normative) {
     setEditId(item.id)
+    setManualOpen(true)
     setCode(item.code)
     setTitle(item.title)
     setStatus(item.status)
@@ -612,8 +614,11 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
         <Link className="workspace-link" to="/normatives">Общий реестр НТД</Link>
       </div>}
       {!projectId && <>
-      <section className="panel stack" id="normative-editor">
-        <h2>{editId ? 'Редактирование норматива' : 'Добавить норматив вручную'}</h2>
+      <details id="normative-editor" className="panel stack normative-manual"
+        open={manualOpen} onToggle={event => setManualOpen(event.currentTarget.open)}>
+        <summary onClick={() => setManualOpen(open => !open)}>
+          {editId ? 'Редактирование норматива' : 'Добавить норматив вручную'}
+        </summary>
         
         <form onSubmit={handleSubmit} className="normative-edit-form">
           <label>Обозначение
@@ -651,7 +656,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             }}>Отмена</button>}
           </div>
         </form>
-      </section>
+      </details>
       
       {error && <p className="error" role="alert">{error}</p>}
       

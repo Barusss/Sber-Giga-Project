@@ -168,6 +168,7 @@ test('keeps manual save errors separate from registry load errors', async () => 
   renderPage()
   await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2))
 
+  await user.click(screen.getByText('Добавить норматив вручную'))
   await user.type(screen.getByLabelText('Обозначение'), 'ГОСТ 123')
   await user.type(screen.getByLabelText('Наименование'), 'Тест')
   await user.click(screen.getByRole('button', {name: 'Добавить'}))
@@ -266,6 +267,45 @@ test('keeps old registry rows and shows the error above them when refresh fails'
   expect(screen.getByText('ГОСТ 32144-2013')).toBeInTheDocument()
   const table = screen.getByRole('table')
   expect(alert.compareDocumentPosition(table) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+})
+
+test('manual normative editor is collapsed by default and opens on summary click', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  await screen.findByRole('heading', {name: 'Реестр пока пуст', level: 3})
+  const editor = document.getElementById('normative-editor') as HTMLDetailsElement
+  expect(editor.tagName).toBe('DETAILS')
+  expect(editor).not.toHaveAttribute('open')
+  await user.click(screen.getByText('Добавить норматив вручную'))
+  expect(editor).toHaveAttribute('open')
+  expect(screen.getByLabelText('Обозначение')).toBeInTheDocument()
+})
+
+test('starting edit from a registry row opens the manual form with the selected normative', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      return Promise.resolve(response(200, [{
+        id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+      }]))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', {name: 'Изменить'}))
+  const editor = document.getElementById('normative-editor') as HTMLDetailsElement
+  expect(editor).toHaveAttribute('open')
+  expect(screen.getByText('Редактирование норматива')).toBeInTheDocument()
+  expect(screen.getByLabelText('Обозначение')).toHaveValue('ГОСТ 32144-2013')
 })
 
 test('shows filter empty state and resets registry filters', async () => {
