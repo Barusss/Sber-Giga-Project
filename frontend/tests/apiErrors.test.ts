@@ -52,3 +52,11 @@ test('HTTP 403 explains missing permissions', () => {
   expect(error.retryable).toBe(false)
   expect(error.message).toBe('Недостаточно прав для этого действия.')
 })
+
+test('HTTP 404 reports missing data and keeps backend detail', () => {
+  const error = createHttpError(404, 'Not Found', 'Проект не найден')
+  expect(error.kind).toBe('not_found')
+  expect(error.status).toBe(404)
+  expect(error.message).toBe('Запрошенные данные не найдены. Обновите страницу и повторите попытку.')
+  expect(error.detail).toBe('Проект не найден')
+})

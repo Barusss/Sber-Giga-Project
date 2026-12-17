@@ -68,6 +68,14 @@ export function createHttpError(status: number, statusText: string, backendDetai
       {status, retryable: false},
     )
   }
+  if (status === 404) {
+    return new ApiError(
+      'not_found',
+      'Запрошенные данные не найдены. Обновите страницу и повторите попытку.',
+      technical,
+      {status, retryable: false},
+    )
+  }
   return new ApiError('http', `${status} ${statusText}`.trim(), technical, {status, retryable: false})
 }
 
