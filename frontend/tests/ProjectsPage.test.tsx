@@ -1,0 +1,64 @@
+import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, expect, test, vi } from 'vitest'
+import { ProjectsPage } from '../src/pages/ProjectsPage'
+
+function renderProjects() {
+  return render(<MemoryRouter><ProjectsPage /></MemoryRouter>)
+}
+
+function okProjects(): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: 'OK',
+    json: async () => [{id: 'p1', name: 'Проект A', state: 'draft', created_at: '2026-10-21T10:00:00Z'}],
+  } as unknown as Response
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+test('shows actionable error when projects fail to load', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')))
+  renderProjects()
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
+  )
+  expect(screen.getByRole('button', { name: 'Повторить' })).toBeInTheDocument()
+})
+
+test('retry reloads projects and clears the error', async () => {
+  const user = userEvent.setup()
+  const fetchMock = vi.fn()
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockResolvedValueOnce(okProjects())
+  vi.stubGlobal('fetch', fetchMock)
+  renderProjects()
+  await screen.findByRole('alert')
+  await user.click(screen.getByRole('button', { name: 'Повторить' }))
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+})
+
+test('does not issue another request while retry is in flight', async () => {
+  const user = userEvent.setup()
+  let resolveSecond: (value: Response) => void = () => undefined
+  const second = new Promise<Response>(resolve => { resolveSecond = resolve })
+  const fetchMock = vi.fn()
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockReturnValueOnce(second)
+  vi.stubGlobal('fetch', fetchMock)
+  renderProjects()
+  await screen.findByRole('alert')
+  await user.click(screen.getByRole('button', { name: 'Повторить' }))
+  const retryButton = screen.getByRole('button', { name: 'Повторяем…' })
+  expect(retryButton).toBeDisabled()
+  await user.click(retryButton)
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  resolveSecond(okProjects())
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+})

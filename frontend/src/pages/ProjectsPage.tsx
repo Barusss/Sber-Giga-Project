@@ -1,6 +1,7 @@
-import {useEffect, useMemo, useState} from 'react'
+import {useCallback, useEffect, useMemo, useRef, useState} from 'react'
 import {Link, useNavigate} from 'react-router-dom'
 import {Project, json, request} from '../api/client'
+import {ErrorMessage} from '../components/ErrorMessage'
 
 export function ProjectsPage() {
   const navigate = useNavigate()
@@ -10,12 +11,29 @@ export function ProjectsPage() {
   const [status, setStatus] = useState<'all'|'draft'|'approved'>('all')
   const [showCreate, setShowCreate] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState<unknown>(null)
+  const [retrying, setRetrying] = useState(false)
   const [creating, setCreating] = useState(false)
+  const inFlight = useRef(false)
+
+  const loadProjects = useCallback(async (isRetry = false) => {
+    if (inFlight.current) return
+    inFlight.current = true
+    if (isRetry) setRetrying(true)
+    try {
+      setItems(await request<Project[]>('/projects'))
+      setLoadError(null)
+    } catch (e) {
+      setLoadError(e)
+    } finally {
+      inFlight.current = false
+      if (isRetry) setRetrying(false)
+    }
+  }, [])
 
   useEffect(() => {
-    request<Project[]>('/projects').then(setItems)
-      .catch(e => setError(e instanceof Error ? e.message : String(e)))
-  }, [])
+    void loadProjects()
+  }, [loadProjects])
 
   const filtered = useMemo(() => items.filter(project =>
     (status === 'all' || project.state === status)
@@ -55,6 +73,8 @@ export function ProjectsPage() {
         </button>
       </form>
     </section>}
+    {loadError != null && <ErrorMessage error={loadError} retrying={retrying}
+      onRetry={() => { void loadProjects(true) }}/>}
     {error && <p className="error" role="alert">{error}</p>}
     <section className="panel">
       <div className="workspace-toolbar">
