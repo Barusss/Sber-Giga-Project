@@ -139,6 +139,22 @@ test('sorts projects by creation date', async () => {
   expect(projectNames()).toEqual(['Старый', 'Средний', 'Новый'])
 })
 
+test('sorts projects by name', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(responseWith([
+    {id: 'p2', name: 'Бета', state: 'draft', created_at: '2026-10-21T10:00:00Z'},
+    {id: 'p1', name: 'Альфа', state: 'draft', created_at: '2026-10-22T10:00:00Z'},
+    {id: 'p3', name: 'Гамма', state: 'draft', created_at: '2026-10-20T10:00:00Z'},
+  ])))
+  renderProjects()
+  await screen.findByText('Бета')
+  const sortSelect = screen.getByRole('combobox', {name: 'Сортировка проектов'})
+  await user.selectOptions(sortSelect, 'name_asc')
+  expect(projectNames()).toEqual(['Альфа', 'Бета', 'Гамма'])
+  await user.selectOptions(sortSelect, 'name_desc')
+  expect(projectNames()).toEqual(['Гамма', 'Бета', 'Альфа'])
+})
+
 test('shows onboarding empty state when there are no projects', async () => {
   const user = userEvent.setup()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

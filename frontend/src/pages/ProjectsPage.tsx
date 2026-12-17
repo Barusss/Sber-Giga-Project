@@ -52,6 +52,10 @@ export function ProjectsPage() {
   const sorted = useMemo(() => {
     const rows = [...filtered]
     rows.sort((a, b) => {
+      if (sort === 'name_asc' || sort === 'name_desc') {
+        const diff = a.name.localeCompare(b.name, 'ru')
+        return sort === 'name_asc' ? diff : -diff
+      }
       const diff = Date.parse(a.created_at) - Date.parse(b.created_at)
       return sort === 'created_asc' ? diff : -diff
     })
@@ -108,6 +112,8 @@ export function ProjectsPage() {
           onChange={e => setSort(e.target.value as ProjectSort)}>
           <option value="created_desc">Сначала новые</option>
           <option value="created_asc">Сначала старые</option>
+          <option value="name_asc">По названию А–Я</option>
+          <option value="name_desc">По названию Я–А</option>
         </select>
       </div>
       {loadError == null && (loading ? (
