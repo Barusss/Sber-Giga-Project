@@ -6,6 +6,7 @@ import {ErrorMessage} from '../components/ErrorMessage'
 import {mergeQuery, type QueryUpdates} from '../components/queryParams'
 import {Skeleton} from '../components/Skeleton'
 import {CreateProjectDialog} from './CreateProjectDialog'
+import {ProjectsOnboarding} from './ProjectsOnboarding'
 
 type ProjectSort = 'created_desc' | 'created_asc' | 'name_asc' | 'name_desc'
 
@@ -74,6 +75,7 @@ export function ProjectsPage() {
       <h1>Проекты</h1>
       <button onClick={() => setShowCreate(true)}>Создать проект</button>
     </div>
+    <ProjectsOnboarding/>
     {showCreate && <CreateProjectDialog onClose={() => setShowCreate(false)}
       onCreated={created => navigate(`/projects/${created.id}`)}/>}
     {loadError != null && <ErrorMessage error={loadError} retrying={retrying}

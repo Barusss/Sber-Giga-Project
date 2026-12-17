@@ -315,6 +315,13 @@ test('navigates to the created project from the creation dialog', async () => {
   expect(await screen.findByText('Страница проекта')).toBeInTheDocument()
 })
 
+test('shows onboarding steps on the projects page', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(okProjects()))
+  renderProjects()
+  expect(await screen.findByText('Проект A')).toBeInTheDocument()
+  expect(screen.getByRole('region', {name: 'Как начать работу'})).toBeInTheDocument()
+})
+
 test('shows onboarding empty state when there are no projects', async () => {
   const user = userEvent.setup()
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({

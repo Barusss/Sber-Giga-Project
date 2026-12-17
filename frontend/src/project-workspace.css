@@ -658,6 +658,12 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
   .pilot-atom-heading { align-items:flex-start; }
 }
 
+.onboarding-steps { padding:14px 16px; margin-bottom:16px; }
+.onboarding-steps ol { list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+.onboarding-steps li { display:flex; align-items:center; gap:8px; min-width:0; font-size:13px; color:var(--ui-text); }
+.onboarding-steps li span:first-child { display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; flex:0 0 24px; border-radius:50%; background:var(--ui-blue-light); color:#087fae; font-size:12px; font-weight:700; }
+@media (max-width:760px) { .onboarding-steps ol { grid-template-columns:1fr; } }
+
 /* Iteration A: compact vertical rhythm on the primary user screens. */
 .projects-workspace .workspace-section-heading,
 .normatives-workspace .workspace-section-heading,
