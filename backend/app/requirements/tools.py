@@ -608,6 +608,25 @@ def _constraint_values_match(left: dict[str, Any], right: dict[str, Any]) -> boo
     )
 
 
+def _constraint_entails(required, stated):
+    """A stronger bound can meet a minimum/maximum on the same parameter.
+
+    Keep retrieval's equality scoring unchanged. Do not infer containment
+    for capabilities, tolerances or ranges from this one-sided comparison.
+    """
+    if _constraint_values_match(required, stated):
+        return True
+    if (required["unit"] != stated["unit"]
+            or required["comparison"] != stated["comparison"]
+            or required["comparison"] not in {"min", "max"}
+            or not _same_parameter_context(required, stated)):
+        return False
+    left, right = Decimal(required["value"]), Decimal(stated["value"])
+    if left == right:
+        return not required.get("strict") or bool(stated.get("strict"))
+    return right > left if required["comparison"] == "min" else right < left
+
+
 def _constraint_text(constraint: dict[str, Any]) -> str:
     if constraint["comparison"] == "range":
         return (
@@ -760,7 +779,19 @@ def _codes_match(left: str, right: str) -> bool:
 
 
 def _extract_normative_codes(text: str) -> set[str]:
-    clean = _normalize_space(text)
+    # Repair only a line break inside a recognized normative designation
+    # ending in a separator, followed by a digit. The original source and
+    # offsets are untouched; a different year remains a different code.
+    parts = []
+    cursor = 0
+    for match in _NORMATIVE_CODE_RE.finditer(text):
+        continuation = re.match(r"[ \t]*\n[ \t]*(\d[\w./-]*)", text[match.end():])
+        if match.group().endswith("-") and continuation:
+            parts.append(text[cursor:match.end()])
+            parts.append(continuation.group(1))
+            cursor = match.end() + continuation.end()
+    parts.append(text[cursor:])
+    clean = _normalize_space("".join(parts))
     codes: set[str] = set()
     occupied: list[tuple[int, int]] = []
 
@@ -1690,10 +1721,10 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             else:
                 mismatches.append(_constraint_missing_message(requirement))
                 mismatch_types.append("missing")
-        elif not any(
-            _constraint_values_match(requirement, candidate)
-            for candidate in contextual
-        ):
+        elif not (any(_constraint_values_match(requirement, candidate)
+                      for candidate in contextual)
+                  or all(_constraint_entails(requirement, candidate)
+                         for candidate in contextual)):
             mismatches.append(
                 _constraint_mismatch_message(requirement, contextual)
             )
