@@ -1,0 +1,120 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { NormativesPage } from '../src/pages/NormativesPage'
+import { clearDiagnostics } from '../src/debug/diagnostics'
+
+function response(status: number, body: unknown): Response {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    statusText: status === 503 ? 'Service Unavailable' : status === 200 ? 'OK' : '',
+    json: async () => body,
+  } as unknown as Response
+}
+
+function errorResponse(status: number, detail?: unknown): Response {
+  const json = detail === undefined
+    ? vi.fn().mockRejectedValue(new Error('no body'))
+    : vi.fn().mockResolvedValue({detail})
+  return {
+    ok: false,
+    status,
+    statusText: status === 503 ? 'Service Unavailable' : 'Error',
+    json,
+  } as unknown as Response
+}
+
+function renderPage() {
+  return render(<MemoryRouter><NormativesPage /></MemoryRouter>)
+}
+
+beforeEach(() => {
+  clearDiagnostics()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+test('shows registry load error inside the saved registry card', async () => {
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) return Promise.reject(new TypeError('Failed to fetch'))
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(
+    'Не удалось связаться с сервером. Проверьте, что backend запущен, и повторите попытку.',
+  )
+  const registryHeading = screen.getByRole('heading', { name: 'Сохранённый реестр' })
+  expect(registryHeading.closest('section')).toContainElement(alert)
+})
+
+test('retry reloads registry with current filters and keeps them', async () => {
+  const user = userEvent.setup()
+  const normative = {
+    id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+  }
+  const calls: string[] = []
+  let failCount = 3
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      if (failCount > 0) {
+        failCount--
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return Promise.resolve(response(200, [normative]))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPage()
+  await screen.findByRole('alert')
+
+  const searchInput = screen.getByPlaceholderText('Поиск по коду или названию...')
+  fireEvent.change(searchInput, {target: {value: 'ГОСТ'}})
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2))
+  await screen.findByRole('alert')
+
+  const statusSelect = screen.getByLabelText('Статус')
+  fireEvent.change(statusSelect, {target: {value: 'active'}})
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(3))
+  await screen.findByRole('alert')
+
+  await user.click(await screen.findByRole('button', {name: 'Повторить'}))
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  expect(searchInput).toHaveValue('ГОСТ')
+  expect(statusSelect).toHaveValue('active')
+  const lastUrl = new URL(calls[calls.length - 1])
+  expect(lastUrl.searchParams.get('search')).toBe('ГОСТ')
+  expect(lastUrl.searchParams.get('status')).toBe('active')
+})
+
+test('keeps manual save errors separate from registry load errors', async () => {
+  const user = userEvent.setup()
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives') && init?.method === 'POST') {
+      return Promise.resolve(errorResponse(503, 'База недоступна'))
+    }
+    if (url.includes('/normatives')) return Promise.resolve(response(200, []))
+    return Promise.resolve(response(200, {}))
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  renderPage()
+  await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThanOrEqual(2))
+
+  await user.type(screen.getByLabelText('Обозначение'), 'ГОСТ 123')
+  await user.type(screen.getByLabelText('Наименование'), 'Тест')
+  await user.click(screen.getByRole('button', {name: 'Добавить'}))
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent('Сервер не смог выполнить запрос. Повторите попытку позже.')
+  expect(screen.queryByRole('button', {name: 'Повторить'})).not.toBeInTheDocument()
+})

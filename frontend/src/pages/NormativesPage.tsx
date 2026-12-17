@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {Link} from 'react-router-dom'
 import { Normative, Project, Document, json, request } from '../api/client'
+import {ErrorMessage} from '../components/ErrorMessage'
 import {useOptionalOperations} from '../operations/OperationsPanel'
 
 type CheckedStandard = {
@@ -70,6 +71,8 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const [replacement, setReplacement] = useState('')
   const [sourceUrl, setSourceUrl] = useState('')
   const [error, setError] = useState('')
+  const [registryError, setRegistryError] = useState<unknown>(null)
+  const [registryLoading, setRegistryLoading] = useState(true)
   const [singleChecks, setSingleChecks] = useState<Record<string, SingleCheck>>({})
   const [singleBusy, setSingleBusy] = useState<string | null>(null)
 
@@ -99,14 +102,17 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     setReport(null)
   }, [selectedDocId])
 
-  const loadNormatives = () => {
+  const loadNormatives = useCallback(() => {
     const params = new URLSearchParams()
     if (search) params.append('search', search)
     if (statusFilter) params.append('status', statusFilter)
-    request<Normative[]>(`/normatives?${params.toString()}`)
+    setRegistryError(null)
+    setRegistryLoading(true)
+    return request<Normative[]>(`/normatives?${params.toString()}`)
       .then(setItems)
-      .catch(e => setError(e.message))
-  }
+      .catch(e => setRegistryError(e))
+      .finally(() => setRegistryLoading(false))
+  }, [search, statusFilter])
 
   useEffect(() => {
     if (!projectId) request<Project[]>('/projects').then(setProjects).catch(e => setError(e.message))
@@ -116,7 +122,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
     if (projectId) setSelectedProjectId(projectId)
   }, [projectId])
 
-  useEffect(() => { loadNormatives() }, [search, statusFilter])
+  useEffect(() => { void loadNormatives() }, [loadNormatives])
 
   useEffect(() => {
     if (selectedProjectId) {
@@ -646,7 +652,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
       {error && <p className="error" role="alert">{error}</p>}
       
       {/* ТАБЛИЦА РЕЕСТРА */}
-      <section className="panel">
+      <section className="panel" aria-busy={registryLoading}>
         <div className="normative-registry-head">
           <div>
             <h2>Сохранённый реестр</h2>
@@ -672,6 +678,8 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             </select></label>
           </div>
         </div>
+        {registryError != null && <ErrorMessage error={registryError}
+          onRetry={() => { void loadNormatives() }}/>}
         
         <div className="normative-table-wrap">
         <table>
