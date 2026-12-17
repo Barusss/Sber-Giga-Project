@@ -388,7 +388,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   }
 
   async function save(item: VerificationItem) {
-    if (!detail?.run.is_current || detail.run.test_mode || busy || approved) return
+    if (!detail?.run.is_current || detail.run.assessment_state === 'incomplete' || detail.run.test_mode || busy || approved) return
     setBusy(true);setError('')
     try {
       const next = await request<RunDetail>(`${root}/runs/${detail.run.id}/confirm`,
@@ -524,8 +524,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             })()}
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">
-              <div><strong>{pending.length ? (detail.run.is_current && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong>
-                <p>{pending.length ? 'Требуют проверки: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && !approved && !detail.run.test_mode ? 'Проверяйте только требования с нерешёнными вопросами или противоречиями.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
+              <div><strong>{pending.length ? (detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong>
+                <p>{pending.length ? 'Требуют проверки: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Проверяйте только требования с нерешёнными вопросами или противоречиями.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
               </div>
               {pending.length ? <button type="button" onClick={() => focusRequirement(reviewQueue[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
@@ -815,7 +815,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           {filtered.map(item => <RequirementReviewCard key={item.id} item={item} tuId={pair?.tu_document_id} znpId={pair?.znp_document_id}
             expanded={expandedRequirement === item.requirement.id}
             onToggle={() => setExpandedRequirement(previous => previous === item.requirement.id ? '' : item.requirement.id)}
-            editable={detail.run.is_current && !approved && !detail.run.test_mode}
+            editable={detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode}
             busy={busy} decision={decisions[item.id] || item.status} comment={comments[item.id] ?? ''}
             onDecision={value => setDecisions(prev => ({...prev,[item.id]:value}))}
             onComment={value => setComments(prev => ({...prev,[item.id]:value}))}
