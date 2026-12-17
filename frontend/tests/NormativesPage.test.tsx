@@ -48,6 +48,13 @@ function renderPageAt(initialEntry: string) {
   )
 }
 
+async function settleRegistry() {
+  await waitFor(() => {
+    const section = screen.getByRole('heading', {name: 'Сохранённый реестр'}).closest('section')
+    expect(section).not.toHaveAttribute('aria-busy', 'true')
+  })
+}
+
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>(r => { resolve = r })
@@ -357,6 +364,7 @@ test('restores registry search from URL and sends it to the API', async () => {
   renderPageAt('/?q=ГОСТ')
   expect(screen.getByPlaceholderText('Поиск по коду или названию...')).toHaveValue('ГОСТ')
   await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(1))
+  await settleRegistry()
   expect(new URL(calls[0]).searchParams.get('search')).toBe('ГОСТ')
 })
 
@@ -373,9 +381,87 @@ test('updates URL query when typing in registry search and clears it when emptie
 
   fireEvent.change(searchInput, {target: {value: 'ГОСТ'}})
   expect(currentSearchParams().get('q')).toBe('ГОСТ')
+  await settleRegistry()
 
   fireEvent.change(searchInput, {target: {value: ''}})
   expect(currentSearchParams().has('q')).toBe(false)
+  await settleRegistry()
+})
+
+test('restores registry status filter from URL and updates the query on change', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      return Promise.resolve(response(200, []))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPageAt('/?status=active')
+  const statusSelect = screen.getByLabelText('Статус')
+  expect(statusSelect).toHaveValue('active')
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(1))
+  await settleRegistry()
+  expect(new URL(calls[0]).searchParams.get('status')).toBe('active')
+
+  fireEvent.change(statusSelect, {target: {value: 'obsolete'}})
+  expect(currentSearchParams().get('status')).toBe('obsolete')
+  await settleRegistry()
+
+  fireEvent.change(statusSelect, {target: {value: ''}})
+  expect(currentSearchParams().has('status')).toBe(false)
+  await settleRegistry()
+})
+
+test('treats unknown registry status query as an empty filter', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      return Promise.resolve(response(200, []))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPageAt('/?status=garbage')
+  expect(screen.getByLabelText('Статус')).toHaveValue('')
+  await waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(1))
+  await settleRegistry()
+  expect(new URL(calls[0]).searchParams.get('status')).toBeNull()
+})
+
+test('resets both registry filters in URL and requests the unfiltered list', async () => {
+  const user = userEvent.setup()
+  const normative = {
+    id: 'n1', code: 'ГОСТ 32144-2013', title: 'Нормы качества электроэнергии', status: 'active',
+  }
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/projects')) return Promise.resolve(response(200, []))
+    if (url.includes('/normatives')) {
+      calls.push(url)
+      const filtered = new URL(url).searchParams.toString().length > 0
+      return Promise.resolve(response(200, filtered ? [] : [normative]))
+    }
+    return Promise.resolve(response(200, {}))
+  }))
+  renderPageAt('/?q=ГОСТ&status=obsolete')
+  expect(screen.getByPlaceholderText('Поиск по коду или названию...')).toHaveValue('ГОСТ')
+  expect(screen.getByLabelText('Статус')).toHaveValue('obsolete')
+  expect(await screen.findByRole('heading', {
+    name: 'Нормативы по текущему фильтру не найдены', level: 3,
+  })).toBeInTheDocument()
+
+  await user.click(screen.getByRole('button', {name: 'Сбросить фильтры'}))
+  expect(await screen.findByText('ГОСТ 32144-2013')).toBeInTheDocument()
+  expect(screen.getByPlaceholderText('Поиск по коду или названию...')).toHaveValue('')
+  expect(screen.getByLabelText('Статус')).toHaveValue('')
+  expect(currentSearchParams().toString()).toBe('')
+  expect(new URL(calls[calls.length - 1]).searchParams.toString()).toBe('')
 })
 
 test('shows filter empty state and resets registry filters', async () => {

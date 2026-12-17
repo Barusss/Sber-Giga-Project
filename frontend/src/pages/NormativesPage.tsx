@@ -67,8 +67,10 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
   const operations = operationContext?.operations ?? []
   const [searchParams, setSearchParams] = useSearchParams()
   const search = searchParams.get('q') ?? ''
+  const rawStatus = searchParams.get('status')
+  const statusFilter = rawStatus === 'active' || rawStatus === 'obsolete' || rawStatus === 'unknown'
+    ? rawStatus : ''
   const [items, setItems] = useState<Normative[]>([])
-  const [statusFilter, setStatusFilter] = useState('')
   
   const [editId, setEditId] = useState<string | null>(null)
   const [manualOpen, setManualOpen] = useState(false)
@@ -683,7 +685,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
             <label>Статус
             <select 
               value={statusFilter} 
-              onChange={e => setStatusFilter(e.target.value)} 
+              onChange={e => updateQuery({status: e.target.value || null})} 
               
             >
               <option value="">Все статусы</option>
@@ -753,7 +755,7 @@ export function NormativesPage({projectId}: {projectId?: string} = {}) {
               title="Нормативы по текущему фильтру не найдены"
               description="Измените поисковый запрос или выберите другой статус."
               action={<button type="button" className="secondary"
-                onClick={() => { updateQuery({q: null}); setStatusFilter('') }}>Сбросить фильтры</button>}
+                onClick={() => updateQuery({q: null, status: null})}>Сбросить фильтры</button>}
             />
           ) : (
             <EmptyState
