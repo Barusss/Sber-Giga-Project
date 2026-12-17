@@ -157,7 +157,7 @@ def test_short_quote_from_original_source_passes_for_composed_atom():
     assert result.checked_requirements[0].method == "llm"
 
 
-def test_repeated_nonexistent_quotes_stop_more_paid_calls():
+def test_repeated_nonexistent_quotes_do_not_disable_later_stages():
     class Invented(Model):
         def complete_json(self, *, system_prompt, user_prompt):
             payload = json.loads(user_prompt)
@@ -177,10 +177,10 @@ def test_repeated_nonexistent_quotes_stop_more_paid_calls():
 
     ai = Invented()
     result = agent(ai).verify_all([req()], [atom(i) for i in range(1, 40)])
-    assert result.trace_info["stopped_due_to_invalid_evidence"] is True
-    assert ai.calls == 12
+    assert result.trace_info["stopped_due_to_invalid_evidence"] is False
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 39
     assert result.trace_info["validated_links"] == 0
-    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 12
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 39
     assert result.checked_requirements[0].status.value == "needs_review"
 
 
@@ -261,3 +261,27 @@ def test_targeted_conflict_does_not_repeat_unchanged_coverage():
     assert result.trace_info["comparison_stages"]["targeted"]["validated_links"] == 1
     assert model.coverage_calls == 1
     assert result.checked_requirements[0].status.value == "needs_review"
+
+
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_invalid_proposals_do_not_poison_valid_rows_or_coverage(bad_first):
+    class Mixed(Model):
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            response = super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+            if "znp_atom" in payload and payload["znp_atom"]["id"] == "a1":
+                response["links"] = [
+                    {**response["links"][0], "znp_quote": f"Invented {i}"}
+                    for i in range(21)
+                ]
+            return response
+
+    rows = [atom(1), atom(2)]
+    if not bad_first:
+        rows.reverse()
+    result = agent(Mixed()).verify_all([req()], rows)
+    assert result.trace_info["validated_links"] == 1
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 21
+    assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 1
+    assert result.trace_info["comparison_stages"]["coverage"]["fulfilled"] == 1
+    assert not result.trace_info["stopped_due_to_invalid_evidence"]
