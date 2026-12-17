@@ -112,12 +112,19 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 Проверь, что все существенные характеристики, тот же объект, условия,
 исключения, альтернативы, запреты и направления сравнения действительно
 подтверждены. Не смешивай оборудование разных объектов.
-Если передан context_scope_requires_review, оцени применимость всех
-родительских условий по дословному context_sources обеих сторон.
-object_consistent=true только если область действия и объект действительно
-определены и совпадают; при сомнении false. Сам факт наличия контекста
-не означает соответствия. Частичное выполнение, даже с точной цитатой,
-не является покрытием. Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
+ТУ и ЗнП — РАЗНЫЕ документы одного проверяемого проекта. Разные номера
+пунктов, названия разделов, роли документов и различия их оформления
+не являются основанием для отказа. Сопоставляй технический смысл.
+Подтверждай именно obligation.text, а не весь родительский пункт.
+Контекст нужен для понимания объекта и применимых ограничений, но соседние
+самостоятельные требования не нужно подтверждать в этой проверке.
+Если ЗнП содержит то же требование либо допустимое более строгое решение
+для того же объекта, covered=true, object_consistent=true.
+Если доказана только часть условия, covered=false.
+Отсутствие подтверждения значения или иной характеристики само по себе
+не означает, что объект различается: оцени object_consistent отдельно.
+При реальном различии объектов или неприменимости условия не подтверждай.
+Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
 отрывков, укажи все использованные link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
 Возвращай только JSON:
@@ -136,12 +143,19 @@ def blocking_coverage_warnings(entry):
                      and entry.get("scope_context_available") is True)]
 
 
+def _semantic_obligation(obligation):
+    row = obligation.as_dict()
+    row.pop("uncertain_scope", None)
+    return row
+
+
 def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     return {
         "tu_requirement": {"id": requirement.id, "text": requirement.text,
-                           "context_sources": requirement.context_sources,
-                           "warnings": requirement.warnings},
-        "obligation": obligation.as_dict(),
+                           "context_sources": requirement.context_sources},
+        # Extraction warnings are local provenance diagnostics, not evidence
+        # about semantic compatibility. Do not bias the semantic decision.
+        "obligation": _semantic_obligation(obligation),
         "evidence": [{
             "link_id": entry["link_id"],
             "clause_number": entry["clause_number"],
@@ -149,7 +163,6 @@ def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
             "znp_quote": entry["quote"],
             "znp_text": entry["atom_text"],
             "context_sources": entry.get("context_sources", []),
-            "warnings": entry.get("warnings", []),
         } for entry in supports[:max_evidence]],
     }
 
@@ -198,11 +211,15 @@ GROUP_COVERAGE_PROMPT = """Проверь все обязательные усл
 obligation.id отдельно проверь объект, условия, исключения, альтернативы,
 отрицания, обязательные параметры и направления сравнения. Поле context
 или scope, равное контексту всего ТУ, заменено на ссылку "tu_requirement.text".
-Не переноси подтверждение одного условия на другое. При предупреждении
-context_scope_requires_review проверь применимость родительских условий
-по переданному context_sources ТУ и ЗнП. object_consistent=true только
-при установленном совпадении области действия и объекта. Частичное
-выполнение не является покрытием. Используй только переданные link_id. Если доказательств недостаточно, covered=false;
+Не переноси подтверждение одного условия на другое.
+ТУ и ЗнП — разные документы одного проекта: номера пунктов, названия
+разделов и роли документов могут различаться. Это не причина отказа.
+Проверяй только текущее obligation.text; контекст и scope уточняют
+применимые условия, но не превращают все соседние требования в обязательства
+этого задания. Отдельно оцени совпадение объекта и полноту покрытия.
+То же требование или допустимое более строгое решение для того же объекта
+подтверждай; частичное выполнение не является покрытием.
+Используй только переданные link_id. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
 Верни ровно один результат для каждого obligation.id, строго JSON:
 {"results":[{"obligation_id":"...","covered":false,"evidence_ids":[],
@@ -217,7 +234,7 @@ def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence
     payload.pop("obligation")
     rows = []
     for obligation in obligations:
-        row = obligation.as_dict()
+        row = _semantic_obligation(obligation)
         for key in ("context", "scope"):
             if row[key] == requirement.text:
                 row[key] = "tu_requirement.text"
