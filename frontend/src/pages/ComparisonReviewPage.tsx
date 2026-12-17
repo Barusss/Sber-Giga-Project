@@ -464,7 +464,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             {runs.map(run => <div key={run.id} className={'workspace-run-row '+(requestedRun === run.id ? 'active' : '')}>
               <button type="button" className="workspace-run-select" onClick={() => setSearchParams({run:run.id})}>
                 <strong>{date(run.created_at)}</strong>
-                <small>{run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
+                <small>{run.assessment_state === 'incomplete' ? 'Незавершённая сверка' : run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
                   {run.test_mode ? 'Тест 10 × 10 · ' : ''}
                   {run.comparison_mode ? (run.comparison_mode==='expert'?'Экспертная · ':'Стандартная · ') : ''}
                   {run.stats.total || 0} требований · {run.confirmed} решений инженера
@@ -487,11 +487,12 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               Тест 10 ТУ × 10 ЗнП · только чтение · основная проверка не изменена
             </span>}
             {!detail.run.is_current && !detail.run.test_mode && <div className="pilot-history-notice">
-              <span className="workspace-status queued">Исторический результат · только чтение</span>
+              <span className="workspace-status queued">{detail.run.assessment_state === 'incomplete' ? 'Незавершённая сверка · диагностика' : 'Исторический результат · только чтение'}</span>
               {pair?.current_run_id && <button className="secondary" type="button" onClick={() => setSearchParams({run:pair.current_run_id!})}>К актуальному результату</button>}
             </div>}
-            {detail.run.is_current && !detail.run.test_mode && <span className="workspace-status completed">Актуальный результат</span>}
+            {detail.run.is_current && !detail.run.test_mode && detail.run.assessment_state !== 'incomplete' && <span className="workspace-status completed">Актуальный результат</span>}
           </div>
+          {detail.run.assessment_state === 'incomplete' && <p role="alert" className="workspace-analysis-note">Автоматическая проверка не завершена. Ниже промежуточные данные, а не итог соответствия. Официальные результаты и решения инженера не заменены.</p>}
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
               <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Итоговые статусы целых требований ТУ с учётом решений инженера. Неподтверждённое требование не означает нарушение.</p></div>
@@ -508,7 +509,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             </div>
             {obligations.length > 0 && <div className="pilot-layer-metrics">
               <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, подтверждённые моделью и алгоритмом</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
-              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, которые модель считает выполненными</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : 'В этом запуске отдельные решения модели не сохранены. Доступно в новых сверках.'}</small></div>
+              <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, которые модель считает выполненными</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : (detail.run.assessment_state === 'incomplete' ? 'Этап подтверждения условий не завершён.' : 'В этом запуске отдельные решения модели не сохранены.')}</small></div>
             </div>}
             {(() => {
               const trace = detail.result.trace_info
