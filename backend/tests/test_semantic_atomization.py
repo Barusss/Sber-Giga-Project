@@ -157,3 +157,19 @@ def test_disabled_semantic_atomization_keeps_whole_clause_without_model_calls():
     assert result.fallback_reasons == {"disabled_by_config": 1}
     assert result.trace()["mode"] == "structural_only"
     assert not result.degraded
+
+
+def test_explicit_equipment_list_splits_without_model():
+    from app.requirements.atomization import DocumentAtom
+    from app.requirements.schemas import AtomSource
+    from app.requirements.semantic_atomization import semantic_atomize
+    text = "Состав оборудования:\n● газовая турбина 174,4 МВт\n● паровая турбина 65 МВт"
+    source = AtomSource("f", 1, 0, len(text), text)
+    parent = DocumentAtom("p", "d", "6.2", text, None, (source,), (), ())
+    result = semantic_atomize([parent], None, enabled=False)
+    assert result.model_calls == 0 and result.clauses_split == 1
+    assert len(result.atoms) == 2
+    for a in result.atoms:
+        for span in (*a.sources, *a.context_sources):
+            assert text[span.start_offset:span.end_offset] == span.text
+    assert all("Состав оборудования:" in a.context_sources[-1].text for a in result.atoms)
