@@ -5,7 +5,7 @@ import time
 import pytest
 
 from app.benchmarks.metrics import aggregate_results
-from app.benchmarks.runner import run_case
+from app.benchmarks.runner import run_case, run_dataset
 from app.benchmarks.schema import parse_dataset
 from benchmark_fixtures import make_case, make_dataset, make_local_answer_content, make_payload
 
@@ -300,3 +300,77 @@ def test_aggregate_results_flattens_local_samples_and_keeps_provider_separate():
         "warning": "Нет сохранённых измерений provider latency.",
     }
     assert without_provider["latency"]["local"]["count"] == 3
+
+
+def parse_fixture_dataset(*cases):
+    return parse_dataset(make_dataset(*cases))
+
+
+def test_run_dataset_builds_report_with_expected_top_level_fields():
+    dataset = parse_fixture_dataset(make_case("case-1"))
+    result = run_dataset(dataset, latency_repeats=3)
+    assert set(result) == {
+        "schema_version",
+        "dataset_id",
+        "case_count",
+        "latency_repeats",
+        "task_success",
+        "tool_calling",
+        "latency",
+        "cases",
+    }
+    assert result["schema_version"] == 1
+    assert result["dataset_id"] == "synthetic-private-001"
+    assert result["case_count"] == 1
+    assert result["latency_repeats"] == 3
+    assert result["task_success"] == {"total": 1, "passed": 1, "percent": 100.0}
+    assert result["latency"]["local"]["count"] == 3
+    assert len(result["cases"]) == 1
+    assert result["cases"][0]["case_id"] == "case-1"
+
+
+def test_run_dataset_two_cases_flattens_latency_and_preserves_order():
+    dataset = parse_fixture_dataset(make_case("case-2"), make_case("case-1"))
+    result = run_dataset(dataset, latency_repeats=2)
+    assert result["case_count"] == 2
+    assert len(result["cases"]) == 2
+    assert [case["case_id"] for case in result["cases"]] == ["case-2", "case-1"]
+    assert result["latency"]["local"]["count"] == 4
+    assert result["task_success"] == {"total": 2, "passed": 2, "percent": 100.0}
+    assert result["tool_calling"]["no_tool_cases_with_calls"] == 0
+
+
+def test_run_dataset_has_no_token_cost_or_usage_fields():
+    result = run_dataset(parse_fixture_dataset(make_case()), latency_repeats=1)
+
+    def all_keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield key
+                yield from all_keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from all_keys(item)
+
+    for key in all_keys(result):
+        lowered = key.lower()
+        assert "saved_usage" not in lowered
+        assert "token" not in lowered
+        assert "cost" not in lowered
+
+
+def test_run_dataset_reports_provider_latency_from_cases_only():
+    dataset = parse_fixture_dataset(
+        make_case("case-1", provider_latency_ms=1234.5),
+        make_case("case-2"),
+    )
+    result = run_dataset(dataset, latency_repeats=2)
+    assert result["latency"]["local"]["count"] == 4
+    assert result["latency"]["provider"]["count"] == 1
+    assert result["latency"]["provider"]["p50"] == 1234.5
+    assert result["latency"]["provider"]["warning"] == (
+        "Мало измерений: p95 неустойчив (меньше 20)."
+    )
+    assert 1234.5 not in [
+        sample for case in result["cases"] for sample in case["latency_ms"]["samples"]
+    ]

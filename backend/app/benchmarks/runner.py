@@ -7,13 +7,14 @@ import time
 from app.requirements.compact_payload import LocalIds
 
 from .metrics import (
+    aggregate_results,
     compare_links,
     evaluate_tool_calls,
     latency_stats,
     task_success,
 )
 from .replay import ReplayError, reconstruct_packet, replay_case
-from .schema import BenchmarkCase
+from .schema import BenchmarkCase, BenchmarkDataset
 
 
 def _link_rows(links) -> list[dict]:
@@ -38,7 +39,7 @@ def _expected_link_rows(expected) -> list[dict]:
     ]
 
 
-def run_case(case: BenchmarkCase, *, latency_repeats: int = 5) -> dict:
+def _validate_latency_repeats(latency_repeats: int) -> None:
     if (
         isinstance(latency_repeats, bool)
         or not isinstance(latency_repeats, int)
@@ -46,6 +47,9 @@ def run_case(case: BenchmarkCase, *, latency_repeats: int = 5) -> dict:
     ):
         raise ValueError("latency_repeats must be >= 1")
 
+
+def run_case(case: BenchmarkCase, *, latency_repeats: int = 5) -> dict:
+    _validate_latency_repeats(latency_repeats)
     outcome = None
     samples: list[float] = []
     for _ in range(latency_repeats):
@@ -95,4 +99,26 @@ def run_case(case: BenchmarkCase, *, latency_repeats: int = 5) -> dict:
         "tool_calling": asdict(tool_stats),
         "tool_reports": list(outcome.tool_reports),
         "latency_ms": latency,
+    }
+
+
+def run_dataset(dataset: BenchmarkDataset, *, latency_repeats: int = 5) -> dict:
+    _validate_latency_repeats(latency_repeats)
+    case_results = [
+        run_case(case, latency_repeats=latency_repeats)
+        for case in dataset.cases
+    ]
+    aggregate = aggregate_results(
+        case_results,
+        provider_latency_samples=[case.provider_latency_ms for case in dataset.cases],
+    )
+    return {
+        "schema_version": dataset.schema_version,
+        "dataset_id": dataset.dataset_id,
+        "case_count": len(dataset.cases),
+        "latency_repeats": latency_repeats,
+        "task_success": aggregate["task_success"],
+        "tool_calling": aggregate["tool_calling"],
+        "latency": aggregate["latency"],
+        "cases": case_results,
     }
