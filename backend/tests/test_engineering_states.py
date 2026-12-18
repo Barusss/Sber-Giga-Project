@@ -110,3 +110,25 @@ def test_normative_code_is_not_a_range_even_with_range_in_description():
         "Регулирование по ГОСТ Р 12345-2020.")
     assert result["extracted"]["tu"]["ranges"] == []
     assert result["params_match"] is True
+
+
+def test_explicit_equipment_rows_do_not_mix_ratings():
+    from app.requirements.tools import tool_verify_engineering_params as check
+    assert check("газовая турбина 174,4 МВт",
+                 "газовая турбина 174,4 МВт\nпаровая турбина 65 МВт")["supports_safe"]
+    assert not check("газовая турбина 174,4 МВт",
+                     "газовая турбина 170 МВт\nпаровая турбина 174,4 МВт")["supports_safe"]
+    assert not check("ДЭС 2×630 кВт", "ДЭС 630 кВт")["supports_safe"]
+
+
+def test_explicit_diesel_count_word_is_verified():
+    from app.requirements.tools import tool_verify_engineering_params as check
+    assert check("ДЭС 2×630 кВт", "два дизель-генератора 630 кВт")["supports_safe"]
+
+
+def test_data_retention_years_are_not_unknown_lifetime():
+    from app.requirements.tools import tool_verify_engineering_params as check
+    assert check("хранение данных — не менее 3,5 лет",
+                 "хранение данных — не менее 3,5 лет")["supports_safe"]
+    assert not check("хранение данных — не менее 3,5 лет",
+                     "срок службы — не менее 3,5 лет")["supports_safe"]

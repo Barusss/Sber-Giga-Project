@@ -226,3 +226,22 @@ def test_retrieval_reuses_exact_lexical_features(monkeypatch):
         assert len(calls) == 2
     finally:
         tools._search_features.cache_clear()
+
+
+def test_single_truncated_stage_retried_once_with_shorter_reasoning(monkeypatch):
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512000)
+    req = tu(1, "Мощность")
+    job = StageJob(req.id, req, {}, 200)
+    class Model:
+        calls = 0
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.calls += 1
+            if self.calls == 1:
+                raise DeepSeekResponseError("response truncated")
+            assert "кратчайшие" in system_prompt
+            return {"results": [{"job_id": req.id, "response": {"ok": True}}]}
+    ai = Model()
+    assert run_stage_jobs("coverage", [job], PointContext([req]), "Check", ai) == {
+        req.id: {"ok": True}}
+    assert ai.calls == 2

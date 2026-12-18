@@ -1184,28 +1184,28 @@ class ZnPFirstAgent:
             candidate_by_id: dict[str, dict[str, Any]] = {}
             # Gather gaps into one bounded candidate batch per TU.
             # This avoids an individual DeepSeek call for each pair.
-            for query in list(dict.fromkeys(gap_queries))[:6]:
+            rankings = []
+            for query in dict.fromkeys(gap_queries):
                 query_vector = (
                     self.embedder.embed_query(query) if znp_vectors is not None else None
                 )
                 suggestions = tool_search_znp_clauses(
                     query, search_clauses,
-                    top_k=min(len(search_clauses), self.batch_size * 2),
+                    top_k=len(search_clauses),
                     query_embedding=query_vector,
                     clause_embeddings=znp_vectors if self.embedder.enabled else None,
                 )
-                for suggestion in suggestions:
+                eligible = [row for row in suggestions
+                            if (row["clause_id"], requirement.id) not in seen]
+                rankings.append(eligible[:max(8, self.batch_size * 2)])
+                for suggestion in eligible:
                     aid = suggestion["clause_id"]
-                    if (aid, requirement.id) in seen:
-                        continue
                     previous = candidate_by_id.get(aid)
                     if (previous is None or
                             suggestion["similarity_score"] > previous["similarity_score"]):
                         candidate_by_id[aid] = suggestion
-            selected = sorted(
-                candidate_by_id.values(),
-                key=lambda row: row["similarity_score"], reverse=True,
-            )[:max(8, self.batch_size * 2)]
+            from app.requirements.retrieval import diversify_gap_candidates
+            selected = diversify_gap_candidates(rankings, max(8, self.batch_size * 2))
             return selected, len(candidate_by_id)
 
         def batched_coverage(rows):
@@ -1988,6 +1988,12 @@ class ZnPFirstAgent:
                 "targeted_model_calls": targeted_calls,
                 "independent_conflict_candidates": sum(a["candidate_count"] for a in audits.values()),
                 "independent_conflict_links": sum(len(a["confirmed"]) for a in audits.values()),
+                "coverage_blocking_reasons": dict(Counter(
+                    reason for rows in coverage_results.values() for row in rows
+                    for reason in row.get("blocking_reasons", [
+                        "no_evidence" if row["status"] == "uncovered" else "coverage_unresolved"
+                    ] if row["status"] != "fulfilled" else [])
+                )),
                 "uncovered_obligations": sum(sum(r["status"] != "fulfilled" for r in rows)
                                             for rows in coverage_results.values()),
                 "retrieval_limited_atoms": len(set(limited_atoms)),

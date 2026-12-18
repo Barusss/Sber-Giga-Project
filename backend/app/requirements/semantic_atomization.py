@@ -206,6 +206,63 @@ def atomization_workload(parents: Sequence[DocumentAtom], max_chars: int = 10000
     return {"eligible": eligible, "total": len(parents), **dict(reasons)}
 
 
+def split_explicit_equipment_list(parent: DocumentAtom) -> list[DocumentAtom] | None:
+    """Split independent explicitly labelled equipment rows with shared heading."""
+    from app.requirements.tools import _equipment_row_kind
+    from app.requirements.schemas import AtomSource
+
+    if parent.warnings:
+        return None
+    # In a named equipment inventory, parentheses indicating an equivalent
+    # model stay inside their own row; conditional/global clauses stay whole.
+    text = parent.text
+    inventory = re.search(r"состав\s+(?:основного\s+)?оборудования", text, re.I)
+    safe_text = re.sub(r"\(или (?:сертифицированный )?аналог\)", "", text, flags=re.I)
+    if _DEPENDENCIES.search(safe_text):
+        return None
+    marker_spans = list(re.finditer(r"(?m)^[ \t]*[●•▪◦]\s+", text))
+    if inventory and 2 <= len(marker_spans) <= 24:
+        prefix = text[:marker_spans[0].start()].strip()
+        if not prefix.endswith(":") or len(parent.sources) != 1 or parent.sources[0].text != text:
+            return None
+        # The complete inventory consists of explicit row spans. Reject rows
+        # with unmarked trailing paragraphs or an unresolved governing rule.
+        original = parent.sources[0]
+        result = []
+        prefix_start = text.index(prefix)
+        prefix_source = AtomSource(original.fragment_id, original.page,
+                                   original.start_offset + prefix_start,
+                                   original.start_offset + prefix_start + len(prefix), prefix)
+        for i, marker in enumerate(marker_spans):
+            end = marker_spans[i+1].start() if i+1 < len(marker_spans) else len(text)
+            raw = text[marker.start():end]
+            quote = raw.strip()
+            if any(line and not line.startswith((" ", "\t")) for line in raw.splitlines()[1:]):
+                return None
+            if re.search(r"\b(?:кроме|только|не допускается|за исключением)\b", quote, re.I):
+                return None
+            start = marker.start() + len(raw) - len(raw.lstrip())
+            source = AtomSource(original.fragment_id, original.page,
+                                original.start_offset + start, original.start_offset + start + len(quote), quote)
+            identity = str(uuid5(NAMESPACE_URL, f"equipment-list-v1:{parent.id}:{start}:{end}"))
+            result.append(DocumentAtom(identity, parent.document_id, parent.clause_number,
+                                       quote, parent.section_path, (source,),
+                                       (*parent.context_sources, prefix_source), parent.warnings))
+        return result
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if _equipment_row_kind(line)), None)
+    if start is None or start == 0:
+        return None
+    prefix = "\n".join(lines[:start]).strip()
+    rows = [line.strip() for line in lines[start:] if line.strip()]
+    if (not prefix.endswith(":") or not 2 <= len(rows) <= 24
+            or not all(_equipment_row_kind(row) for row in rows)):
+        return None
+    return _parse_splits(parent, {"atoms": [
+        {"quote": row, "context_quotes": [prefix]} for row in rows
+    ]}, 24)
+
+
 def semantic_atomize(
     parents: Sequence[DocumentAtom],
     model: Any,
@@ -220,10 +277,16 @@ def semantic_atomize(
     Invalid model spans never modify the source or silently drop facts.
     """
     if not enabled:
+        output = []
+        split = 0
+        for parent in parents:
+            rows = split_explicit_equipment_list(parent)
+            output.extend(rows or [parent])
+            split += bool(rows)
         return AtomizationResult(
-            atoms=list(parents), total_clauses=len(parents), model_calls=0,
-            clauses_split=0, fallback_clauses=len(parents), degraded=False,
-            fallback_reasons={"disabled_by_config": len(parents)},
+            atoms=output, total_clauses=len(parents), model_calls=0,
+            clauses_split=split, fallback_clauses=len(parents)-split, degraded=False,
+            fallback_reasons={"disabled_by_config": len(parents)-split},
         )
     output: list[DocumentAtom] = []
     reasons: Counter[str] = Counter()
@@ -238,6 +301,11 @@ def semantic_atomize(
             atom_sha=diagnostics.sha(parent.id), text_chars=len(parent.text),
             warnings_count=len(parent.warnings),
         )
+        local_rows = split_explicit_equipment_list(parent)
+        if local_rows:
+            output.extend(local_rows)
+            split += 1
+            continue
         if unavailable:
             output.append(parent)
             reasons["provider_unavailable"] += 1

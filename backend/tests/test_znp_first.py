@@ -925,3 +925,20 @@ def test_unreviewed_atom_blocks_only_related_verdict(unchecked_text, expected):
     )
     assert result.trace_info["comparison_stages"]["matching"]["unreviewed"] == 1
     assert result.checked_requirements[0].status.value == expected
+
+
+def test_audit_multiple_distinct_conflicts_same_candidate():
+    from app.requirements.coverage import assess_conflicts
+    req = requirement("Мощность 150 кВт. Напряжение 10 кВ.")
+    zn = atom(1, "Мощность 120 кВт. Напряжение 6 кВ.")
+    candidate = dict(atom_id=zn.id, text=zn.text, clause_number=zn.clause_number,
+                     fragment_id=zn.fragment_id, page=zn.page, sources=zn.sources,
+                     context_sources=[], mismatches=[])
+    class Audit:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [
+                {"atom_id": zn.id, "tu_quote": "Мощность 150 кВт", "znp_quote": "Мощность 120 кВт"},
+                {"atom_id": zn.id, "tu_quote": "Напряжение 10 кВ", "znp_quote": "Напряжение 6 кВ"},
+            ], "uncertain_ids": []}
+    confirmed, uncertain, _, errors = assess_conflicts(req, [candidate], Audit())
+    assert len(confirmed) == 2 and not uncertain and not errors

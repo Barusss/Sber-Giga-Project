@@ -210,6 +210,14 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
                         break
             if parent is not None:
                 uncertain_context.extend(parent.sources)
+            elif (first.block_type != "table_row" and any(
+                re.match(r"^\s*" + re.escape(parent_number) + r"\.?(?=\s)", heading.text)
+                for ancestor in _section_ancestors(clause.section_path)
+                if (heading := headings.get(ancestor)) is not None
+            )):
+                # The actual governing numbered heading is already in context.
+                # An unrelated numbered paragraph elsewhere is not its parent.
+                continue
             elif parent_number in (
                 seen_numbers if first.block_type == "table_row" else seen_nonordinal_numbers
             ):

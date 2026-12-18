@@ -942,3 +942,32 @@ def test_unrelated_source_gap_preserves_independent_verified_requirement(side):
     key = "source_coverage" if side == "znp" else "tu_source_coverage"
     assert response.trace_info[key]["complete"] is False
     assert response.trace_info[key]["downgraded_fulfilled"] == 1
+
+
+def test_abbreviation_caption_and_column_labels_are_metadata():
+    from types import SimpleNamespace
+    from app.requirements.source_coverage import _skip_reason
+    fragment = SimpleNamespace(text="Приложение А. Перечень сокращений\nСокращение     Расшифровка",
+                               block_type="paragraph")
+    assert _skip_reason(fragment, side="tu") == "abbreviation_catalog_heading"
+
+
+@pytest.mark.parametrize("same_page", [True, False])
+def test_bare_numeric_gap_requires_local_proximity(same_page):
+    from app.requirements.schemas import ZNPClause
+    source = fragment("verified", 0, "1.1. ДЭС 630 кВт.")
+    gap = fragment("gap", 1, "630")
+    gap.page = source.page if same_page else source.page + 10
+    atom = atomize_fragments("doc", [source])[0]
+    ledger = source_coverage_ledger([source, gap], [atom])
+    req = TURequirement(id="t", clause_number="1", category=RequirementCategory.other,
+                        text=source.text)
+    zn = ZNPClause(id="z", clause_number="1", text=source.text,
+                   sources=[asdict(atom.sources[0])])
+    row = RequirementCheckItem(id="valid", requirement=req, matched_clause=zn,
+                               status=RequirementStatus.fulfilled,
+                               automatic_status=RequirementStatus.fulfilled, confidence_score=.95)
+    response = CheckRequirementsResponse(checked_requirements=[row], stats={})
+    apply_source_coverage_guard(response, ledger, fragments_by_id={"verified": source, "gap": gap})
+    assert row.status == (RequirementStatus.needs_review if same_page else RequirementStatus.fulfilled)
+    assert response.trace_info["source_coverage"]["complete"] is False

@@ -184,3 +184,21 @@ def _source_metadata(requirement):
 
 def _serialize_sources(sources):
     return [asdict(source) if is_dataclass(source) else source for source in sources]
+
+
+def diversify_gap_candidates(rankings, limit):
+    """Round-robin across distinct obligations, bounded by the existing budget."""
+    result = []
+    used = set()
+    for rank in range(max((len(rows) for rows in rankings), default=0)):
+        for rows in rankings:
+            if rank >= len(rows):
+                continue
+            row = rows[rank]
+            if row["clause_id"] in used:
+                continue
+            used.add(row["clause_id"])
+            result.append(row)
+            if len(result) >= limit:
+                return result
+    return result

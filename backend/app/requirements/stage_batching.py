@@ -185,13 +185,15 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1, *, com
     prompt = batch_prompt(single_prompt)
     if compact_format:
         prompt += ID_PROMPT + POOL_PROMPT
-    def evaluate(batch, allowed, retry_missing=True):
+    def evaluate(batch, allowed, retry_missing=True, concise=False):
         if not allowed:
             return {j.id: None for j in batch}
         diagnostics.record("stage_batch.request", stage=phase, jobs=len(batch))
         try:
             encoded, ids = prepare_stage_request(phase, batch, points, compact_format=compact_format)
-            response = ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+            actual_prompt = prompt + ("\nПри повторе используй кратчайшие обоснования, "
+                                      "сохрани все обязательные поля и доказательства." if concise else "")
+            response = ai.complete_json(system_prompt=actual_prompt, user_prompt=encoded)
             if ids is not None:
                 response = ids.decode(response)
         except DeepSeekResponseError as exc:
@@ -199,6 +201,9 @@ def run_stage_jobs(phase, jobs, points, single_prompt, ai, parallelism=1, *, com
                 mid = len(batch)//2
                 return {**evaluate(batch[:mid], True, retry_missing),
                         **evaluate(batch[mid:], True, retry_missing)}
+            if "truncated" in str(exc).casefold() and len(batch) == 1 and not concise:
+                diagnostics.record("stage_batch.retry_singleton", stage=phase)
+                return evaluate(batch, True, False, concise=True)
             return {j.id: None for j in batch}
         except DeepSeekError:
             return {j.id: None for j in batch}
