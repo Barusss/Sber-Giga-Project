@@ -51,6 +51,25 @@ class BenchmarkDataset:
     cases: list[BenchmarkCase]
 
 
+def _parse_case(raw: object, index: int) -> BenchmarkCase:
+    if not isinstance(raw, dict):
+        raise BenchmarkDatasetError(f"cases[{index}] must be an object")
+    case_id = raw.get("case_id")
+    if not isinstance(case_id, str) or not case_id.strip():
+        raise BenchmarkDatasetError(f"cases[{index}].case_id must be a non-empty string")
+    normalized_id = case_id.strip()
+    kind = raw.get("kind")
+    if not isinstance(kind, str) or kind.strip() != CASE_KIND:
+        raise BenchmarkDatasetError(f"case {normalized_id}: kind must be {CASE_KIND}")
+    return BenchmarkCase(
+        case_id=normalized_id,
+        kind=CASE_KIND,
+        payload={},
+        responses=[],
+        expected=ExpectedResult(tools=[], links=[]),
+    )
+
+
 def parse_dataset(data: object) -> BenchmarkDataset:
     if not isinstance(data, dict):
         raise BenchmarkDatasetError("dataset root must be an object")
@@ -63,8 +82,16 @@ def parse_dataset(data: object) -> BenchmarkDataset:
     raw_cases = data.get("cases")
     if not isinstance(raw_cases, list) or not raw_cases:
         raise BenchmarkDatasetError("cases must be a non-empty list")
+    cases = []
+    seen = set()
+    for index, raw in enumerate(raw_cases):
+        case = _parse_case(raw, index)
+        if case.case_id in seen:
+            raise BenchmarkDatasetError(f"duplicate case_id: {case.case_id}")
+        seen.add(case.case_id)
+        cases.append(case)
     return BenchmarkDataset(
         schema_version=version,
         dataset_id=dataset_id.strip(),
-        cases=[],
+        cases=cases,
     )
