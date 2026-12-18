@@ -7,6 +7,7 @@ quote is always rechecked against the original TU text.
 from __future__ import annotations
 
 import json
+from collections import Counter
 import re
 from dataclasses import asdict, dataclass
 from hashlib import sha256
@@ -818,24 +819,35 @@ def assess_conflicts(
         conflict_ids = [row.get("atom_id") if isinstance(row, dict) else None
                         for row in response["conflicts"]]
         dispositions = conflict_ids + response["uncertain_ids"]
-        if (any(not isinstance(key, str) or key not in by_id for key in dispositions)
-                or len(dispositions) != len(set(dispositions))):
+        if any(not isinstance(key, str) or key not in by_id for key in dispositions):
             uncertain.extend(by_id)
             errors.extend({"atom_id": key, "reason": "Invalid or ambiguous audit candidate ID"}
                           for key in by_id)
             continue
+        ambiguous = ({key for key, count in Counter(response["uncertain_ids"]).items() if count > 1}
+                     | (set(conflict_ids) & set(response["uncertain_ids"])))
+        uncertain.extend(ambiguous)
+        errors.extend({"atom_id": key, "reason": "Ambiguous audit disposition"}
+                      for key in sorted(ambiguous))
         if range_documents:
             response = resolve_review_proposals(response, "conflicts", requirement, batch, catalog)
         seen = set()
+        # Multiple distinct conflicts for one atom are legitimate. An atom
+        # simultaneously labelled uncertain stays uncertain even if one of
+        # its conflicts is grounded; do not silently clear that disposition.
         for suggestion in response["conflicts"]:
             if not isinstance(suggestion, dict):
                 continue
             key = suggestion.get("atom_id")
             candidate = by_id.get(key)
-            if candidate is None or key in seen:
+            if candidate is None or key in ambiguous:
                 continue
-            seen.add(key)
             tu_quote, znp_quote = suggestion.get("tu_quote"), suggestion.get("znp_quote")
+            identity = (key, repr(tu_quote), repr(znp_quote),
+                        repr(suggestion.get("_resolved_ranges")))
+            if identity in seen:
+                continue
+            seen.add(identity)
             ranges = resolve_pair(suggestion, requirement, candidate, fragments or {},
                                   (range_documents or {}).get("znp"))
             if "_resolved_ranges" in suggestion and ranges is None:
@@ -912,9 +924,8 @@ def assess_conflicts(
                                 "comparison_status": quote_params["comparison_status"]},
             })
         for key in response["uncertain_ids"]:
-            if key in by_id and key not in seen:
+            if key in by_id:
                 uncertain.append(key)
-                seen.add(key)
         # Explicit opposite modes must remain visible for review until an
         # actual contradiction is grounded. An omitted answer is insufficient
         # to clear this local signal (the object still requires verification).
