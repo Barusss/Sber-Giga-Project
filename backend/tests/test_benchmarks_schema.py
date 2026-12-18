@@ -1,7 +1,16 @@
 """Schema validation tests for offline benchmark datasets."""
+from dataclasses import FrozenInstanceError
+
+import pytest
+
 from app.benchmarks.schema import (
+    BenchmarkCase,
+    BenchmarkDataset,
     BenchmarkDatasetError,
     CASE_KIND,
+    ExpectedLink,
+    ExpectedResult,
+    ExpectedToolCall,
     LINK_MODES,
     RELATIONS,
     SCHEMA_VERSION,
@@ -14,3 +23,25 @@ def test_schema_constants_and_error():
     assert RELATIONS == frozenset({"supports", "partial", "conflicts"})
     assert LINK_MODES == frozenset({"exact", "subset"})
     assert issubclass(BenchmarkDatasetError, ValueError)
+
+
+def test_schema_dataclasses_defaults_and_frozen():
+    tool = ExpectedToolCall(name="verify_params", arguments={"atom_id": "A1", "requirement_ids": ["R1"]})
+    link = ExpectedLink(atom_id="A1", requirement_id="R1", relation="supports")
+    expected = ExpectedResult(tools=[tool], links=[link])
+    assert expected.forbidden_links == []
+    assert expected.link_mode == "exact"
+
+    case = BenchmarkCase(
+        case_id="case-1",
+        kind=CASE_KIND,
+        payload={"phase": "matching"},
+        responses=[{"role": "assistant", "content": "{}"}],
+        expected=expected,
+    )
+    assert case.provider_latency_ms is None
+    dataset = BenchmarkDataset(schema_version=SCHEMA_VERSION, dataset_id="ds-1", cases=[case])
+    assert dataset.cases == [case]
+
+    with pytest.raises(FrozenInstanceError):
+        expected.link_mode = "subset"
