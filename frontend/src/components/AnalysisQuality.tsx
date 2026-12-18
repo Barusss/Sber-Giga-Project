@@ -212,14 +212,15 @@ export function AnalysisFallbackNotice({trace, items}: {
     <strong>{title}</strong>
     {trace?.partial_result&&<p>Положений ЗнП без завершённой проверки: <b>{trace.partial_result.matching_unreviewed}</b>. Условий ТУ без завершённой проверки: <b>{trace.partial_result.coverage_unreviewed}</b>. Найденные цитаты сохранены. Непроверенные положения доступны в списке ЗнП, спорные требования — для решения инженера.</p>}
     {((trace?.source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) + (trace?.tu_source_coverage?.review_hint_counts?.ocr_numeric_operator_unverified ?? 0) > 0) && <p>OCR: требуется визуальная проверка знака между числами (+ может быть ошибочно распознанным ±). Автоматическая замена не выполнялась.</p>}
-    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Роли оценены моделью; выводы по отдельным требованиям не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
+    {tuIncomplete && <p>Полнота ТУ не подтверждена. Неклассифицированных фрагментов: {trace?.tu_source_coverage?.unclassified_count ?? 'неизвестно'}. {trace?.tu_source_coverage?.verdict_policy === 'local_evidence_only' ? 'Локальные выводы не подтверждают полноту документа.' : 'Автоматические подтверждения ограничены.'}</p>}
+    {trace?.source_coverage?.complete === false && missingSources === 0 && <p>Полнота ЗнП не подтверждена. Локальные выводы не подтверждают полноту документа.</p>}
     {missingSources > 0 && <p>
       Исходных фрагментов документа: {trace?.source_coverage?.total_fragments}.
       Неясно, содержат ли требования: <strong>{missingSources}</strong>.
       Они могут содержать требования, параметры или исключения.
       Назначение фрагментов дополнительно проверено моделью: {trace?.source_coverage?.model_reviewed_count ?? 0}.
       {trace?.source_coverage?.verdict_policy === 'local_evidence_only'
-        ? ' Подтверждения отдельных требований сохранены; полнота документа не доказана.'
+        ? <> Независимые подтверждения сохранены; полнота документа не доказана. Требований понижено из-за связанных или непроверяемых источников: {trace?.source_coverage?.downgraded_fulfilled ?? 0}.</>
         : <> Автоматические «Соответствуют» понижены до «Требуют рассмотрения»:
             {trace?.source_coverage?.downgraded_fulfilled ?? 0}.</>}
       {' '}Для проверки откройте отчёт аудита исходных фрагментов.

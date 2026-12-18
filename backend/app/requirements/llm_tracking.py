@@ -14,6 +14,7 @@ from app.ai import diagnostics
 from typing import Any
 
 from app.ai.deepseek import DeepSeekError
+from app.core.config import settings
 
 
 class LLMCallLimitExceeded(DeepSeekError):
@@ -61,17 +62,16 @@ class TrackedRequirementsLLM:
         requirement_count: int, matching_batches: int,
     ) -> None:
         # Matching visits each atom up to max_batches times; coverage may run
-        # once before and once after targeted search. The audit checks at most
-        # ten candidates per TU in batches of eight. The global cap still wins.
+        # once before and once after targeted search. Audit size depends on
+        # actual candidates, not the number of requirements. The global cap
+        # and cumulative checkpoint token budget still apply.
         self.phase_limits["matching"] = min(
             self.max_calls, max(1, atom_count * matching_batches),
         )
         self.phase_limits["coverage"] = min(
             self.max_calls, max(1, obligation_count * 2),
         )
-        self.phase_limits["contradictions"] = min(
-            self.max_calls, max(1, requirement_count * 2),
-        )
+        self.phase_limits["contradictions"] = None
         diagnostics.record("ledger.full_run_limits", phase_caps=self.phase_limits)
 
     @staticmethod
@@ -114,8 +114,19 @@ class TrackedRequirementsLLM:
             cap = self.phase_limits.get(phase)
             return self.exhausted or (cap is not None and self.attempted[phase] >= cap)
 
+    @property
+    def config(self):
+        return getattr(self.model, "config", settings)
+
     def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt)
+
+    def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
+        return self._complete(system_prompt=system_prompt, user_prompt=user_prompt, tools=tools)
+
+    def _complete(self, *, system_prompt: str, user_prompt: str, tools=None) -> dict:
         phase = self.phase(user_prompt)
+        extra = {"tools": tools} if tools is not None else {}
         subject = ""
         candidate_count = None
         if diagnostics.enabled():
@@ -138,7 +149,7 @@ class TrackedRequirementsLLM:
             with self._lock:
                 if hasattr(self.model, "checkpoint_lookup"):
                     saved = self.model.checkpoint_lookup(
-                        system_prompt=system_prompt, user_prompt=user_prompt,
+                        system_prompt=system_prompt, user_prompt=user_prompt, **extra,
                     )
                     if saved is not None:
                         self.replayed[phase] += 1
@@ -167,9 +178,8 @@ class TrackedRequirementsLLM:
                     total_cap=self.max_calls,
                 )
             try:
-                response = self.model.complete_json(
-                    system_prompt=system_prompt, user_prompt=user_prompt,
-                )
+                complete = self.model.complete_json if tools is None else self.model.complete_tool_selection
+                response = complete(system_prompt=system_prompt, user_prompt=user_prompt, **extra)
             except Exception as exc:
                 with self._lock:
                     self.errors[phase] += 1
@@ -191,6 +201,10 @@ class TrackedRequirementsLLM:
                     and isinstance(response.get("links"), list) else None,
             )
             return response
+
+    def close(self) -> None:
+        if hasattr(self.model, "close"):
+            self.model.close()
 
     def trace(self) -> dict:
         with self._lock:

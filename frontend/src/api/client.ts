@@ -72,12 +72,13 @@ export type RequirementCheckItem = {
   method?: string | null
   validation_details?: {
     partial_result?: {matching_unreviewed:number;coverage_unreviewed:number}
+    matching_pending_atom_ids?: string[]
     condition_review_incomplete?: boolean
     version?: number
     pipeline?: string
     matches?: Array<{
       atom_id: string; clause_number: string; relation: string; quote: string
-      link_id?: string; proposed_relation?: string; warnings?: string[]
+      link_id?: string; proposed_relation?: string; warnings?: string[]; tu_warnings?: string[]; znp_warnings?: string[]
       scope_consistent?: boolean; model_confidence_available?: boolean
       context_sources?: SourceExcerpt[]
       reasoning?: string; page?: number|null; fragment_id?: string|null; tu_fragment_id?: string|null; tu_page?: number|null
@@ -96,7 +97,7 @@ export type RequirementCheckItem = {
       obligation_id: string; text: string; status: string; reasoning: string
       evidence_ids?: string[]; checked?: boolean
       model_covered?: boolean; model_object_consistent?: boolean
-      selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean
+      selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean; scope_resolved_by_model?: boolean
       obligation_param_check?: {supports_safe?: boolean; mismatches?: string[]}
     }>
     contradiction_audit?: {

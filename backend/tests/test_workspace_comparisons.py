@@ -397,6 +397,9 @@ def test_incomplete_primary_matching_saves_partial_and_preserves_history(client,
     runs_url = f"{url}/{pair['id']}/runs"
     first = client.post(runs_url)
     assert first.status_code == 201
+    assert first.json()["run"]["is_current"] is True
+    before = client.get(f"/api/v1/requirements/projects/{project_id}/verifications").json()
+    findings = client.get(f"/api/v1/projects/{project_id}/findings").json()
     def invalid_reply(self, **kwargs):
         return {"unexpected": True}
     monkeypatch.setattr("app.ai.deepseek.DeepSeekClient.complete_json", invalid_reply)
@@ -409,8 +412,16 @@ def test_incomplete_primary_matching_saves_partial_and_preserves_history(client,
     assert result["checked_requirements"][0]["status"] == "needs_review"
     assert result["trace_info"]["znp_atom_results"][0]["model_checked"] is False
     assert len(client.get(runs_url).json()) == 2
-    assert client.get(url + "/" + pair["id"]).json()["current_run_id"] == data["run"]["id"]
+    assert data["run"]["assessment_state"] == "incomplete"
+    assert data["run"]["is_current"] is False
+    pair_state = client.get(url + "/" + pair["id"]).json()
+    assert pair_state["current_run_id"] == first.json()["run"]["id"]
+    assert pair_state["status"] == "incomplete"
+    assert pair_state["latest_attempt"]["id"] == data["run"]["id"]
+    assert pair_state["latest_attempt"]["assessment_state"] == "incomplete"
     assert client.get(runs_url + "/" + first.json()["run"]["id"]).json()["result"] == first.json()["result"]
+    assert client.get(f"/api/v1/requirements/projects/{project_id}/verifications").json() == before
+    assert client.get(f"/api/v1/projects/{project_id}/findings").json() == findings
 
 
 

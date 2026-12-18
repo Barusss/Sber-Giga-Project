@@ -36,7 +36,11 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-flash"
     deepseek_thinking: Literal["enabled", "disabled"] = "disabled"
     deepseek_timeout_seconds: float = Field(default=60.0, gt=0)
+    deepseek_connect_attempts: int = Field(default=3, ge=1, le=3)
     deepseek_max_tokens: int = Field(default=6000, ge=1)
+    requirements_expert_max_tokens: int = Field(default=48000, ge=1, le=128000)
+    requirements_expert_timeout_seconds: float = Field(default=300.0, gt=0)
+    requirements_expert_token_budget: int = Field(default=2_000_000, ge=1, le=1_000_000_000)
 
     # Guardrails for a single TU/ZnP comparison. Request limits are not
     # a monetary limit: individual calls can use different token volumes.
@@ -51,6 +55,7 @@ class Settings(BaseSettings):
     requirements_stage_batching_enabled: bool = True
     # Conservative estimated full context reservation for grouped matching.
     requirements_grouped_context_tokens: int = Field(default=512_000, ge=8_000, le=900_000)
+    requirements_grouped_output_target: int | None = Field(default=None, ge=1)
     # Resumable per-operation token budget (not a provider billing guarantee).
     requirements_llm_token_budget: int = Field(default=1_000_000, ge=1, le=1_000_000_000)
     # Legacy environment variable, retained for compatibility only.
@@ -62,6 +67,10 @@ class Settings(BaseSettings):
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     embedding_batch_size: int = 32
     embedding_cache_dir: Path | None = None
+
+    @property
+    def grouped_output_target(self) -> int:
+        return min(self.deepseek_max_tokens, self.requirements_grouped_output_target or self.deepseek_max_tokens)
 
     @property
     def new_comparison_grouped_matching(self) -> bool:

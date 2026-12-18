@@ -9,7 +9,6 @@ from collections import Counter
 import hashlib
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 from pydantic import SecretStr
@@ -18,7 +17,8 @@ from app.ai.deepseek import DeepSeekClient, DeepSeekConnectionError
 from app.ai.embeddings import EmbeddingService
 from app.core.config import Settings
 from app.requirements.retrieval import RequirementRetriever
-from app.requirements.schemas import RequirementStatus, TURequirement, ZNPClause
+from app.requirements.schemas import (RequirementStatus, TURequirement, ZNPClause,
+                                     RequirementCheckItem, CheckRequirementsResponse)
 from app.requirements.source_coverage import apply_source_coverage_guard
 from app.requirements.tools import tool_validate_quotes
 from app.requirements.znp_first import ZnPFirstAgent
@@ -182,15 +182,16 @@ def run_probe(raw, transport, *, dry_run=True, config=None):
             "rejection_counts": dict(rejected),
             "local_validator_rehearsal": rehearsal,
         })
-    sample = SimpleNamespace(
+    sample = RequirementCheckItem(
+        id="guard-probe", requirement=tu,
         status=RequirementStatus.fulfilled,
         automatic_status=RequirementStatus.fulfilled,
         confidence_score=1.0, reasoning="", validation_details=None,
     )
-    guarded = SimpleNamespace(checked_requirements=[sample], stats={}, trace_info={})
+    guarded = CheckRequirementsResponse(checked_requirements=[sample], stats={}, trace_info={})
     apply_source_coverage_guard(guarded, coverage)
     if sample.status != RequirementStatus.needs_review:
-        raise AssertionError("Incomplete source coverage did not block fulfilled")
+        raise AssertionError("Unverified source provenance did not block fulfilled")
     return {
         "dry_run": dry_run,
         "api_calls": 0 if dry_run else transport.attempts,

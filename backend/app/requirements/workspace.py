@@ -32,6 +32,7 @@ from app.requirements.source_coverage import (
 )
 from app.requirements.checkpoints import CheckpointedDeepSeek
 from app.ai.deepseek import DeepSeekClient
+from app.requirements.operation_profile import profile_config
 from app.requirements.schemas import (
     requirement_stats,
     AnalyzeProjectRequirementsRequest, ConfirmRequirementRequest, RequirementStatus,
@@ -79,7 +80,10 @@ def _summary(run: ComparisonRun) -> dict:
         "created_at": run.created_at,
         "is_current": run.is_current,
         "stats": stats,
+        "assessment_state": (result.get("trace_info") or {}).get("assessment_state")
+            or ("incomplete" if (result.get("trace_info") or {}).get("partial_result") else "unknown"),
         "test_mode": bool((result.get("trace_info") or {}).get("test_mode", {}).get("enabled")),
+        "comparison_mode": ((result.get("trace_info") or {}).get("llm_profile") or {}).get("mode"),
         "confirmed": sum(bool(item.get("is_confirmed_by_human")) for item in items),
     }
 
@@ -88,9 +92,12 @@ def _serialize(pair: ComparisonPair, db: Session) -> dict:
     runs = sorted(pair.runs, key=lambda r: (r.created_at, r.id), reverse=True)
     current = next((r for r in runs if r.is_current), None)
     latest = _summary(current) if current else None
+    latest_attempt = next((_summary(run) for run in runs
+                           if not _summary(run)["test_mode"]), None)
     confirmed = latest["confirmed"] if latest else 0
     total = (latest["stats"].get("total") or 0) if latest else 0
-    state = "queued" if current is None else "reviewed" if total and confirmed == total else "ready"
+    state = ("incomplete" if latest_attempt and latest_attempt["assessment_state"] == "incomplete"
+             else "queued" if current is None else "reviewed" if total and confirmed == total else "ready")
     tu = db.get(Document, pair.tu_document_id)
     znp = db.get(Document, pair.znp_document_id)
     return {
@@ -105,6 +112,7 @@ def _serialize(pair: ComparisonPair, db: Session) -> dict:
         "run_count": len(runs),
         "current_run_id": current.id if current else None,
         "latest": latest,
+        "latest_attempt": latest_attempt,
     }
 
 
@@ -228,6 +236,7 @@ def run_comparison(
     compact_format: bool | None = None,
     review_conditions: bool | None = None,
     conflict_first: bool | None = None,
+    llm_profile: dict | None = None,
 ):
     pair = _pair(db, project_id, pair_id, edit=True)
     if checkpoint_job_id:
@@ -237,7 +246,7 @@ def run_comparison(
         ))
         if finished is not None:
             return {"run": _summary(finished), "result": finished.result}
-    model = DeepSeekClient()
+    model = DeepSeekClient(config=profile_config(llm_profile)) if llm_profile else DeepSeekClient()
     if checkpoint_job_id:
         model = CheckpointedDeepSeek(
             checkpoint_job_id, model, session_factory=checkpoint_session_factory,
@@ -253,6 +262,8 @@ def run_comparison(
         compact_format=new_run if compact_format is None else compact_format,
         review_conditions=False if review_conditions is None else review_conditions,
         conflict_first=new_run if conflict_first is None else conflict_first,
+        use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
+        evidence_version=(llm_profile or {}).get("evidence_version", 1),
     )
     # A previous stage-batched job necessarily used grouped matching.
     # Other legacy jobs retain the original environment-driven behaviour.
@@ -262,19 +273,23 @@ def run_comparison(
 
     def publish(response, session):
         nonlocal published_run
+        if llm_profile is not None:
+            response.trace_info = {**(response.trace_info or {}), "llm_profile": llm_profile}
         if progress_callback:
             # Pause check BEFORE the atomic official-result transaction commits.
             progress_callback(
                 "snapshot", response.stats["total"], response.stats["total"], None,
             )
-        for old in session.scalars(select(ComparisonRun).where(
-            ComparisonRun.pair_id == pair.id,
-            ComparisonRun.is_current.is_(True),
-        )).all():
-            old.is_current = False
+        complete = (response.trace_info or {}).get("assessment_state") != "incomplete"
+        if complete:
+            for old in session.scalars(select(ComparisonRun).where(
+                ComparisonRun.pair_id == pair.id,
+                ComparisonRun.is_current.is_(True),
+            )).all():
+                old.is_current = False
         published_run = ComparisonRun(
             pair_id=pair.id, operation_job_id=checkpoint_job_id,
-            result=response.model_dump(mode="json"), is_current=True,
+            result=response.model_dump(mode="json"), is_current=complete,
         )
         session.add(published_run)
         session.flush()
@@ -297,6 +312,8 @@ def run_comparison(
             if test_mode and progress_callback:
                 progress_callback("snapshot", response.stats["total"], response.stats["total"], None)
             if test_mode:
+                if llm_profile is not None:
+                    response.trace_info = {**(response.trace_info or {}), "llm_profile": llm_profile}
                 # Preview remains non-current and does not change findings.
                 run = ComparisonRun(
                     pair_id=pair.id, operation_job_id=checkpoint_job_id,
@@ -387,8 +404,8 @@ def confirm_run_item(project_id: str, pair_id: str, run_id: str,
                      payload: RunConfirm, db: Session = Depends(get_db)):
     pair = _pair(db, project_id, pair_id, edit=True)
     run = _run(db, pair, run_id)
-    if not run.is_current:
-        raise HTTPException(409, "Historical runs are read-only")
+    if not run.is_current or _summary(run)["assessment_state"] == "incomplete":
+        raise HTTPException(409, "Historical or incomplete runs are read-only")
     items = (run.result or {}).get("checked_requirements", [])
     item = next((v for v in items if v.get("id") == payload.verification_id), None)
     if item is None:

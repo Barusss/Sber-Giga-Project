@@ -981,7 +981,7 @@ def test_incomplete_matching_saves_partial_report_and_preserves_citations(client
         }
         trace["model_failure_kind"] = None
         result.trace_info = trace
-        # Even a positive automatic verdict cannot establish global completeness.
+        # A locally valid verdict survives global incompleteness.
         result.checked_requirements[0].status = RequirementStatus.fulfilled
         return result
 
@@ -989,18 +989,21 @@ def test_incomplete_matching_saves_partial_report_and_preserves_citations(client
     analyzed = client.post("/api/v1/requirements/analyze", json={"project_id": pid})
     assert analyzed.status_code == 200, analyzed.text
     data = analyzed.json()
-    expected = {"matching_unreviewed": 1, "coverage_unreviewed": 1}
+    expected = {"matching_unreviewed": 1, "coverage_unreviewed": 1,
+                "targeted_unreviewed": 0, "audit_unreviewed": 0}
     assert data["trace_info"]["partial_result"] == expected
+    assert data["trace_info"]["assessment_state"] == "incomplete"
     assert data["trace_info"]["degraded"] is True
-    assert data["stats"]["needs_review"] == data["stats"]["total"] == 2
+    assert data["stats"]["needs_review"] == 1
+    assert data["stats"]["fulfilled"] == 1
+    assert data["stats"]["total"] == 2
     power = next(i for i in data["checked_requirements"] if i["requirement"]["clause_number"] == "1.1")
     assert power["znp_quote"] and power["znp_fragment_id"]
-    assert power["validation_details"]["partial_result"] == expected
+    assert power["status"] == "fulfilled"
+    assert "partial_result" not in power["validation_details"]
     report = client.get(f"/api/v1/projects/{pid}/expert-report").json()["requirements"]
-    assert report["complete"] is True  # All rows are persisted, not all automatically checked.
-    assert report["partial_result"] == expected
-    assert report["stats"]["needs_review"] == 2
-    assert any(i["znp_quote"] == power["znp_quote"] for i in report["items"])
+    assert report["complete"] is False
+    assert not report["items"]
 
 
 def test_incomplete_matching_saves_partial_report_and_evidence(client, monkeypatch):
@@ -1016,6 +1019,8 @@ def test_incomplete_matching_saves_partial_report_and_evidence(client, monkeypat
         # Evidence from earlier successful checks must remain accessible.
         assert result.checked_requirements
         assert result.checked_requirements[0].validation_details["matches"]
+        item = result.checked_requirements[0]
+        item.validation_details["matching_pending_atom_ids"] = [item.validation_details["matches"][0]["atom_id"]]
         return result
 
     monkeypatch.setattr(ZnPFirstAgent, "verify_all", incomplete)
@@ -1028,7 +1033,5 @@ def test_incomplete_matching_saves_partial_report_and_evidence(client, monkeypat
     assert result["checked_requirements"][0]["validation_details"]["matches"]
     stored = client.get(f"/api/v1/requirements/projects/{project_id}")
     assert stored.status_code == 200, stored.text
-    item = stored.json()["checked_requirements"][0]
-    assert item["status"] == "needs_review"
-    assert item["validation_details"]["partial_result"]["matching_unreviewed"] == 1
-    assert item["validation_details"]["matches"]
+    assert stored.json()["checked_requirements"] == []
+    assert result["trace_info"]["assessment_state"] == "incomplete"

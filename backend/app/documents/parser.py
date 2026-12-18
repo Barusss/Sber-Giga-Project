@@ -43,6 +43,13 @@ def requires_pdf_layout_review(document):
             and not document.extraction_version.endswith("+flow1"))
 
 
+def has_local_pdf_layout_markers(document, fragments):
+    return document.extraction_version.endswith("+review1") and any(
+        (fragment.container_id or "").startswith(TABLE_REVIEW)
+        for fragment in fragments
+    )
+
+
 @dataclass(frozen=True)
 class ExtractedBlock:
     page: int
@@ -455,6 +462,171 @@ def _native_page_footer(text: str, bbox: list[float], page, page_idx: int) -> bo
             and abs((bbox[0] + bbox[2]) / 2 - page.rect.width / 2) <= page.rect.width * 0.1)
 
 
+def _split_native_numbered_blocks(page, native):
+    """Recover explicit numbered boundaries inside a MuPDF text block.
+
+    Use only exact line reconstruction and original line geometry. Retain
+    all text and leave page-level table warnings unchanged. Do not split
+    bare integers, dates, bullet lists or arbitrary line wraps.
+    """
+    by_box = {tuple(round(float(x), 2) for x in block["bbox"]): block
+              for block in page.get_text("dict", sort=True)["blocks"]
+              if block.get("type") == 0}
+    for text, box in native:
+        block = by_box.get(tuple(box))
+        lines = block.get("lines", []) if block else []
+        literal = ["".join(span["text"] for span in line["spans"]) for line in lines]
+        if len(lines) < 2 or "\n".join(literal).strip() != text:
+            yield text, box
+            continue
+        starts = [0] + [
+            i for i, value in enumerate(literal[1:], 1)
+            if re.match(r"^\s*\d{1,3}(?:\.\d{1,3})+\.[ \t]+\S", value)
+            and abs(lines[i]["bbox"][0] - lines[0]["bbox"][0]) <= 4
+        ] + [len(lines)]
+        if len(starts) == 2:
+            yield text, box
+            continue
+        for left, right in zip(starts, starts[1:]):
+            selected = [line["bbox"] for line in lines[left:right]]
+            bounds = [min(b[0] for b in selected), min(b[1] for b in selected),
+                      max(b[2] for b in selected), max(b[3] for b in selected)]
+            part = "\n".join(literal[left:right]).strip()
+            if part:
+                yield part, [round(float(x), 2) for x in bounds]
+
+
+# Explicit list markers, unlike bare numbers in a detached column.
+_FLOW_MARKER = re.compile(r"(?:[-—–•●▪◦]|\d{1,3}(?:\.\d{1,3})*[.)]|[а-яa-z][.)])\s+", re.I)
+
+
+def _indented_native_flow(lines):
+    """Prove common paragraph/list indentation using actual word positions.
+
+    Only called for non-overlapping lines on a page without competing blocks,
+    images or body drawings, and without large intra-line word gaps.
+    A continuation must align with an observed list marker or its text;
+    unexplained offsets still require review.
+    """
+    if len(lines) < 2:
+        return False
+    ordered = [sorted(line, key=lambda word: word[0]) for line in lines]
+    base = min(line[0][0] for line in ordered)
+    starts = [line[0][0] for line in ordered]
+    height = max(word[3] - word[1] for line in ordered for word in line)
+    tolerance = 4
+
+    def close(x, positions):
+        return any(abs(x - position) <= tolerance for position in positions)
+
+    continuation = [base]
+    saw_marker = False
+    for line in ordered:
+        x = line[0][0]
+        words = [word[4] for word in line]
+        line_text = " ".join(words)
+        marker = _FLOW_MARKER.match(line_text)
+        # A detached bare value or value/unit pair may be a table cell
+        # even if it happens to sit on the expected hanging indent.
+        if not marker and re.fullmatch(
+            r"[+−-]?\d[\d\s.,±…%/≤≥<>-]*(?:\s*[а-яa-z°]{1,6})?[.;]?",
+            line_text, re.I,
+        ):
+            return False
+        if marker and x <= base + 6 * height:
+            # Numbered lists can include a repeated numbering prefix.
+            continuation = [base, x]
+            prefix = 0
+            while prefix < len(words):
+                match = _FLOW_MARKER.match(" ".join(words[prefix:]))
+                if not match:
+                    break
+                prefix += len(match.group().split())
+                if prefix < len(line):
+                    continuation.append(line[prefix][0])
+            saw_marker = True
+        elif not close(x, continuation):
+            break
+    else:
+        if saw_marker:
+            return True
+
+    # A conventional first-line paragraph indent, followed by a single
+    # consistent left margin. Require a long, visibly wrapped first line.
+    first = ordered[0]
+    return (tolerance < starts[0] - base <= 2.5 * height
+            and all(close(x, [base]) for x in starts[1:])
+            and first[-1][2] - first[0][0] >= 10 * height
+            and not re.search(r"[.!?;:]$", first[-1][4])
+            and not any(_FLOW_MARKER.match(" ".join(word[4] for word in line))
+                        for line in ordered))
+
+
+def _margin_rule(drawing, page):
+    # A single horizontal page decoration outside the body does not make
+    # ordinary paragraphs into a table. Any other vector geometry remains
+    # ambiguous, including grids in the body.
+    items = drawing.get("items", [])
+    if len(items) != 1 or items[0][0] != "l":
+        return False
+    a, b = items[0][1:]
+    return (abs(a.y - b.y) <= 0.5
+            and (a.y <= page.rect.height * 0.07
+                 or a.y >= page.rect.height * 0.93))
+
+
+def _numbered_heading_before_child(text, following):
+    # A wrapped section heading can be recognized by its explicit child,
+    # not by guessing a heading from arbitrary multiline prose.
+    joined = " ".join(text.split())
+    level = _ocr_heading_level(joined)
+    parent = re.match(r"^(\d+(?:\.\d+)*)\.\s+", joined)
+    child = re.match(r"^(\d+(?:\.\d+)*)\.\s+", following)
+    if (level and parent and child
+            and child.group(1).startswith(parent.group(1) + ".")):
+        return level
+    return None
+
+
+def _repeated_margin_footers(document):
+    # Repeated pagination at a fixed bottom position, including a source
+    # page label plus the exported page counter in the same text block.
+    # Never classify a standalone engineering number by repetition alone.
+    counts = Counter()
+    for page in document:
+        keys = set()
+        for entry in page.get_text("blocks", sort=True):
+            if len(entry) <= 6 or entry[6] != 0 or entry[1] < page.rect.height * .92:
+                continue
+            text = entry[4].strip()
+            lines = text.splitlines()
+            if (len(lines) in (1, 2)
+                    and _PAGE_FOOTER.fullmatch(lines[-1])
+                    and all(_PAGE_FOOTER.fullmatch(line.removeprefix("Исходная ").removeprefix("исходная "))
+                            for line in lines)):
+                keys.add((re.sub(r"\d+", "#", text), round(entry[1] / 2)))
+        counts.update(keys)
+    return {key for key, count in counts.items() if count >= 3}
+
+
+def _repeated_margin_headers(document):
+    """Repeated short native text at the same top-page position is furniture."""
+    pages = Counter()
+    for page in document:
+        keys = set()
+        for entry in page.get_text("blocks", sort=True):
+            if len(entry) <= 6 or entry[6] != 0:
+                continue
+            text = entry[4].strip()
+            if (text and len(text) <= 200 and "\n" not in text
+                    and entry[3] <= page.rect.height * 0.075
+                    and not _NUMBERED_LINE.match(text)
+                    and not _OCR_CLAUSE_VERBS.search(text)):
+                keys.add((text, round(entry[1] / 2)))
+        pages.update(keys)
+    return {key for key, count in pages.items() if count >= 3}
+
+
 def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
     blocks: list[ExtractedBlock] = []
     if extension == ".pdf":
@@ -463,6 +635,8 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
         with fitz.open(stream=data, filetype="pdf") as document:
             if len(document) > settings.max_pdf_pages:
                 raise ValueError("PDF page limit exceeded")
+            headers = _repeated_margin_headers(document)
+            footers = _repeated_margin_footers(document)
             for page_idx, page in enumerate(document, start=1):
                 native = [
                     (entry[4].strip(), [round(float(coord), 2) for coord in entry[:4]])
@@ -491,34 +665,69 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                                      container_id=marker))
                     continue
 
-                # Only a simple native text flow avoids the review barrier.
-                # Separate blocks, graphic rules and large inter-word gaps can
-                # carry field/value relationships absent from flattened text.
-                body = [(text, box) for text, box in native
-                        if not _native_page_footer(text, box, page, page_idx)]
+                def furniture(text, box):
+                    return (_native_page_footer(text, box, page, page_idx)
+                            or (text, round(box[1] / 2)) in headers
+                            or (box[1] >= page.rect.height * .92 and
+                                (re.sub(r"\d+", "#", text), round(box[1] / 2)) in footers))
+
+                native = list(_split_native_numbered_blocks(page, native))
+                body = [(text, box) for text, box in native if not furniture(text, box)]
                 boxes = sorted((box for _, box in body), key=lambda box: box[1])
-                one_column = bool(boxes) and all(abs(box[0] - boxes[0][0]) <= 4 for box in boxes)
                 separated = all(current[1] >= previous[3] - 1
                                 for previous, current in zip(boxes, boxes[1:]))
-                words = [word for word in page.get_text("words", sort=True)
-                         if not any(box[0] <= word[0] and box[1] <= word[1]
-                                    and box[2] >= word[2] and box[3] >= word[3]
-                                    for text, box in native if _native_page_footer(text, box, page, page_idx))]
-                ambiguous = (not one_column or not separated or any("\n" in text for text, _ in body)
-                             or bool(page.get_drawings()) or bool(page.get_images())
-                             or any(current[1] <= previous[3] and current[0] - previous[2] > 12
-                                    for previous, current in zip(words, words[1:])))
-                marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous else None
+                # Parallel blocks and real body drawings can encode a grid;
+                # in that case retain the page-wide safety barrier.
+                page_ambiguous = (not separated or bool(page.get_images())
+                                  or any(not _margin_rule(d, page) for d in page.get_drawings()))
+                words = page.get_text("words", sort=True)
                 for pos, (content, bbox) in enumerate(native):
-                    # A digital PDF already has text boundaries provided by
-                    # MuPDF; we do not modify the original source string.
                     stripped = content.strip()
                     block_type = "paragraph"
-                    if _native_page_footer(stripped, bbox, page, page_idx):
+                    is_furniture = furniture(stripped, bbox)
+                    if is_furniture:
                         block_type = "page_furniture"
-                    level = _ocr_heading_level(stripped) if "\n" not in stripped else None
+                    # Check local line geometry. A different indented block
+                    # elsewhere on a single-column page is not evidence of
+                    # ambiguity in this source.
+                    lines = {}
+                    for word in words:
+                        if (bbox[0] - .1 <= word[0] and bbox[1] - .1 <= word[1]
+                                and bbox[2] + .1 >= word[2] and bbox[3] + .1 >= word[3]):
+                            lines.setdefault((word[5], word[6]), []).append(word)
+                    line_boxes = sorted(
+                        ((min(w[0] for w in line), min(w[1] for w in line),
+                          max(w[2] for w in line), max(w[3] for w in line))
+                         for line in lines.values()), key=lambda box: box[1])
+                    aligned = bool(line_boxes) and all(
+                        abs(box[0] - line_boxes[0][0]) <= 4 for box in line_boxes)
+                    separate_lines = all(current[1] >= previous[3] - 1
+                                         for previous, current in zip(line_boxes, line_boxes[1:]))
+                    interior_gap = any(current[0] - previous[2] > 12
+                                       for line in lines.values()
+                                       for previous, current in zip(line, line[1:]))
+                    if not aligned and not page_ambiguous and separate_lines and not interior_gap:
+                        ordered_lines = sorted(lines.values(), key=lambda line: min(w[1] for w in line))
+                        aligned = _indented_native_flow(ordered_lines)
+                    ambiguous = page_ambiguous or not aligned or not separate_lines or interior_gap
+                    marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
+                    level = None
+                    if not is_furniture:
+                        if "\n" not in stripped:
+                            level = _ocr_heading_level(stripped)
+                        elif pos + 1 < len(native):
+                            following, next_box = native[pos + 1]
+                            if (not furniture(following, next_box)
+                                    and next_box[1] >= bbox[3] - 1
+                                    and next_box[1] - bbox[3] <= 30):
+                                level = _numbered_heading_before_child(stripped, following)
                     if level:
                         block_type = "heading"
+                        # A proven multiline heading can be centered or
+                        # indented. Its alignment is not table geometry.
+                        # Preserve real grid/column/image uncertainty.
+                        if not page_ambiguous and separate_lines and not interior_gap:
+                            marker = None
                         sections[level] = stripped
                         for other in list(sections):
                             if other > level:
