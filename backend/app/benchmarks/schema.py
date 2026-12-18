@@ -51,6 +51,24 @@ class BenchmarkDataset:
     cases: list[BenchmarkCase]
 
 
+def _parse_payload(raw: dict, case_id: str) -> dict:
+    packet = raw.get("packet")
+    if not isinstance(packet, dict):
+        raise BenchmarkDatasetError(f"case {case_id}: packet must be an object")
+    payload = packet.get("payload")
+    if not isinstance(payload, dict):
+        raise BenchmarkDatasetError(f"case {case_id}: packet.payload must be an object")
+    if payload.get("phase") != "matching":
+        raise BenchmarkDatasetError(f"case {case_id}: packet.payload.phase must be 'matching'")
+    atoms = payload.get("znp_atoms")
+    if not isinstance(atoms, list) or not atoms:
+        raise BenchmarkDatasetError(f"case {case_id}: packet.payload.znp_atoms must be a non-empty list")
+    for field in ("tu_candidates", "text_pool", "source_pool"):
+        if not isinstance(payload.get(field), dict):
+            raise BenchmarkDatasetError(f"case {case_id}: packet.payload.{field} must be an object")
+    return payload
+
+
 def _parse_case(raw: object, index: int) -> BenchmarkCase:
     if not isinstance(raw, dict):
         raise BenchmarkDatasetError(f"cases[{index}] must be an object")
@@ -61,10 +79,11 @@ def _parse_case(raw: object, index: int) -> BenchmarkCase:
     kind = raw.get("kind")
     if not isinstance(kind, str) or kind.strip() != CASE_KIND:
         raise BenchmarkDatasetError(f"case {normalized_id}: kind must be {CASE_KIND}")
+    payload = _parse_payload(raw, normalized_id)
     return BenchmarkCase(
         case_id=normalized_id,
         kind=CASE_KIND,
-        payload={},
+        payload=payload,
         responses=[],
         expected=ExpectedResult(tools=[], links=[]),
     )

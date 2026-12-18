@@ -18,19 +18,23 @@ from app.benchmarks.schema import (
 )
 
 
+def raw_payload(**overrides):
+    payload = {
+        "phase": "matching",
+        "znp_atoms": [{"id": "A1"}],
+        "tu_candidates": {"R1": {"clause_number": "1.1"}},
+        "text_pool": {"t1": "Текст"},
+        "source_pool": {"s1": {"text_id": "t1"}},
+    }
+    payload.update(overrides)
+    return payload
+
+
 def raw_case(case_id="case-1", **overrides):
     case = {
         "case_id": case_id,
         "kind": CASE_KIND,
-        "packet": {
-            "payload": {
-                "phase": "matching",
-                "znp_atoms": [{"id": "A1"}],
-                "tu_candidates": {"R1": {"clause_number": "1.1"}},
-                "text_pool": {"t1": "Текст"},
-                "source_pool": {"s1": {"text_id": "t1"}},
-            },
-        },
+        "packet": {"payload": raw_payload()},
         "responses": [{"role": "assistant", "content": "{\"links\": []}"}],
         "expected": {"tools": [], "links": [], "forbidden_links": [], "link_mode": "exact"},
     }
@@ -113,3 +117,23 @@ def test_parse_dataset_preserves_valid_case_identity():
     assert dataset.dataset_id == "ds"
     assert [case.case_id for case in dataset.cases] == ["case-1"]
     assert dataset.cases[0].kind == CASE_KIND
+
+
+@pytest.mark.parametrize("case, fragment", [
+    ({k: v for k, v in raw_case().items() if k != "packet"}, "packet"),
+    (raw_case(packet=[]), "packet"),
+    (raw_case(packet={}), "packet.payload"),
+    (raw_case(packet={"payload": []}), "packet.payload"),
+    (raw_case(packet={"payload": raw_payload(phase="targeted")}), "phase"),
+    (raw_case(packet={"payload": raw_payload(znp_atoms=[])}), "znp_atoms"),
+    (raw_case(packet={"payload": raw_payload(znp_atoms="bad")}), "znp_atoms"),
+    (raw_case(packet={"payload": raw_payload(tu_candidates=[])}), "tu_candidates"),
+    (raw_case(packet={"payload": raw_payload(text_pool=[])}), "text_pool"),
+    (raw_case(packet={"payload": raw_payload(source_pool=[])}), "source_pool"),
+])
+def test_parse_dataset_rejects_invalid_packet_payload(case, fragment):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(case))
+    message = str(exc.value)
+    assert "case-1" in message or "cases[0]" in message
+    assert fragment in message
