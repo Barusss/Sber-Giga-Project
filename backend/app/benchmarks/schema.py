@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 
 SCHEMA_VERSION = 1
 CASE_KIND = "native_tool_matching"
@@ -151,6 +152,22 @@ def _parse_expected(raw: dict, case_id: str) -> ExpectedResult:
     )
 
 
+def _parse_provider_latency(raw: dict, case_id: str) -> float | None:
+    if "provider_latency_ms" not in raw or raw.get("provider_latency_ms") is None:
+        return None
+    value = raw.get("provider_latency_ms")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise BenchmarkDatasetError(
+            f"case {case_id}: provider_latency_ms must be a finite number >= 0",
+        )
+    return float(value)
+
+
 def _parse_responses(raw: dict, case_id: str) -> list[dict]:
     responses = raw.get("responses")
     if not isinstance(responses, list) or len(responses) not in (1, 2):
@@ -175,12 +192,14 @@ def _parse_case(raw: object, index: int) -> BenchmarkCase:
     payload = _parse_payload(raw, normalized_id)
     responses = _parse_responses(raw, normalized_id)
     expected = _parse_expected(raw, normalized_id)
+    provider_latency_ms = _parse_provider_latency(raw, normalized_id)
     return BenchmarkCase(
         case_id=normalized_id,
         kind=CASE_KIND,
         payload=payload,
         responses=responses,
         expected=expected,
+        provider_latency_ms=provider_latency_ms,
     )
 
 

@@ -239,3 +239,19 @@ def test_parse_dataset_parses_expected_links_and_defaults():
 
     subset = parse_dataset(raw_dataset(raw_case(expected={**expected, "link_mode": "subset"})))
     assert subset.cases[0].expected.link_mode == "subset"
+
+
+@pytest.mark.parametrize("value", ["bad", True, False, -0.1, float("nan"), float("inf"), float("-inf")])
+def test_parse_dataset_rejects_invalid_provider_latency(value):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(raw_case(provider_latency_ms=value)))
+    assert "provider_latency_ms" in str(exc.value)
+
+
+def test_parse_dataset_accepts_valid_provider_latency():
+    zero = parse_dataset(raw_dataset(raw_case(provider_latency_ms=0)))
+    assert zero.cases[0].provider_latency_ms == 0
+    missing = parse_dataset(raw_dataset(raw_case(provider_latency_ms=None)))
+    assert missing.cases[0].provider_latency_ms is None
+    value = parse_dataset(raw_dataset(raw_case(provider_latency_ms=12.5)))
+    assert value.cases[0].provider_latency_ms == 12.5
