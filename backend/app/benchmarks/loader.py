@@ -11,7 +11,7 @@ def load_dataset(path: Path) -> BenchmarkDataset:
     path = Path(path)
     try:
         text = path.read_text(encoding="utf-8-sig")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         raise BenchmarkDatasetError(f"Не удалось прочитать датасет {path}: {exc}") from exc
     try:
         data = json.loads(text)

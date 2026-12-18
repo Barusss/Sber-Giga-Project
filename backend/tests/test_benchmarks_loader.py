@@ -66,6 +66,14 @@ def test_load_dataset_reports_broken_json(tmp_path):
     assert str(path) in str(exc.value)
 
 
+def test_load_dataset_reports_invalid_encoding(tmp_path):
+    path = tmp_path / "binary.json"
+    path.write_bytes(b"\xff\xfe\x00\x01")
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        load_dataset(path)
+    assert str(path) in str(exc.value)
+
+
 def test_load_dataset_case_error_contains_case_id(tmp_path):
     path = tmp_path / "bad-case.json"
     path.write_text(json.dumps(raw_dataset(case_id="bad-case-42", kind="wrong")), encoding="utf-8")

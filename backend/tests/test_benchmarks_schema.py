@@ -101,6 +101,7 @@ def test_parse_dataset_rejects_invalid_root(data, fragment):
     (raw_case(case_id=""), "case_id"),
     (raw_case(case_id=5), "case_id"),
     (raw_case(kind="other"), "kind"),
+    (raw_case(kind=" native_tool_matching "), "kind"),
 ])
 def test_parse_dataset_rejects_invalid_case_identity(case, fragment):
     with pytest.raises(BenchmarkDatasetError) as exc:
