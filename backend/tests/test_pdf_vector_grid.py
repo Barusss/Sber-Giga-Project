@@ -72,3 +72,33 @@ def test_raster_table_is_not_mistaken_for_vector_grid():
     img.save(buffer, format="PNG")
     page.insert_image(page.rect, stream=buffer.getvalue())
     assert extract_closed_two_column_grid(page) == []
+
+
+def test_native_prose_outside_grid_is_not_marked_as_table():
+    import fitz
+    from app.documents.parser import extract_blocks, TABLE_REVIEW
+    with fitz.open() as doc:
+        page = doc.new_page()
+        page.draw_rect(fitz.Rect(50, 100, 400, 180))
+        page.insert_text((60, 120), "Grid label")
+        page.insert_text((60, 250), "Independent prose outside the grid.")
+        data = doc.tobytes()
+    blocks = extract_blocks(data, ".pdf")
+    assert any("Grid label" in b.text and (b.container_id or "").startswith(TABLE_REVIEW) for b in blocks)
+    assert any("Independent prose" in b.text and not b.container_id for b in blocks)
+
+
+def test_wrapped_normative_code_in_explicit_hanging_list():
+    from app.documents.parser import _indented_native_flow
+    def line(x, y, words):
+        result = []
+        for word in words.split():
+            right = x + len(word)*5
+            result.append((x, y, right, y+10, word))
+            x = right+4
+        return result
+    assert _indented_native_flow([
+        line(30, 50, "Перечень требований:"),
+        line(45, 70, "● Передача данных по ГОСТ Р"),
+        line(54, 90, "59550-2021."),
+    ])

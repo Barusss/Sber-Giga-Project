@@ -521,6 +521,7 @@ def _indented_native_flow(lines):
 
     continuation = [base]
     saw_marker = False
+    previous_text = ""
     for line in ordered:
         x = line[0][0]
         words = [word[4] for word in line]
@@ -532,7 +533,16 @@ def _indented_native_flow(lines):
             r"[+−-]?\d[\d\s.,±…%/≤≥<>-]*(?:\s*[а-яa-z°]{1,6})?[.;]?",
             line_text, re.I,
         ):
-            return False
+            # A wrapped normative reference is a textual continuation,
+            # when the immediately preceding line ends in its explicit prefix
+            # and the code aligns with the observed list text indent.
+            normative_wrap = (
+                saw_marker and x > base + tolerance and close(x, continuation)
+                and re.search(r"\b(?:ГОСТ(?:\s+Р)?|СТО|РД|СП)\s*$", previous_text, re.I)
+                and re.fullmatch(r"\d{3,}(?:[.-]\d+)+[.;]?", line_text)
+            )
+            if not normative_wrap:
+                return False
         if marker and x <= base + 6 * height:
             # Numbered lists can include a repeated numbering prefix.
             continuation = [base, x]
@@ -547,6 +557,7 @@ def _indented_native_flow(lines):
             saw_marker = True
         elif not close(x, continuation):
             break
+        previous_text = line_text
     else:
         if saw_marker:
             return True
@@ -674,14 +685,25 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                 native = list(_split_native_numbered_blocks(page, native))
                 body = [(text, box) for text, box in native if not furniture(text, box)]
                 boxes = sorted((box for _, box in body), key=lambda box: box[1])
-                separated = all(current[1] >= previous[3] - 1
-                                for previous, current in zip(boxes, boxes[1:]))
-                # Parallel blocks and real body drawings can encode a grid;
-                # in that case retain the page-wide safety barrier.
-                page_ambiguous = (not separated or bool(page.get_images())
-                                  or any(not _margin_rule(d, page) for d in page.get_drawings()))
+                drawings = [d["rect"] for d in page.get_drawings()
+                            if not _margin_rule(d, page)]
+                # Images retain the conservative page-wide policy. For native
+                # text and drawings use vertical overlap of the actual block.
+                # This also catches separated columns on the same row.
+                def local_ambiguity(box):
+                    if page.get_images() or any(rect.height <= 1 or rect.width <= 1
+                                                for rect in drawings):
+                        # Unclosed rules have no proven enclosed table region.
+                        return True
+                    if any(other != box and min(box[3], other[3]) >
+                           max(box[1], other[1]) + 1 for other in boxes):
+                        return True
+                    return any(rect.y0 <= box[3] + 1 and rect.y1 >= box[1] - 1
+                               for rect in drawings)
+
                 words = page.get_text("words", sort=True)
                 for pos, (content, bbox) in enumerate(native):
+                    block_ambiguous = local_ambiguity(bbox)
                     stripped = content.strip()
                     block_type = "paragraph"
                     is_furniture = furniture(stripped, bbox)
@@ -706,10 +728,10 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                     interior_gap = any(current[0] - previous[2] > 12
                                        for line in lines.values()
                                        for previous, current in zip(line, line[1:]))
-                    if not aligned and not page_ambiguous and separate_lines and not interior_gap:
+                    if not aligned and not block_ambiguous and separate_lines and not interior_gap:
                         ordered_lines = sorted(lines.values(), key=lambda line: min(w[1] for w in line))
                         aligned = _indented_native_flow(ordered_lines)
-                    ambiguous = page_ambiguous or not aligned or not separate_lines or interior_gap
+                    ambiguous = block_ambiguous or not aligned or not separate_lines or interior_gap
                     marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
                     level = None
                     if not is_furniture:
@@ -726,7 +748,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                         # A proven multiline heading can be centered or
                         # indented. Its alignment is not table geometry.
                         # Preserve real grid/column/image uncertainty.
-                        if not page_ambiguous and separate_lines and not interior_gap:
+                        if not block_ambiguous and separate_lines and not interior_gap:
                             marker = None
                         sections[level] = stripped
                         for other in list(sections):
