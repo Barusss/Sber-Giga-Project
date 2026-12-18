@@ -1,10 +1,14 @@
 """Benchmark metrics: task success, link comparison, tool calling, latency."""
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+
+from app.requirements.compact_payload import LocalIds
 
 from .replay import ReplayOutcome
 from .schema import ExpectedResult
+from .tool_calls import normalize_expected_call, normalize_tool_call
 
 
 @dataclass(frozen=True)
@@ -46,4 +50,75 @@ def task_success(outcome: ReplayOutcome, comparison: LinkComparison) -> bool:
         outcome.execution_error is None
         and outcome.structural_valid
         and comparison.link_match
+    )
+
+
+@dataclass(frozen=True)
+class ToolCallStats:
+    requested_calls: int
+    expected_calls: int
+    valid_calls: int
+    executed_calls: int
+    execution_successes: int
+    matched_any_calls: int
+    successful_matching_calls: int
+    unexpected_calls: int
+    missing_expected_calls: int
+    call_validity_percent: float | None
+    execution_rate_percent: float | None
+    tool_accuracy_percent: float | None
+
+
+def _percent(numerator: int, denominator: int) -> float | None:
+    if denominator == 0:
+        return None
+    return round(100 * numerator / denominator, 2)
+
+
+def evaluate_tool_calls(
+    outcome: ReplayOutcome,
+    expected: ExpectedResult,
+    ids: LocalIds,
+) -> ToolCallStats:
+    requested_calls = outcome.requested_calls
+    expected_calls = len(expected.tools)
+    valid_calls = outcome.valid_wrapper_calls
+    executed_calls = len(outcome.tool_reports)
+    execution_successes = sum(
+        1 for report in outcome.tool_reports
+        if isinstance(report, dict) and report.get("success") is True
+    )
+    remaining_expected = Counter(normalize_expected_call(tool) for tool in expected.tools)
+    matched_any_calls = 0
+    successful_matching_calls = 0
+    for index, call in enumerate(outcome.actual_tool_calls):
+        function = call.get("function") if isinstance(call, dict) else None
+        if not isinstance(function, dict):
+            continue
+        signature = normalize_tool_call(
+            function.get("name"),
+            function.get("arguments"),
+            id_map=ids.reverse,
+        )
+        if signature is None or remaining_expected[signature] <= 0:
+            continue
+        remaining_expected[signature] -= 1
+        matched_any_calls += 1
+        if index < len(outcome.tool_reports):
+            report = outcome.tool_reports[index]
+            if isinstance(report, dict) and report.get("success") is True:
+                successful_matching_calls += 1
+    return ToolCallStats(
+        requested_calls=requested_calls,
+        expected_calls=expected_calls,
+        valid_calls=valid_calls,
+        executed_calls=executed_calls,
+        execution_successes=execution_successes,
+        matched_any_calls=matched_any_calls,
+        successful_matching_calls=successful_matching_calls,
+        unexpected_calls=requested_calls - matched_any_calls,
+        missing_expected_calls=expected_calls - matched_any_calls,
+        call_validity_percent=_percent(valid_calls, requested_calls),
+        execution_rate_percent=_percent(execution_successes, requested_calls),
+        tool_accuracy_percent=_percent(successful_matching_calls, expected_calls),
     )
