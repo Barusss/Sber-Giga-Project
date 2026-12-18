@@ -201,3 +201,41 @@ def test_parse_dataset_parses_expected_tools():
     tool = parsed.cases[0].expected.tools[0]
     assert tool.name == "verify_params"
     assert tool.arguments == {"atom_id": "A1", "requirement_ids": ["R1"]}
+
+
+@pytest.mark.parametrize("expected, fragment", [
+    ({"tools": []}, "expected.links"),
+    (raw_expected(links="bad"), "expected.links"),
+    (raw_expected(links=["bad"]), "expected.links"),
+    (raw_expected(links=[{"atom_id": "", "requirement_id": "R1", "relation": "supports"}]), "atom_id"),
+    (raw_expected(links=[{"atom_id": "A1", "requirement_id": 5, "relation": "supports"}]), "requirement_id"),
+    (raw_expected(links=[{"atom_id": "A1", "requirement_id": "R1", "relation": ""}]), "relation"),
+    (raw_expected(links=[{"atom_id": "A1", "requirement_id": "R1", "relation": "unknown"}]), "relation"),
+    (raw_expected(links=[{"atom_id": "A1", "requirement_id": "R1"}]), "expected.links"),
+    (raw_expected(forbidden_links="bad"), "expected.forbidden_links"),
+    (raw_expected(forbidden_links=["bad"]), "expected.forbidden_links"),
+    (raw_expected(link_mode="other"), "link_mode"),
+    (raw_expected(
+        links=[{"atom_id": "A1", "requirement_id": "R1", "relation": "supports"}],
+        forbidden_links=[{"atom_id": "A1", "requirement_id": "R1", "relation": "supports"}],
+    ), "forbidden_links"),
+])
+def test_parse_dataset_rejects_invalid_expected_links(expected, fragment):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(raw_case(expected=expected)))
+    assert fragment in str(exc.value)
+
+
+def test_parse_dataset_parses_expected_links_and_defaults():
+    expected = {
+        "tools": [],
+        "links": [{"atom_id": "A1", "requirement_id": "R1", "relation": "supports"}],
+    }
+    parsed = parse_dataset(raw_dataset(raw_case(expected=expected)))
+    exp = parsed.cases[0].expected
+    assert exp.links == [ExpectedLink(atom_id="A1", requirement_id="R1", relation="supports")]
+    assert exp.forbidden_links == []
+    assert exp.link_mode == "exact"
+
+    subset = parse_dataset(raw_dataset(raw_case(expected={**expected, "link_mode": "subset"})))
+    assert subset.cases[0].expected.link_mode == "subset"

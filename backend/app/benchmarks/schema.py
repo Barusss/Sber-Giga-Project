@@ -92,18 +92,63 @@ def _parse_expected_tools(raw_tools: object, case_id: str) -> list[ExpectedToolC
     return tools
 
 
+def _parse_link_list(value: object, field: str, case_id: str) -> list[ExpectedLink]:
+    if not isinstance(value, list):
+        raise BenchmarkDatasetError(f"case {case_id}: expected.{field} must be a list")
+    links = []
+    for index, item in enumerate(value):
+        if not isinstance(item, dict) or set(item) != {"atom_id", "requirement_id", "relation"}:
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.{field}[{index}] must contain "
+                "atom_id, requirement_id and relation",
+            )
+        atom_id = item["atom_id"]
+        requirement_id = item["requirement_id"]
+        relation = item["relation"]
+        if not isinstance(atom_id, str) or not atom_id.strip():
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.{field}[{index}].atom_id must be a non-empty string",
+            )
+        if not isinstance(requirement_id, str) or not requirement_id.strip():
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.{field}[{index}].requirement_id must be a non-empty string",
+            )
+        if not isinstance(relation, str) or relation not in RELATIONS:
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.{field}[{index}].relation is not supported",
+            )
+        links.append(ExpectedLink(
+            atom_id=atom_id.strip(),
+            requirement_id=requirement_id.strip(),
+            relation=relation,
+        ))
+    return links
+
+
 def _parse_expected(raw: dict, case_id: str) -> ExpectedResult:
     expected = raw.get("expected")
     if not isinstance(expected, dict):
         raise BenchmarkDatasetError(f"case {case_id}: expected must be an object")
     tools = _parse_expected_tools(expected.get("tools"), case_id)
-    for field in ("links", "forbidden_links"):
-        if field in expected and not isinstance(expected[field], list):
-            raise BenchmarkDatasetError(f"case {case_id}: expected.{field} must be a list")
+    links = _parse_link_list(expected.get("links"), "links", case_id)
+    forbidden = _parse_link_list(expected.get("forbidden_links", []), "forbidden_links", case_id)
     link_mode = expected.get("link_mode", "exact")
-    if not isinstance(link_mode, str):
-        raise BenchmarkDatasetError(f"case {case_id}: expected.link_mode must be a string")
-    return ExpectedResult(tools=tools, links=[], link_mode=link_mode)
+    if not isinstance(link_mode, str) or link_mode not in LINK_MODES:
+        raise BenchmarkDatasetError(
+            f"case {case_id}: expected.link_mode must be one of exact, subset",
+        )
+    links_set = {(link.atom_id, link.requirement_id, link.relation) for link in links}
+    forbidden_set = {(link.atom_id, link.requirement_id, link.relation) for link in forbidden}
+    if links_set & forbidden_set:
+        raise BenchmarkDatasetError(
+            f"case {case_id}: expected.forbidden_links cannot overlap expected.links",
+        )
+    return ExpectedResult(
+        tools=tools,
+        links=links,
+        forbidden_links=forbidden,
+        link_mode=link_mode,
+    )
 
 
 def _parse_responses(raw: dict, case_id: str) -> list[dict]:
