@@ -4,10 +4,14 @@ import json
 import pytest
 
 from app.benchmarks.replay import reconstruct_packet
+from app.benchmarks.schema import ExpectedToolCall
 from app.benchmarks.tool_calls import (
     MAX_TOOL_CALLS,
     ToolCallBatch,
     execute_tool_calls,
+    normalize_expected_call,
+    normalize_tool_arguments,
+    normalize_tool_call,
     validate_tool_calls,
 )
 from benchmark_fixtures import make_payload
@@ -146,3 +150,54 @@ def test_execute_tool_calls_reports_tool_errors_in_call_order():
         "unknown_atom",
         "candidate_outside_atom_scope",
     ]
+
+
+def test_normalize_tool_arguments_ignores_key_and_requirement_order():
+    first = normalize_tool_arguments({
+        "requirement_ids": ["R2", "R1"],
+        "atom_id": "A1",
+        "nested": {"b": 2, "a": 1},
+    })
+    second = normalize_tool_arguments({
+        "nested": {"a": 1, "b": 2},
+        "atom_id": "A1",
+        "requirement_ids": ["R1", "R2"],
+    })
+    assert first == second
+    assert first["requirement_ids"] == ["R1", "R2"]
+
+
+def test_normalize_tool_call_maps_actual_local_aliases():
+    assert normalize_tool_call(
+        "verify_params",
+        '{"atom_id":"i1","requirement_ids":["i3","i2"]}',
+        id_map={"i1": "A1", "i2": "R1", "i3": "R2"},
+    ) == normalize_tool_call(
+        "verify_params",
+        {"atom_id": "A1", "requirement_ids": ["R1", "R2"]},
+    )
+
+
+def test_normalize_tool_call_keeps_unknown_local_alias_and_rejects_invalid_args():
+    mapped = normalize_tool_call(
+        "verify_params",
+        {"atom_id": "i99", "requirement_ids": ["i1"]},
+        id_map={"i1": "R1"},
+    )
+    expected = normalize_expected_call(ExpectedToolCall(
+        name="verify_params",
+        arguments={"atom_id": "i99", "requirement_ids": ["R1"]},
+    ))
+    assert mapped == expected
+    assert normalize_tool_call("verify_params", "not-json") is None
+    assert normalize_tool_call("verify_params", "[]") is None
+    assert normalize_tool_call("verify_params", None) is None
+    assert normalize_tool_call("verify_params", {"atom_id": "A1"}) != normalize_tool_call(
+        "verify_params",
+        {"atom_id": "A1", "requirement_ids": []},
+    )
+
+
+def test_normalize_tool_call_requires_dict_arguments():
+    with pytest.raises(ValueError):
+        normalize_tool_arguments(["not-a-dict"])
