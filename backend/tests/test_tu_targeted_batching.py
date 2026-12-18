@@ -199,3 +199,11 @@ def test_non_truncation_response_error_stays_fatal():
     result = agent.verify_all([requirement(1)], [atom(i) for i in range(1, 5)])
     assert result.trace_info["model_failure_kind"] == "DeepSeekResponseError"
     assert "invalid JSON" in result.trace_info["model_failure_reason"]
+
+
+def test_gap_ranking_reserves_space_for_later_obligations():
+    from app.requirements.retrieval import diversify_gap_candidates
+    rankings = [[{"clause_id": str(i)} for i in range(10)],
+                [{"clause_id": "later"}, {"clause_id": "0"}]]
+    result = diversify_gap_candidates(rankings, 3)
+    assert [row["clause_id"] for row in result] == ["0", "later", "1"]
