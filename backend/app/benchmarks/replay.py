@@ -166,5 +166,5 @@ def replay_case(case: BenchmarkCase) -> ReplayOutcome:
         tool_reports=tool_reports,
         actual_tool_calls=actual_tool_calls,
         decoded_answer_present=True,
-        answer_error=None,
+        answer_error=None if check.valid else check.error,
     )

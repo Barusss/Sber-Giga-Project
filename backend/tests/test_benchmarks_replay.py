@@ -228,6 +228,21 @@ def test_replay_case_never_opens_network(monkeypatch):
     assert outcome.structural_valid is True
 
 
+def test_replay_case_propagates_answer_check_error():
+    payload = make_payload()
+    answer = json.loads(make_answer_content(payload))
+    answer["links"][0]["links"][0]["znp_quote"] = "нет такого текста"
+    content = local_content(payload, answer=answer)
+    outcome = replay_case(build_case(
+        payload=payload,
+        responses=[{"role": "assistant", "content": content}],
+    ))
+    assert outcome.execution_error is None
+    assert outcome.structural_valid is False
+    assert outcome.answer_error == "invalid_links"
+    assert outcome.actual_links == frozenset()
+
+
 def test_replay_case_broken_payload_returns_outcome():
     broken = BenchmarkCase(
         case_id="broken",

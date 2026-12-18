@@ -9,7 +9,13 @@ import pytest
 from app.benchmarks.metrics import aggregate_results
 from app.benchmarks.runner import run_case, run_dataset
 from app.benchmarks.schema import parse_dataset
-from benchmark_fixtures import make_case, make_dataset, make_local_answer_content, make_payload
+from benchmark_fixtures import (
+    make_answer_content,
+    make_case,
+    make_dataset,
+    make_local_answer_content,
+    make_payload,
+)
 
 
 def build_case(**overrides):
@@ -98,6 +104,21 @@ def test_run_case_rejects_non_positive_repeats():
         run_case(build_case(), latency_repeats=0)
     with pytest.raises(ValueError, match="latency_repeats must be >= 1"):
         run_case(build_case(), latency_repeats=-1)
+
+
+def test_run_case_reports_specific_answer_check_error():
+    payload = make_payload()
+    answer = json.loads(make_answer_content(payload))
+    answer["links"][0]["links"][0]["znp_quote"] = "нет такого текста"
+    content = make_local_answer_content(payload, rows=answer["links"])
+    case = build_case(
+        payload=payload,
+        responses=[{"role": "assistant", "content": content}],
+    )
+    result = run_case(case, latency_repeats=1)
+    assert result["structural_valid"] is False
+    assert result["task_success"] is False
+    assert result["error"] == "invalid_links"
 
 
 def test_run_case_result_shape_matches_contract():
