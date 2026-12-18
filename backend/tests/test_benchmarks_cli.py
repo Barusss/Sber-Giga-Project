@@ -1,7 +1,10 @@
 """CLI tests for offline benchmark runner."""
 import argparse
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import time
 
 import pytest
@@ -138,3 +141,48 @@ def test_main_write_error_returns_one(tmp_path, monkeypatch, capsys):
     assert code == 1
     captured = capsys.readouterr()
     assert "Не удалось записать результат:" in captured.err
+
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+
+
+def run_module(*args):
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"DATABASE_URL", "DEEPSEEK_API_KEY"}
+    }
+    return subprocess.run(
+        [sys.executable, "-m", "app.benchmarks", *args],
+        cwd=BACKEND_DIR,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+    )
+
+
+def test_module_help_exits_zero_and_lists_options():
+    result = run_module("--help")
+    assert result.returncode == 0
+    assert "--dataset" in result.stdout
+    assert "--out" in result.stdout
+    assert "--latency-repeats" in result.stdout
+
+
+def test_module_runs_dataset_subprocess(tmp_path):
+    dataset_path = valid_dataset_path(tmp_path)
+    out_path = tmp_path / "result.json"
+    result = run_module(
+        "--dataset", str(dataset_path),
+        "--out", str(out_path),
+        "--latency-repeats", "1",
+    )
+    assert result.returncode == 0, result.stderr
+    assert out_path.exists()
+    report = json.loads(out_path.read_text(encoding="utf-8"))
+    assert report["case_count"] == 1
+    assert report["latency_repeats"] == 1
+    assert report["task_success"]["total"] == 1
