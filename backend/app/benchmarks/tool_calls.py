@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from app.requirements.matching_tools import MatchingTools
+
 MAX_TOOL_CALLS = 12
 
 
@@ -59,3 +61,12 @@ def _invalid_wrapper(requested: int) -> ToolCallBatch:
         valid_count=0,
         error="invalid_tool_call_wrapper",
     )
+
+
+def execute_tool_calls(tools: MatchingTools, calls: list[dict]) -> list[dict]:
+    reports = []
+    for call in calls:
+        function = call["function"]
+        _, report = tools.execute(function.get("name"), function.get("arguments"))
+        reports.append(report)
+    return reports

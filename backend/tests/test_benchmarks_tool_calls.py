@@ -1,7 +1,16 @@
 """Offline validation and comparison of native tool calls."""
+import json
+
 import pytest
 
-from app.benchmarks.tool_calls import MAX_TOOL_CALLS, ToolCallBatch, validate_tool_calls
+from app.benchmarks.replay import reconstruct_packet
+from app.benchmarks.tool_calls import (
+    MAX_TOOL_CALLS,
+    ToolCallBatch,
+    execute_tool_calls,
+    validate_tool_calls,
+)
+from benchmark_fixtures import make_payload
 
 
 def function_call(call_id="call_1", name="get_candidate_context", arguments='{"atom_id":"i1","requirement_ids":["i2"]}'):
@@ -75,3 +84,65 @@ def test_validate_tool_calls_accepts_valid_wrappers_without_checking_function_pa
     assert batch.valid_calls == calls
     assert batch.valid_count == 2
     assert batch.error is None
+
+
+def local_ids(payload):
+    packet = reconstruct_packet(payload)
+    return packet.ids
+
+
+def local_call(name, *, call_id="call_1", arguments=None, payload=None):
+    ids = local_ids(payload or make_payload())
+    args = arguments
+    if args is None:
+        args = {"atom_id": ids.forward["znp-1"], "requirement_ids": [ids.forward["tu-1"]]}
+    return function_call(call_id, name=name, arguments=json.dumps(args))
+
+
+def test_execute_tool_calls_reports_context_and_verify_params():
+    payload = make_payload()
+    packet = reconstruct_packet(payload)
+    calls = [
+        local_call("get_candidate_context", call_id="call_1", payload=payload),
+        local_call("verify_params", call_id="call_2", payload=payload),
+    ]
+    reports = execute_tool_calls(packet.tools, calls)
+    assert [report["tool"] for report in reports] == ["get_candidate_context", "verify_params"]
+    assert [report["success"] for report in reports] == [True, True]
+    assert reports[0]["atom_id"] == packet.ids.forward["znp-1"]
+    assert reports[0]["requirement_ids"] == [packet.ids.forward["tu-1"]]
+    assert reports[1]["atom_id"] == packet.ids.forward["znp-1"]
+
+
+def test_execute_tool_calls_reports_tool_errors_in_call_order():
+    payload = make_payload()
+    packet = reconstruct_packet(payload)
+    calls = [
+        local_call("unknown_tool", call_id="call_1", payload=payload),
+        function_call("call_2", name="verify_params", arguments="not-json"),
+        local_call(
+            "get_candidate_context",
+            call_id="call_3",
+            arguments={"atom_id": "missing", "requirement_ids": [packet.ids.forward["tu-1"]]},
+            payload=payload,
+        ),
+        local_call(
+            "verify_params",
+            call_id="call_4",
+            arguments={"atom_id": packet.ids.forward["znp-1"], "requirement_ids": [packet.ids.forward["tu-2"]]},
+            payload=payload,
+        ),
+    ]
+    reports = execute_tool_calls(packet.tools, calls)
+    assert [(report["tool"], report["success"]) for report in reports] == [
+        ("unknown_tool", False),
+        ("verify_params", False),
+        ("get_candidate_context", False),
+        ("verify_params", False),
+    ]
+    assert [report.get("error") for report in reports] == [
+        "unknown_tool",
+        "invalid_json_arguments",
+        "unknown_atom",
+        "candidate_outside_atom_scope",
+    ]
