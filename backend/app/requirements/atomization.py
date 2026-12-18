@@ -7,7 +7,8 @@ from typing import Sequence
 from uuid import NAMESPACE_URL, uuid5
 
 from app.core.models import Fragment
-from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review, OCR_OPERATOR_REVIEW, ocr_operator_requires_review
+from app.documents.parser import (TABLE_REVIEW, requires_pdf_layout_review,
+                                  has_local_pdf_layout_markers, OCR_OPERATOR_REVIEW, ocr_operator_requires_review)
 from app.requirements.extraction import extract_clauses, is_table_header, is_table_description, is_table_caption
 from app.requirements.schemas import AtomSource
 
@@ -106,10 +107,7 @@ def atomize_document(document, fragments, *, merge_numbered_children=True):
     # Propagate it through actual source/context fragments, not to every
     # unrelated clause in a document that happens to contain a table.
     # Legacy extraction without page markers stays fail-closed.
-    localized = document.extraction_version.endswith("+review1") and any(
-        (fragment.container_id or "").startswith(TABLE_REVIEW)
-        for fragment in fragments
-    )
+    localized = has_local_pdf_layout_markers(document, fragments)
     return atomize_fragments(document.id, fragments, pdf_data=data,
                             unverified_pdf=requires_pdf_layout_review(document) and not localized,
                             merge_numbered_children=merge_numbered_children)

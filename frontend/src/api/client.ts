@@ -76,7 +76,7 @@ export type RequirementCheckItem = {
     pipeline?: string
     matches?: Array<{
       atom_id: string; clause_number: string; relation: string; quote: string
-      link_id?: string; proposed_relation?: string; warnings?: string[]
+      link_id?: string; proposed_relation?: string; warnings?: string[]; tu_warnings?: string[]; znp_warnings?: string[]
       scope_consistent?: boolean; model_confidence_available?: boolean
       context_sources?: SourceExcerpt[]
       reasoning?: string; page?: number|null; fragment_id?: string|null; tu_fragment_id?: string|null; tu_page?: number|null

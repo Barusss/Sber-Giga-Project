@@ -43,6 +43,13 @@ def requires_pdf_layout_review(document):
             and not document.extraction_version.endswith("+flow1"))
 
 
+def has_local_pdf_layout_markers(document, fragments):
+    return document.extraction_version.endswith("+review1") and any(
+        (fragment.container_id or "").startswith(TABLE_REVIEW)
+        for fragment in fragments
+    )
+
+
 @dataclass(frozen=True)
 class ExtractedBlock:
     page: int
@@ -489,6 +496,72 @@ def _split_native_numbered_blocks(page, native):
                 yield part, [round(float(x), 2) for x in bounds]
 
 
+# Explicit list markers, unlike bare numbers in a detached column.
+_FLOW_MARKER = re.compile(r"(?:[-—–•●▪◦]|\d{1,3}(?:\.\d{1,3})*[.)]|[а-яa-z][.)])\s+", re.I)
+
+
+def _indented_native_flow(lines):
+    """Prove common paragraph/list indentation using actual word positions.
+
+    Only called for non-overlapping lines on a page without competing blocks,
+    images or body drawings, and without large intra-line word gaps.
+    A continuation must align with an observed list marker or its text;
+    unexplained offsets still require review.
+    """
+    if len(lines) < 2:
+        return False
+    ordered = [sorted(line, key=lambda word: word[0]) for line in lines]
+    base = min(line[0][0] for line in ordered)
+    starts = [line[0][0] for line in ordered]
+    height = max(word[3] - word[1] for line in ordered for word in line)
+    tolerance = 4
+
+    def close(x, positions):
+        return any(abs(x - position) <= tolerance for position in positions)
+
+    continuation = [base]
+    saw_marker = False
+    for line in ordered:
+        x = line[0][0]
+        words = [word[4] for word in line]
+        line_text = " ".join(words)
+        marker = _FLOW_MARKER.match(line_text)
+        # A detached bare value or value/unit pair may be a table cell
+        # even if it happens to sit on the expected hanging indent.
+        if not marker and re.fullmatch(
+            r"[+−-]?\d[\d\s.,±…%/≤≥<>-]*(?:\s*[а-яa-z°]{1,6})?[.;]?",
+            line_text, re.I,
+        ):
+            return False
+        if marker and x <= base + 6 * height:
+            # Numbered lists can include a repeated numbering prefix.
+            continuation = [base, x]
+            prefix = 0
+            while prefix < len(words):
+                match = _FLOW_MARKER.match(" ".join(words[prefix:]))
+                if not match:
+                    break
+                prefix += len(match.group().split())
+                if prefix < len(line):
+                    continuation.append(line[prefix][0])
+            saw_marker = True
+        elif not close(x, continuation):
+            break
+    else:
+        if saw_marker:
+            return True
+
+    # A conventional first-line paragraph indent, followed by a single
+    # consistent left margin. Require a long, visibly wrapped first line.
+    first = ordered[0]
+    return (tolerance < starts[0] - base <= 2.5 * height
+            and all(close(x, [base]) for x in starts[1:])
+            and first[-1][2] - first[0][0] >= 10 * height
+            and not re.search(r"[.!?;:]$", first[-1][4])
+            and not any(_FLOW_MARKER.match(" ".join(word[4] for word in line))
+                        for line in ordered))
+
+
 def _margin_rule(drawing, page):
     # A single horizontal page decoration outside the body does not make
     # ordinary paragraphs into a table. Any other vector geometry remains
@@ -633,6 +706,9 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                     interior_gap = any(current[0] - previous[2] > 12
                                        for line in lines.values()
                                        for previous, current in zip(line, line[1:]))
+                    if not aligned and not page_ambiguous and separate_lines and not interior_gap:
+                        ordered_lines = sorted(lines.values(), key=lambda line: min(w[1] for w in line))
+                        aligned = _indented_native_flow(ordered_lines)
                     ambiguous = page_ambiguous or not aligned or not separate_lines or interior_gap
                     marker = f"{TABLE_REVIEW}:{page_idx}" if ambiguous and not is_furniture else None
                     level = None

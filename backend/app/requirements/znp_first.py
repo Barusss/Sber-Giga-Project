@@ -35,7 +35,7 @@ from app.requirements.grouped_matching import (
 from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
 from app.requirements.extraction import is_table_metadata
 from app.requirements.tools import (
-    _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison,
+    _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison, excitation_mode_opposition,
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
@@ -1582,6 +1582,13 @@ class ZnPFirstAgent:
                           for row in coverage_results[requirement.id])
             candidates = (conflict_candidates(requirement, search_clauses)
                           if covered and links.get(requirement.id) else [])
+            if not covered:
+                # An explicit opposite qualitative specification needs review
+                # even if Coverage selected no safe supporting evidence.
+                opposite = [atom for atom in search_clauses
+                            if excitation_mode_opposition(requirement.text, atom.text)]
+                candidates = [row for row in conflict_candidates(requirement, opposite)
+                              if row.get("qualitative_opposition")]
             signaled = {aid for rid, aid in self._conflict_signals if rid == requirement.id}
             existing = {row["atom_id"]: row for row in candidates}
             # Audit even a rejected proposal if its pair was authorized.

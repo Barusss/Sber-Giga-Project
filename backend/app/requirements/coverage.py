@@ -668,7 +668,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     """
     from app.requirements.tools import (
         _content_tokens, tool_verify_engineering_params,
-        equipment_type_comparison,
+        equipment_type_comparison, excitation_mode_opposition,
     )
     tu_ids = _object_ids(requirement.text)
     tu_words = _content_tokens(requirement.text)
@@ -689,21 +689,22 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
             requirement.text, atom.text
         ):
             continue
+        qualitative_opposition = excitation_mode_opposition(requirement.text, atom.text)
         other_ids = _object_ids(atom.text)
         shared_ids = tu_ids & other_ids
         # A model/type value is not the identity of the object whose type is
         # prescribed. Explicit different type values are a conflict candidate.
         explicit_type_conflict = equipment_type_comparison(requirement.text, atom.text) == "mismatch"
-        if not explicit_type_conflict:
+        if not explicit_type_conflict and not qualitative_opposition:
             if tu_ids and not shared_ids:
                 continue
             if not tu_ids and other_ids:
                 continue
         shared_words = (tu_words & _content_tokens(atom.text)) - generic
-        if not explicit_type_conflict and not shared_ids and len(shared_words) < 2:
+        if not explicit_type_conflict and not qualitative_opposition and not shared_ids and len(shared_words) < 2:
             continue
         diff = tool_verify_engineering_params(requirement.text, atom.text)
-        if ("mismatch" not in diff["mismatch_types"]
+        if (not qualitative_opposition and "mismatch" not in diff["mismatch_types"]
                 and not deontic.search(requirement.text)
                 and not deontic.search(atom.text)):
             continue
@@ -714,6 +715,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
             "text": atom.text,
             "clause_number": atom.clause_number,
             "mismatches": diff["mismatches"],
+            **({"qualitative_opposition": True} if qualitative_opposition else {}),
             "shared_subject_tokens": len(shared_words),
             "object_ids": list(shared_ids),
             "sources": getattr(atom, "sources", ()) or (),
@@ -763,7 +765,7 @@ def assess_conflicts(
     batch_size: int = 8, fragments=None, range_documents=None,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
-    from app.requirements.tools import tool_verify_engineering_params
+    from app.requirements.tools import tool_verify_engineering_params, excitation_mode_opposition
 
     confirmed = []
     uncertain = []
@@ -875,7 +877,8 @@ def assess_conflicts(
                     or parameter_scope_disjoint(tu_scope, znp_scope)
                     or operating_mode_conflict(tu_quote, znp_quote)
                     or operating_mode_conflict(tu_scope, znp_scope)
-                    or (numeric_evidence and quote_params["comparison_status"] != "mismatch")):
+                    or (numeric_evidence and quote_params["comparison_status"] != "mismatch"
+                        and not excitation_mode_opposition(tu_quote, znp_quote))):
                 uncertain.append(key)
                 continue
             confirmed.append({
@@ -894,6 +897,10 @@ def assess_conflicts(
             if key in by_id and key not in seen:
                 uncertain.append(key)
                 seen.add(key)
-        # Do not equate omission from an LLM response with confirmed safety:
-        # explicit empty conflicts + empty uncertain means candidates cleared.
+        # Explicit opposite modes must remain visible for review until an
+        # actual contradiction is grounded. An omitted answer is insufficient
+        # to clear this local signal (the object still requires verification).
+        unresolved_modes = {row["atom_id"] for row in batch if row.get("qualitative_opposition")}
+        unresolved_modes.difference_update(row["atom_id"] for row in confirmed)
+        uncertain.extend(unresolved_modes)
     return confirmed, sorted(set(uncertain)), calls, errors

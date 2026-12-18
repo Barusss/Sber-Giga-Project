@@ -26,6 +26,17 @@ export const warningLabel = (value:string) => warningLabels[value] || 'Нужн�
 export const relationLabel = (relation:string) => relation === 'supports'
   ? 'Подтверждает условие ТУ' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичное подтверждение'
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
+function sourceWarningLabel(value:string, matches:Match[]) {
+  if(value !== 'table_structure_unverified') return warningLabel(value)
+  const sides = [
+    matches.some(match => match.tu_warnings?.includes(value)) ? 'ТУ' : '',
+    matches.some(match => match.znp_warnings?.includes(value)) ? 'ЗнП' : '',
+  ].filter(Boolean)
+  return sides.length
+    ? 'Проверить структуру источника или его контекста ('+sides.join(', ')+')'
+    : warningLabel(value)
+}
+
 function Sources({sources, label, documentId}: {sources?:SourceExcerpt[];label:string;documentId?:string}) {
   if (!sources?.length) return null
   return <details className="workspace-evidence-details">
@@ -54,7 +65,7 @@ function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Ma
     </div>
     {match.reasoning && <p><strong>Объяснение ИИ:</strong> {match.reasoning}</p>}
     {resolvedConditions.length > 0 && <p className="muted">Доказательство принято для {resolvedConditions.length} условий ТУ.</p>}
-    {!!warnings.length && <p className="pilot-caution">{warnings.map(warningLabel).join(' · ')}</p>}
+    {!!warnings.length && <p className="pilot-caution">{warnings.map(w => sourceWarningLabel(w,[match])).join(' · ')}</p>}
     {!resolvedConditions.length && !!match.param_check?.mismatches?.length && <p className="pilot-caution">{match.param_check.mismatches.join('; ')}</p>}
     <details className="workspace-evidence-details">
       <summary>Полный текст документов и подробности проверки</summary>
@@ -146,7 +157,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           <p><SourceText target={{...tuTarget,quote:condition.text}}/></p>
           {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла подтверждение условия' : 'не подтвердила условие или совпадение объекта'}.</small>}
-          {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(warningLabel).join(' · ')}</p>}
+          {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(w => sourceWarningLabel(w, matches.filter(m => condition.evidence_ids?.includes(m.link_id || '')))).join(' · ')}</p>}
           {!!condition.obligation_param_check?.mismatches?.length && <p className="pilot-caution">{condition.obligation_param_check.mismatches.join('; ')}</p>}
           {condition.scope_resolved_by_model && <small>Применимость условия проверена по контексту.</small>}
           {condition.obligation_scope_uncertain && !condition.selected_blocking_warnings?.length && <p className="pilot-caution">Недостаточно проверенных исходных данных об области действия условия.</p>}

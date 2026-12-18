@@ -60,7 +60,11 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
         warnings = ["context_scope_requires_review", "source_role_requires_review"]
         if ocr_operator_requires_review(fragment):
             warnings.append(OCR_OPERATOR_REVIEW)
-        if layout_unverified:
+        fragment_layout_unverified = (
+            layout_unverified or (fragment.container_id or "").startswith(TABLE_REVIEW)
+            or fragment.extraction_method == "ocr"
+        )
+        if fragment_layout_unverified:
             warnings.append(TABLE_REVIEW)
         atom = DocumentAtom(
             str(uuid5(NAMESPACE_URL, f"source-recovery-v1:{fragment.document_id}:{fragment.id}")),
@@ -68,7 +72,8 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
             fragment.section_path, (source,), (), tuple(warnings),
         )
         payload = None
-        if row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS and not layout_unverified:
+        if (row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS
+                and not fragment_layout_unverified and not text.isdecimal()):
             neighbors = [
                 {"fragment_id": f.id, "text": f.text, "block_type": f.block_type,
                  "section_path": f.section_path}

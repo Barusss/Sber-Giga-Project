@@ -1607,10 +1607,33 @@ def _bound_satisfied(requirement, value):
 _IP_CODE_RE = re.compile(r"(?<!\w)IP\s*([0-6X][0-9X](?:[A-D])?(?:[HMSW])?)(?!\w|[.,]\d)", re.I)
 
 
+_EXCITATION_MODE = re.compile(
+    r"\b(?:АРВ|автоматическ\w*\s+регулятор\w*\s+возбуждени\w*)\s+"
+    r"(?:(сильн\w*|слаб\w*)\s+действи\w*|(СД)\b)", re.I,
+)
+
+
+def excitation_modes(text: str) -> set[str]:
+    """Explicit excitation regulator type (including the designation АРВ СД)."""
+    return {"strong" if short or mode.casefold().startswith("сильн") else "weak"
+            for mode, short in _EXCITATION_MODE.findall(text)}
+
+
+def excitation_mode_opposition(required: str, stated: str) -> bool:
+    modes = excitation_modes(required)
+    return len(modes) == 1 and bool(excitation_modes(stated) - modes)
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     mismatches: list[str] = []
     mismatch_types: list[str] = []
+    required_modes = excitation_modes(tu_text)
+    stated_modes = excitation_modes(znp_text)
+    if len(required_modes) == 1 and (required_modes != stated_modes):
+        mismatches.append("Тип АРВ по характеру действия не подтверждён выбранной цитатой")
+        mismatch_types.append("qualitative_mode_mismatch" if stated_modes - required_modes
+                              else "qualitative_mode_missing")
     unbound_table_values = _unbound_table_numbers(tu_text)
     if unbound_table_values:
         mismatches.append("Числовые ячейки таблицы не привязаны к проверенным единицам и столбцам")

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review
+from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review, has_local_pdf_layout_markers
 from app.core.models import (
     Chunk,
     Document,
@@ -716,9 +716,11 @@ def analyze_project_requirements(
     fragments_by_id.update({fragment.id: fragment for fragment in tu_fragments})
     candidates = [
         *source_candidates(tu_fragments, tu_coverage, side="tu",
-                           layout_unverified=requires_pdf_layout_review(tu_doc)),
+                           layout_unverified=requires_pdf_layout_review(tu_doc)
+                           and not has_local_pdf_layout_markers(tu_doc, tu_fragments)),
         *source_candidates(znp_fragments, source_coverage, side="znp",
-                           layout_unverified=requires_pdf_layout_review(znp_doc)),
+                           layout_unverified=requires_pdf_layout_review(znp_doc)
+                           and not has_local_pdf_layout_markers(znp_doc, znp_fragments)),
     ]
     recovery_limit = (config.requirements_llm_source_recovery_calls
                       if config.requirements_source_recovery_enabled else 0)
