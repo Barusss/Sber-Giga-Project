@@ -33,3 +33,22 @@ def reconstruct_packet(payload: dict) -> ReplayPacket:
     except Exception as exc:
         raise ReplayError("packet_roundtrip_mismatch") from exc
     return ReplayPacket(encoded=encoded, ids=ids, tools=tools)
+
+
+def parse_final_answer(
+    responses: list[dict],
+    ids: LocalIds,
+) -> tuple[dict | None, str | None]:
+    if not responses:
+        return None, "missing_final_content"
+    final = responses[-1]
+    content = final.get("content") if isinstance(final, dict) else None
+    if not isinstance(content, str):
+        return None, "missing_final_content"
+    try:
+        parsed = json.loads(content)
+    except (TypeError, ValueError):
+        return None, "invalid_final_json"
+    if not isinstance(parsed, dict):
+        return None, "final_not_object"
+    return ids.decode(parsed), None
