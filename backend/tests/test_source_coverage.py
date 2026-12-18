@@ -798,3 +798,147 @@ def test_unnumbered_technical_paragraph_after_table_caption_is_preserved(conserv
     if conservative:
         ledger = source_coverage_ledger(fragments, atomize_fragments("doc", fragments))
         assert next(row for row in ledger["records"] if row["fragment_id"] == "requirement")["role"] == "atom_source"
+
+def test_wrapped_native_prose_is_not_an_unverified_table():
+    import fitz
+    from app.documents.parser import pdf_layout_version
+
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((40, 50), "1. A wrapped engineering requirement.\nThe second line belongs to the same text block.")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert any("\n" in block.text for block in blocks)
+    assert all(block.container_id is None for block in blocks)
+    assert pdf_layout_version("text-v3", blocks) == "text-v3+flow1"
+
+
+def test_pdf_warning_does_not_spread_to_unrelated_verified_source(tmp_path):
+    from types import SimpleNamespace
+    from app.requirements.atomization import atomize_document
+
+    clean = fragment("clean", 0, "1.1. Предусмотреть защиту 10 кВ.")
+    ambiguous = fragment("ambiguous", 0, "2.1. Предусмотреть мощность 7 МВА.",
+                         section_path="Раздел 2")
+    ambiguous.page = 2
+    ambiguous.container_id = "table_structure_unverified:2"
+    document = SimpleNamespace(id="doc", filename="mixed.pdf",
+                               stored_path=str(tmp_path / "mixed.pdf"),
+                               extraction_version="text-v3+review1")
+    rows = atomize_document(document, [clean, ambiguous])
+    by_id = {s.fragment_id: row for row in rows for s in row.sources}
+    assert "table_structure_unverified" not in by_id["clean"].warnings
+    assert "table_structure_unverified" in by_id["ambiguous"].warnings
+    document.extraction_version = "text-v3"
+    assert all("table_structure_unverified" in row.warnings
+               for row in atomize_document(document, [clean, ambiguous]))
+
+def test_native_pdf_numbered_lines_split_without_losing_literal_text():
+    import fitz
+    pdf = fitz.open()
+    page = pdf.new_page()
+    content = "1.1. Install the transformer.\n1.2. Install the circuit breaker.\nKeep the original condition."
+    page.insert_text((40, 70), content)
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert len(blocks) == 2
+    assert "\n".join(b.text for b in blocks) == content
+    assert blocks[0].bbox[3] <= blocks[1].bbox[1]
+    assert all(b.container_id is None for b in blocks)
+
+
+def test_margin_decoration_does_not_poison_plain_prose_but_body_grid_does():
+    import fitz
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((40, 100), "1.1. Install a transformer with 10 MVA.")
+    page.draw_line((40, 30), (500, 30))
+    page.draw_line((40, 810), (500, 810))
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert all(b.container_id is None for b in blocks)
+    page.draw_line((40, 150), (500, 150))
+    assert all(b.container_id for b in extract_blocks(pdf.tobytes(), ".pdf"))
+
+
+def test_repeated_page_headers_are_retained_as_furniture_not_obligations():
+    import fitz
+    pdf = fitz.open()
+    for i in range(3):
+        page = pdf.new_page()
+        page.insert_text((40, 25), "Engineering design documentation")
+        page.insert_text((40, 100), f"1.{i+1}. Install the corresponding device.")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert sum(b.block_type == "page_furniture" for b in blocks) == 3
+    assert sum("Install" in b.text for b in blocks if b.block_type != "page_furniture") == 3
+
+
+def test_separate_numbered_tu_children_preserve_original_source_and_parent_scope():
+    heading = fragment("h", 0, "1. Оборудование", block_type="heading")
+    parent = fragment("parent", 1, "1.1. Только при наличии резервного питания.")
+    child = fragment("child", 2, "1.1.1. Установить трансформатор 10 МВА.")
+    rows = atomize_fragments("doc", [heading, parent, child],
+                             merge_numbered_children=False)
+    assert len(rows) == 2
+    assert rows[1].text == child.text
+    assert any(s.fragment_id == parent.id for s in rows[1].context_sources)
+    assert "context_scope_requires_review" in rows[1].warnings
+
+def test_repeated_source_page_furniture_never_becomes_parent():
+    import fitz
+    pdf = fitz.open()
+    for i in range(3):
+        page = pdf.new_page()
+        page.insert_text((40, 100), f"1.{i+1}. Install a circuit breaker.")
+        # ASCII pagination is sufficient to exercise the repeated margin
+        # proof independently of fonts and Russian text extraction.
+        page.insert_text((40, 800), f"{i+8} / 34\n{i+1} / 20")
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert sum(b.block_type == "page_furniture" for b in blocks) == 3
+    assert sum(b.block_type != "page_furniture" for b in blocks) == 3
+
+
+def test_wrapped_root_heading_requires_explicit_child():
+    from app.documents.parser import _numbered_heading_before_child
+    assert _numbered_heading_before_child(
+        "6. Требования к релейной защите и\nпротивоаварийному управлению",
+        "6.1. Общие требования",
+    ) == 1
+    assert _numbered_heading_before_child(
+        "6. Требования к релейной защите и\nпротивоаварийному управлению",
+        "5.1. Общие требования",
+    ) is None
+    assert _numbered_heading_before_child(
+        "6. Предусмотреть защиту и\nрезервное питание",
+        "6.1. Установить выключатель.",
+    ) is None
+
+
+@pytest.mark.parametrize("side", ["tu", "znp"])
+def test_unrelated_source_gap_preserves_independent_verified_requirement(side):
+    from app.requirements.schemas import ZNPClause
+    source = fragment("verified", 0, "1.1. Установить защиту 10 кВ.")
+    gap = fragment("gap", 1, "Окраска фасада белая.")
+    atom = atomize_fragments("doc", [source])[0]
+    ledger = source_coverage_ledger([source, gap], [atom], side=side)
+    assert ledger["unclassified_fragment_ids"] == ["gap"]
+    tu = TURequirement(id="t", clause_number="1", category=RequirementCategory.other,
+                       text=source.text, sources=[asdict(atom.sources[0])])
+    zn = ZNPClause(id="z", clause_number="1", text=source.text,
+                   sources=[asdict(atom.sources[0])])
+    valid = RequirementCheckItem(id="valid", requirement=tu, matched_clause=zn,
+                                 status=RequirementStatus.fulfilled,
+                                 automatic_status=RequirementStatus.fulfilled,
+                                 confidence_score=.95, reasoning="Проверено")
+    dependent = valid.model_copy(deep=True)
+    dependent.id = "dependent"
+    affected = dependent.requirement if side == "tu" else dependent.matched_clause
+    affected.context_sources = [{"fragment_id": "gap", "text": gap.text}]
+    response = CheckRequirementsResponse(checked_requirements=[valid, dependent], stats={})
+    apply_source_coverage_guard(response, ledger, side=side)
+    assert valid.status == RequirementStatus.fulfilled
+    assert valid.confidence_score == .95
+    assert valid.reasoning == "Проверено"
+    assert dependent.status == RequirementStatus.needs_review
+    assert response.stats["fulfilled"] == 1
+    assert response.trace_info["degraded"]
+    key = "source_coverage" if side == "znp" else "tu_source_coverage"
+    assert response.trace_info[key]["complete"] is False
+    assert response.trace_info[key]["downgraded_fulfilled"] == 1

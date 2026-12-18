@@ -29,9 +29,13 @@ def build_requirements_report(db: Session, project_id: str, tu_document_id: str 
     response = load_project_requirements(db, project_id, tu_document_id, znp_document_id)
     entries = [item.model_dump(mode="json") for item in response.checked_requirements]
     partial = next((
-        item["validation_details"]["partial_result"] for item in entries
-        if (item.get("validation_details") or {}).get("partial_result")
+        (item.get("validation_details") or {})["comparison_partial_result"]
+        for item in entries
+        if (item.get("validation_details") or {}).get("comparison_partial_result")
     ), None)
+    if partial is None:  # Historical results predating local diagnostics.
+        partial = next((item["validation_details"]["partial_result"] for item in entries
+                        if (item.get("validation_details") or {}).get("partial_result")), None)
     snapshot = db.scalar(select(ComparisonRun).join(ComparisonPair).where(
         ComparisonPair.project_id == project_id,
         ComparisonPair.tu_document_id == tu_document_id,

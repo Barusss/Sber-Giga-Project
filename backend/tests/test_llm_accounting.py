@@ -84,7 +84,7 @@ def test_full_pair_phase_budget_does_not_stop_at_small_document_defaults():
     assert ledger.attempted["coverage"] == 66
     assert ledger.phase_limits["matching"] == 1600
     assert ledger.phase_limits["coverage"] == 656
-    assert ledger.phase_limits["contradictions"] == 352
+    assert ledger.phase_limits["contradictions"] is None
     assert ledger.phase_limits["targeted"] is None
     for _ in range(36):
         ledger.complete_json(system_prompt="", user_prompt='{"phase":"targeted","tu_requirement":{},"znp_candidates":[]}')
@@ -157,7 +157,7 @@ def test_short_quote_from_original_source_passes_for_composed_atom():
     assert result.checked_requirements[0].method == "llm"
 
 
-def test_repeated_nonexistent_quotes_stop_more_paid_calls():
+def test_repeated_nonexistent_quotes_do_not_disable_later_stages():
     class Invented(Model):
         def complete_json(self, *, system_prompt, user_prompt):
             payload = json.loads(user_prompt)
@@ -177,10 +177,10 @@ def test_repeated_nonexistent_quotes_stop_more_paid_calls():
 
     ai = Invented()
     result = agent(ai).verify_all([req()], [atom(i) for i in range(1, 40)])
-    assert result.trace_info["stopped_due_to_invalid_evidence"] is True
-    assert ai.calls == 12
+    assert result.trace_info["stopped_due_to_invalid_evidence"] is False
+    assert result.trace_info["comparison_stages"]["matching"]["checked"] == 39
     assert result.trace_info["validated_links"] == 0
-    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 12
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 39
     assert result.checked_requirements[0].status.value == "needs_review"
 
 
@@ -261,3 +261,92 @@ def test_targeted_conflict_does_not_repeat_unchanged_coverage():
     assert result.trace_info["comparison_stages"]["targeted"]["validated_links"] == 1
     assert model.coverage_calls == 1
     assert result.checked_requirements[0].status.value == "needs_review"
+
+
+@pytest.mark.parametrize("bad_first", [True, False])
+def test_invalid_proposals_do_not_poison_valid_rows_or_coverage(bad_first):
+    class Mixed(Model):
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            response = super().complete_json(system_prompt=system_prompt, user_prompt=user_prompt)
+            if "znp_atom" in payload and payload["znp_atom"]["id"] == "a1":
+                response["links"] = [
+                    {**response["links"][0], "znp_quote": f"Invented {i}"}
+                    for i in range(21)
+                ]
+            return response
+
+    rows = [atom(1), atom(2)]
+    if not bad_first:
+        rows.reverse()
+    result = agent(Mixed()).verify_all([req()], rows)
+    assert result.trace_info["validated_links"] == 1
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 21
+    assert result.trace_info["comparison_stages"]["coverage"]["checked"] == 1
+    assert result.trace_info["comparison_stages"]["coverage"]["fulfilled"] == 1
+    assert not result.trace_info["stopped_due_to_invalid_evidence"]
+
+@pytest.mark.parametrize("bad", [
+    {"conflicts": [{"atom_id": "foreign"}], "uncertain_ids": ["foreign"]},
+    {"conflicts": [], "uncertain_ids": [[]]},
+    {"conflicts": [], "uncertain_ids": ["a1", "a1"]},
+    {"conflicts": [{"atom_id": "a1"}], "uncertain_ids": ["a1"]},
+])
+def test_invalid_audit_dispositions_never_clear_candidate(monkeypatch, bad):
+    class Unknown(Model):
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            if "candidates" in payload and "requirement" in payload:
+                return bad
+            return super().complete_json(**kwargs)
+
+    monkeypatch.setattr("app.requirements.znp_first.conflict_candidates",
+                        lambda r, atoms: [{"atom_id": a.id, "text": a.text,
+                                           "clause_number": a.clause_number} for a in atoms])
+    result = agent(Unknown()).verify_all([req()], [atom(1)])
+    assert result.checked_requirements[0].status.value != "fulfilled"
+    audit = result.trace_info["comparison_stages"]["contradictions"]
+    assert audit["checked"] == 0 and audit["unreviewed"] == 1 and audit["failed"]
+
+
+def test_rejected_conflict_is_audited_against_original_source():
+    class Mixed(Model):
+        audited = None
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            reply = super().complete_json(**kwargs)
+            if "znp_atom" in payload and payload["znp_atom"]["id"] == "a2":
+                reply["links"][0].update(relation="conflicts", znp_quote="invalid")
+            if "candidates" in payload and "requirement" in payload:
+                self.audited = payload["candidates"]
+                return {"conflicts": [], "uncertain_ids": ["a2"]}
+            return reply
+
+    model = Mixed()
+    result = agent(model).verify_all([req()], [atom(1), atom(2)])
+    assert result.trace_info["rejected_links"]["znp_quote_not_in_atom"] == 1
+    assert model.audited and model.audited[0]["atom_id"] == "a2"
+    assert model.audited[0]["text"] == atom(2).text
+    item = result.checked_requirements[0]
+    assert item.status.value == "needs_review"
+    assert item.validation_details["contradiction_audit"]["signaled_atom_ids"] == ["a2"]
+
+
+@pytest.mark.parametrize("count", [8, 9, 10, 11, 17])
+def test_audit_visits_every_candidate_under_global_budget(monkeypatch, count):
+    class AuditAll(Model):
+        def complete_json(self, **kwargs):
+            payload = json.loads(kwargs["user_prompt"])
+            if "candidates" in payload and "requirement" in payload:
+                return {"conflicts": [], "uncertain_ids": []}
+            return super().complete_json(**kwargs)
+
+    monkeypatch.setattr("app.requirements.znp_first.conflict_candidates",
+                        lambda r, atoms: [{"atom_id": a.id, "text": a.text,
+                                           "clause_number": a.clause_number} for a in atoms])
+    result = agent(AuditAll()).verify_all([req()], [atom(i) for i in range(1, count + 1)])
+    audit = result.checked_requirements[0].validation_details["contradiction_audit"]
+    assert audit["candidates_checked"] == count
+    assert set(audit["checked_atom_ids"]) == {f"a{i}" for i in range(1, count + 1)}
+    assert audit["remaining_atom_ids"] == []
+    assert audit["complete"]

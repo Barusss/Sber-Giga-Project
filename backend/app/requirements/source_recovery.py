@@ -60,7 +60,11 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
         warnings = ["context_scope_requires_review", "source_role_requires_review"]
         if ocr_operator_requires_review(fragment):
             warnings.append(OCR_OPERATOR_REVIEW)
-        if layout_unverified:
+        fragment_layout_unverified = (
+            layout_unverified or (fragment.container_id or "").startswith(TABLE_REVIEW)
+            or fragment.extraction_method == "ocr"
+        )
+        if fragment_layout_unverified:
             warnings.append(TABLE_REVIEW)
         atom = DocumentAtom(
             str(uuid5(NAMESPACE_URL, f"source-recovery-v1:{fragment.document_id}:{fragment.id}")),
@@ -68,7 +72,8 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
             fragment.section_path, (source,), (), tuple(warnings),
         )
         payload = None
-        if row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS and not layout_unverified:
+        if (row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS
+                and not fragment_layout_unverified and not text.isdecimal()):
             neighbors = [
                 {"fragment_id": f.id, "text": f.text, "block_type": f.block_type,
                  "section_path": f.section_path}
@@ -144,14 +149,15 @@ def grouped_recovery_payload(batch):
     return {"phase": "source_recovery", "targets": targets, "neighbor_pool": neighbors}
 
 
-def grouped_recovery_batches(candidates, *, by_section=False):
+def grouped_recovery_batches(candidates, *, by_section=False, config=None):
     from app.core.config import settings
+    config = config if config is not None else settings
 
     def fits(batch):
         data = json.dumps(grouped_recovery_payload(batch), ensure_ascii=False, separators=(",", ":"))
         return (len(GROUP_PROMPT.encode("utf-8")) + len(data.encode("utf-8"))
-                + settings.deepseek_max_tokens + 256 <= settings.requirements_grouped_context_tokens
-                and 100 + 100 * len(batch) <= settings.deepseek_max_tokens)
+                + config.deepseek_max_tokens + 256 <= config.requirements_grouped_context_tokens
+                and 100 + 100 * len(batch) <= config.grouped_output_target)
 
     def pack(group):
         batches = []

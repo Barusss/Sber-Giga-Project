@@ -22,8 +22,17 @@ def project_with_clauses(client, monkeypatch, count=14):
         request = json.loads(user_prompt)
         if "clause_text" in request:
             return {"atoms": []}
-        if "znp_atom" in request:
+        if "znp_atom" in request or "znp_candidates" in request:
             return {"links": [], "search_more": False}
+        if "znp_atoms" in request:
+            return {"links": [{"atom_id": row["id"], "role": "technical",
+                               "role_reason": "Проверено", "links": [], "search_more": False}
+                              for row in request["znp_atoms"]]}
+        if "stage_jobs" in request:
+            return {"results": [{"job_id": row["job_id"], "response":
+                        ({"conflicts": [], "uncertain_ids": []}
+                         if request["phase"] == "contradictions" else {"links": []})}
+                        for row in request["stage_jobs"]]}
         if "candidates" in request:
             return {"conflicts": [], "uncertain_ids": []}
         return {"covered": False, "evidence_ids": [], "object_consistent": False,

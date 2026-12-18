@@ -298,22 +298,56 @@ def source_coverage_summary(ledger: dict) -> dict:
     }
 
 
-def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp",
-                                reviewed_fragment_ids=()) -> None:
-    """Separate local evidence verdicts from structural document completeness.
+def _source_dependencies(item, side, atoms_by_id):
+    """Include every accepted link and its enclosing source/context, not only
+    the representative matched clause shown by the UI."""
+    def ids(obj):
+        if obj is None:
+            return set()
+        return {source.get("fragment_id") for source in
+                (*obj.sources, *obj.context_sources) if source.get("fragment_id")} | (
+                    {obj.fragment_id} if obj.fragment_id else set())
 
-    Unreviewed gaps and explicit incompleteness still block auto-confirmation.
-    A fully model-reviewed role gap is advisory, never proof that the entire
-    document was parsed correctly. Recovered evidence retains local warnings.
-    """
+    if side == "tu":
+        result = ids(item.requirement)
+        if item.tu_fragment_id:
+            result.add(item.tu_fragment_id)
+    else:
+        result = ids(item.matched_clause)
+        if item.znp_fragment_id:
+            result.add(item.znp_fragment_id)
+    details = item.validation_details or {}
+    for link in details.get("matches", []):
+        fid = link.get("tu_fragment_id" if side == "tu" else "fragment_id")
+        if fid:
+            result.add(fid)
+        if side == "znp":
+            atom = atoms_by_id.get(link.get("atom_id")) or {}
+            for source in (*atom.get("sources", []), *atom.get("context_sources", []),
+                           *link.get("context_sources", [])):
+                if source.get("fragment_id"):
+                    result.add(source["fragment_id"])
+    if side == "znp":
+        for part in details.get("items", []):
+            result.update(e["fragment_id"] for e in part.get("evidence", [])
+                          if e.get("fragment_id"))
+    return result
+
+
+def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp",
+                                reviewed_fragment_ids=(), fragments_by_id=None) -> None:
+    """Document completeness is diagnostic. Only local source defects block
+    an otherwise validated verdict. No verdict is promoted by this guard."""
     from app.requirements.schemas import RequirementStatus, requirement_stats
+    from app.requirements.source_recovery import HARD_REASONS
+    from app.requirements.coverage import scope_overlap
 
     if response.trace_info is None:
         response.trace_info = {}
     unknown = ledger is None
     key = "source_coverage" if side == "znp" else "tu_source_coverage"
     label = "ЗнП" if side == "znp" else "ТУ"
-    response.trace_info[key] = (
+    summary = response.trace_info[key] = (
         {"schema": f"{side}-source-coverage-v1", "status": "unknown", "complete": False,
          "unclassified_count": None, "reason": "Source coverage was not calculated"}
         if unknown else source_coverage_summary(ledger)
@@ -321,45 +355,47 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
     if not unknown and ledger["complete"] is True:
         return
     response.trace_info["degraded"] = True
+    unresolved = set() if unknown else set(ledger["unclassified_fragment_ids"])
+    records = {} if unknown else {row["fragment_id"]: row for row in ledger.get("records", ())}
+    hard = {fid for fid, row in records.items()
+            if row["role"] == "unclassified" and row.get("reason") in HARD_REASONS}
+    reviewed = unresolved.intersection(reviewed_fragment_ids) - hard
+    remaining = unresolved - reviewed
     if not unknown:
-        from app.requirements.source_recovery import HARD_REASONS
-        unresolved = set(ledger["unclassified_fragment_ids"])
-        hard = {row["fragment_id"] for row in ledger.get("records", ())
-                if row["role"] == "unclassified" and row.get("reason") in HARD_REASONS}
-        reviewed = unresolved.intersection(reviewed_fragment_ids) - hard
-        remaining = unresolved - reviewed
-        summary = response.trace_info[key]
-        summary["model_reviewed_count"] = len(reviewed)
-        summary["remaining_unreviewed_count"] = len(remaining)
-        summary["remaining_unreviewed_fragment_ids"] = sorted(remaining)
-        if unresolved and not remaining and ledger.get("document_completeness") != "declared_incomplete":
-            summary["verdict_policy"] = "local_evidence_only"
-            summary["downgraded_fulfilled"] = 0
-            for item in response.checked_requirements:
-                if item.status == RequirementStatus.fulfilled:
-                    item.reasoning = ((item.reasoning or "").rstrip() +
-                        f" Локальное подтверждение; полнота {label} структурно не доказана. "
-                        "Неоднозначные роли оценены моделью, требуется проверка документа инженером.").strip()
-            return
-        summary["verdict_policy"] = "unreviewed_sources"
+        summary.update(model_reviewed_count=len(reviewed),
+                       remaining_unreviewed_count=len(remaining),
+                       remaining_unreviewed_fragment_ids=sorted(remaining))
+    summary["verdict_policy"] = "local_evidence_only"
+    atoms_by_id = {row["atom_id"]: row for row in
+                   response.trace_info.get("znp_atom_results", [])}
+    all_reviewed = bool(unresolved and not remaining and
+                        ledger.get("document_completeness") != "declared_incomplete")
+    fragments_by_id = fragments_by_id or {}
     downgraded = 0
     for item in response.checked_requirements:
-        if item.status != RequirementStatus.fulfilled:
+        if item.status != RequirementStatus.fulfilled or item.is_confirmed_by_human:
+            continue
+        dependencies = _source_dependencies(item, side, atoms_by_id)
+        affected = remaining & dependencies
+        # A recovered evidence source with a hard/partial defect must not be
+        # treated as clean merely because another fragment was role-reviewed.
+        for fid in remaining - affected:
+            fragment = fragments_by_id.get(fid)
+            if fragment is not None and scope_overlap(item.requirement.text, fragment.text or ""):
+                affected.add(fid)
+        provenance_missing = not dependencies or not dependencies <= records.keys()
+        if not unknown and not affected and (all_reviewed or not provenance_missing):
             continue
         item.status = RequirementStatus.needs_review
         item.automatic_status = RequirementStatus.needs_review
         item.confidence_score = 0.0
-        suffix = f"Полнота исходного {label} неизвестна: проверка покрытия источников отсутствует." if unknown else (
-            f"Полнота исходного {label} не подтверждена: "
-            f"{ledger['unclassified_count']} фрагментов не классифицированы. "
-            "Автоматическое соответствие отложено до проверки источников."
-        )
-        if not unknown and ledger.get('document_completeness') == 'declared_incomplete':
-            suffix = 'В исходном документе явно указана неполнота/выборка. Автоматическое соответствие требует проверки полного исходного документа.'
+        suffix = (f"Не подтверждены связанные исходные фрагменты {label}."
+                  if affected else f"Не удалось подтвердить происхождение доказательств {label}.")
         item.reasoning = ((item.reasoning or "").rstrip() + " " + suffix).strip()
         details = dict(item.validation_details or {})
         details["source_coverage_incomplete" if side == "znp" else "tu_source_coverage_incomplete"] = True
+        details[f"{key}_affected_fragment_ids"] = sorted(affected)
         item.validation_details = details
         downgraded += 1
-    response.trace_info[key]["downgraded_fulfilled"] = downgraded
+    summary["downgraded_fulfilled"] = downgraded
     response.stats = requirement_stats(item.status for item in response.checked_requirements)

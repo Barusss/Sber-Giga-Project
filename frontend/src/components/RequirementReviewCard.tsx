@@ -26,6 +26,17 @@ export const warningLabel = (value:string) => warningLabels[value] || 'Нужн�
 export const relationLabel = (relation:string) => relation === 'supports'
   ? 'Подтверждает условие ТУ' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичное подтверждение'
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
+function sourceWarningLabel(value:string, matches:Match[]) {
+  if(value !== 'table_structure_unverified') return warningLabel(value)
+  const sides = [
+    matches.some(match => match.tu_warnings?.includes(value)) ? 'ТУ' : '',
+    matches.some(match => match.znp_warnings?.includes(value)) ? 'ЗнП' : '',
+  ].filter(Boolean)
+  return sides.length
+    ? 'Проверить структуру источника или его контекста ('+sides.join(', ')+')'
+    : warningLabel(value)
+}
+
 function Sources({sources, label, documentId}: {sources?:SourceExcerpt[];label:string;documentId?:string}) {
   if (!sources?.length) return null
   return <details className="workspace-evidence-details">
@@ -38,6 +49,10 @@ function Sources({sources, label, documentId}: {sources?:SourceExcerpt[];label:s
 }
 
 function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Match;item:Item;tuId?:string;znpId?:string;selected:boolean;initialOpen?:boolean}) {
+  const resolvedConditions = (item.validation_details?.obligation_coverage || []).filter(c =>
+    c.status === 'fulfilled' && c.checked !== false && c.evidence_ids?.includes(match.link_id || ''))
+  const resolvedScope = resolvedConditions.some(c => c.scope_resolved_by_model === true)
+  const warnings = (match.warnings || []).filter(w => !(resolvedScope && w === 'context_scope_requires_review'))
   return <details className="pilot-match" open={initialOpen}>
     <summary className="pilot-line">
       <strong>ЗнП · {match.clause_number}</strong>
@@ -49,8 +64,9 @@ function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Ma
       <div><h4>Что указано в ЗнП · цитата</h4><blockquote>{match.quote?<SourceText target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}}/>:'Цитата не сохранена'}</blockquote></div>
     </div>
     {match.reasoning && <p><strong>Объяснение ИИ:</strong> {match.reasoning}</p>}
-    {!!match.warnings?.length && <p className="pilot-caution">{match.warnings.map(warningLabel).join(' · ')}</p>}
-    {!!match.param_check?.mismatches?.length && <p className="pilot-caution">{match.param_check.mismatches.join('; ')}</p>}
+    {resolvedConditions.length > 0 && <p className="muted">Доказательство принято для {resolvedConditions.length} условий ТУ.</p>}
+    {!!warnings.length && <p className="pilot-caution">{warnings.map(w => sourceWarningLabel(w,[match])).join(' · ')}</p>}
+    {!resolvedConditions.length && !!match.param_check?.mismatches?.length && <p className="pilot-caution">{match.param_check.mismatches.join('; ')}</p>}
     <details className="workspace-evidence-details">
       <summary>Полный текст документов и подробности проверки</summary>
       <div className="pilot-quote-grid">
@@ -59,6 +75,8 @@ function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Ma
       </div>
       <AnalysisConfidence scope="link" method="llm" score={match.model_confidence_available === false ? null : match.confidence}/>
       {match.proposed_relation && <p>Предложение модели: {relationLabel(match.proposed_relation)}.</p>}
+      {resolvedScope && <p>Область действия проверена моделью при проверке конкретных условий.</p>}
+      {resolvedConditions.length > 0 && !!match.param_check?.mismatches?.length && <p>Диагностика целого пункта ТУ (не результат проверки отдельного условия): {match.param_check.mismatches.join('; ')}</p>}
       {typeof match.search_score === 'number' && <p>Рейтинг поиска: {Math.round(match.search_score*100)}% (не процент соответствия).</p>}
       {match.source_phase && <p>Этап: {match.source_phase === 'targeted' ? 'Дополнительный поиск' : match.source_phase === 'matching' ? 'Основной поиск' : 'Контроль противоречий'}.</p>}
       {match.fragment_id && <small>Источник ЗнП: {match.fragment_id}</small>}
@@ -87,7 +105,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
   const title = isTableRow ? rawTitle.replace(/^\d+\s*\|\s*/,'').replace(/\s*\|\s*/g,' · ') : rawTitle
   const section = item.requirement.section_path?.split(' / ').at(-1)
   const caption = isTableRow ? 'ТУ · строка '+item.requirement.clause_number : 'ТУ · '+item.requirement.clause_number
-  const pending = !item.is_confirmed_by_human || item.status === 'needs_review'
+  const pending = item.status === 'needs_review' || (item.status === 'missing' && !item.is_confirmed_by_human)
   const allCovered = conditions.length > 0 && local === conditions.length
   return <article className={'panel pilot-requirement '+(expanded ? 'expanded' : '')} id={'req-'+item.requirement.id}>
     <button className="pilot-requirement-toggle" type="button" onClick={onToggle} aria-expanded={expanded}>
@@ -118,7 +136,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           <strong>{item.status === 'needs_review' ? 'Что нужно проверить' : 'Автоматический результат'}</strong>
           {allCovered && item.status === 'needs_review' && <p>Модель и алгоритм подтвердили отдельные условия. Итог по всему требованию ещё не установлен.</p>}
           <p>{item.reasoning || 'Откройте доказательства и сопоставьте условия документов.'}</p>
-          {hasSourceBlock && <p>Не все исходные фрагменты проверены. Итог требует уточнения.</p>}
+          {hasSourceBlock && <p>Не подтверждены связанные исходные фрагменты или происхождение доказательств.</p>}
           {item.is_confirmed_by_human && item.human_comment && <p>Комментарий инженера: {item.human_comment}</p>}
         </>}
         {editable && <a className="workspace-link pilot-decision-jump" href={'#decision-'+item.requirement.id} onClick={event => {event.preventDefault();document.getElementById('decision-'+item.requirement.id)?.scrollIntoView({block:'start',behavior:'smooth'})}}>Перейти к решению ↓</a>}
@@ -132,16 +150,17 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       </section>
       {conditions.length > 0 && <section>
         <h4>2. Проверка доказательств — {local} из {conditions.length} условий</h4>
-        <p className="muted">Модель оценивает смысл, алгоритм проверяет цитаты и параметры. Инженер принимает итоговое решение.</p>
+        <p className="muted">Подтверждённые условия не нужно проверять с нуля. Разберите неподтверждённые условия и ограничения итоговой сверки.</p>
         {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
           <div className="pilot-line"><span className={'workspace-status '+(condition.status === 'fulfilled' && condition.checked !== false ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
-            <small>{condition.evidence_ids?.length || 0} цитат для проверки</small></div>
+            <small>{condition.evidence_ids?.length || 0} доказательств</small></div>
           <p><SourceText target={{...tuTarget,quote:condition.text}}/></p>
           {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла подтверждение условия' : 'не подтвердила условие или совпадение объекта'}.</small>}
-          {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(warningLabel).join(' · ')}</p>}
+          {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(w => sourceWarningLabel(w, matches.filter(m => condition.evidence_ids?.includes(m.link_id || '')))).join(' · ')}</p>}
           {!!condition.obligation_param_check?.mismatches?.length && <p className="pilot-caution">{condition.obligation_param_check.mismatches.join('; ')}</p>}
-          {condition.obligation_scope_uncertain && <p className="pilot-caution">Неясно, к какому объекту или ситуации относится условие ТУ.</p>}
+          {condition.scope_resolved_by_model && <small>Применимость условия проверена по контексту.</small>}
+          {condition.obligation_scope_uncertain && !condition.selected_blocking_warnings?.length && <p className="pilot-caution">Недостаточно проверенных исходных данных об области действия условия.</p>}
           {!!condition.evidence_ids?.length && <details className="workspace-evidence-details">
             <summary>Цитаты к этому условию</summary>
             {condition.evidence_ids.map(id => {

@@ -27,9 +27,13 @@ class TUObligation:
     scope: str
     conditions: tuple[dict[str, Any], ...]
     uncertain_scope: bool = False
+    local_source_risks: tuple[dict[str, Any], ...] = ()
 
     def as_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        row = asdict(self)
+        if not self.local_source_risks:
+            row.pop("local_source_risks")
+        return row
 
 
 def _id(req_id: str, index: int, quote: str) -> str:
@@ -50,7 +54,65 @@ def _condition_index(text: str) -> tuple[dict[str, Any], ...]:
     } for item in _extract_search_parameters(text))
 
 
-def build_obligations(requirement: TURequirement) -> list[TUObligation]:
+def _sibling_source_risks(requirement, quote, items, fragments):
+    """Localize only a warning owned by another explicit list item.
+
+    Never infer independent scope from page distance, a missing marker or
+    an unverified parent. Retain unknown and governing-context risks.
+    The whole parent stays in Coverage; the sibling remains independently
+    blocked, so this cannot certify an unfinished TU requirement.
+    """
+    if (not fragments or len(items) < 2 or len(set(items)) != len(items)
+            or "\n".join(s.get("text", "") for s in requirement.sources) != requirement.text):
+        return ()
+    from app.documents.parser import TABLE_REVIEW, OCR_OPERATOR_REVIEW, ocr_operator_requires_review
+
+    def fragment_of(source):
+        fragment = fragments.get(source.get("fragment_id"))
+        if fragment is None:
+            return None
+        lo, hi = source.get("start_offset"), source.get("end_offset")
+        if (type(lo) is not int or type(hi) is not int or not 0 <= lo < hi <= len(fragment.text)
+                or fragment.text[lo:hi] != source.get("text")
+                or source.get("page") != fragment.page):
+            return None
+        return fragment
+
+    direct = [(source, fragment_of(source)) for source in requirement.sources]
+    context = [fragment_of(source) for source in requirement.context_sources]
+    if any(fragment is None for _, fragment in direct) or any(f is None for f in context):
+        return ()
+    predicates = {
+        TABLE_REVIEW: lambda f: (f.container_id or "").startswith(TABLE_REVIEW),
+        OCR_OPERATOR_REVIEW: ocr_operator_requires_review,
+    }
+    risks = []
+    for code, marked in predicates.items():
+        if code not in requirement.warnings or any(marked(f) for f in context):
+            continue
+        affected = [(source, f) for source, f in direct if marked(f)]
+        if not affected:
+            continue  # unknown/global source of warning
+        siblings = []
+        for source, fragment in affected:
+            # A complete, separately enumerated source item only. No
+            # splitting a table cell or selecting a substring by convenience.
+            match = re.fullmatch(
+                r"\s*(?:[-–—•▪◦●]|\d{1,3}(?:\.\d{1,3})*[.)]|[а-яa-z][.)])\s+(.+?)\s*",
+                source["text"], re.I | re.S,
+            )
+            body = match.group(1).rstrip(";").strip() if match else ""
+            if (fragment.block_type != "paragraph" or body == quote.rstrip(";").strip()
+                    or sum(item.rstrip(";").strip() == body for item in items) != 1):
+                break
+            siblings.append(fragment.id)
+        else:
+            risks.append({"code": code, "source_ids": siblings,
+                          "scope": "sibling_obligation", "disposition": "retained_on_sibling"})
+    return tuple(risks)
+
+
+def build_obligations(requirement: TURequirement, *, fragments=None) -> list[TUObligation]:
     """Keep clauses intact unless the author explicitly enumerated obligations."""
     source = requirement.text
     items = _list_items(source)
@@ -65,10 +127,13 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
     if len(valid_items) > 1:
         position = source.casefold().find(first.casefold())
         scope = source[:position].strip() if position > 0 else source
-    uncertain = bool(requirement.warnings)
+    unresolved = unresolved_scope_warnings(requirement)
     obligations = []
     for index, quote in enumerate(valid_items, start=1):
         context = source if len(valid_items) > 1 else quote
+        risks = _sibling_source_risks(requirement, quote, valid_items, fragments)
+        localized = {risk["code"] for risk in risks}
+        uncertain = any(warning not in localized for warning in unresolved)
         obligations.append(TUObligation(
             id=_id(requirement.id, index, quote),
             requirement_id=requirement.id,
@@ -78,8 +143,33 @@ def build_obligations(requirement: TURequirement) -> list[TUObligation]:
             scope=scope,
             conditions=_condition_index(quote),
             uncertain_scope=uncertain,
+            local_source_risks=risks,
         ))
     return obligations
+
+
+# Context ambiguity is a semantic question only when the actual governing
+# context is present. Missing parent/section, unverified table geometry,
+# source mapping, OCR and unknown warnings remain hard blockers.
+CONTEXT_REVIEW = "context_scope_requires_review"
+
+
+def unresolved_scope_warnings(clause):
+    warnings = list(clause.warnings)
+    has_context = any(
+        isinstance(source, dict) and source.get("fragment_id")
+        and isinstance(source.get("text"), str) and source["text"].strip()
+        for source in clause.context_sources
+    )
+    if has_context:
+        return [w for w in warnings if w != CONTEXT_REVIEW]
+    return warnings
+
+
+def scope_context_available(requirement, atom):
+    # Both sides must have the context that gave rise to their warning.
+    return all(CONTEXT_REVIEW not in unresolved_scope_warnings(clause)
+               for clause in (requirement, atom))
 
 
 COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного обязательного условия ТУ доказательствами ЗнП.
@@ -88,7 +178,23 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 Проверь, что все существенные характеристики, тот же объект, условия,
 исключения, альтернативы, запреты и направления сравнения действительно
 подтверждены. Не смешивай оборудование разных объектов.
-Если данных недостаточно, covered=false. Если поддержка состоит из нескольких
+ТУ и ЗнП — РАЗНЫЕ документы одного проверяемого проекта. Разные номера
+пунктов, названия разделов, роли документов и различия их оформления
+не являются основанием для отказа. Сопоставляй технический смысл.
+Подтверждай именно obligation.text, а не весь родительский пункт.
+Контекст нужен для понимания объекта и применимых ограничений, но соседние
+самостоятельные требования не нужно подтверждать в этой проверке.
+Если ЗнП содержит то же требование либо допустимое более строгое решение
+для того же объекта, covered=true, object_consistent=true.
+Если доказана только часть условия, covered=false.
+Отсутствие подтверждения значения или иной характеристики само по себе
+не означает, что объект различается: оцени object_consistent отдельно.
+При реальном различии объектов или неприменимости условия не подтверждай.
+Каждый link_id подтверждает только свой znp_quote. Полный znp_text и
+context_sources помогают понять объект и ограничения, но не являются
+дополнительными доказательствами. Если нужное значение есть только в
+соседнем тексте, не выбирай ID чужой цитаты. Если данных недостаточно,
+covered=false. Если поддержка состоит из нескольких
 отрывков, укажи все использованные link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
 Возвращай только JSON:
@@ -96,19 +202,41 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 """
 
 
-def blocking_coverage_warnings(entry):
+def blocking_coverage_warnings(entry, obligation=None):
     # This warning belongs to the whole-clause parameter check. Coverage
     # independently checks parameters against the individual obligation.
-    # All source, layout, scope and unknown warning types still fail closed.
+    # Context ambiguity with actual source context is decided by Coverage,
+    # not a permanent rejection. Never clear physical/source uncertainty.
+    local_codes = {risk["code"] for risk in getattr(obligation, "local_source_risks", ())}
     return [warning for warning in entry.get("warnings", [])
-            if warning != "engineering_params_unknown"]
+            if not (warning in local_codes and warning in entry.get("tu_warnings", [])
+                    and warning not in entry.get("znp_warnings", []))
+            and warning != "engineering_params_unknown"
+            and not (warning == CONTEXT_REVIEW
+                     and entry.get("scope_context_available") is True)]
+
+
+def coverage_scope_allows(entry):
+    # Lexical similarity is retrieval evidence, not an engineering verdict.
+    # An explicit mismatch remains a blocker; Coverage can decide paraphrases.
+    return (entry.get("coverage_scope_consistent", entry.get("scope_consistent", True))
+            and entry.get("proposed_relation") != "conflicts")
+
+
+def _semantic_obligation(obligation):
+    row = obligation.as_dict()
+    row.pop("uncertain_scope", None)
+    row.pop("local_source_risks", None)
+    return row
 
 
 def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     return {
         "tu_requirement": {"id": requirement.id, "text": requirement.text,
                            "context_sources": requirement.context_sources},
-        "obligation": obligation.as_dict(),
+        # Extraction warnings are local provenance diagnostics, not evidence
+        # about semantic compatibility. Do not bias the semantic decision.
+        "obligation": _semantic_obligation(obligation),
         "evidence": [{
             "link_id": entry["link_id"],
             "clause_number": entry["clause_number"],
@@ -116,7 +244,6 @@ def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
             "znp_quote": entry["quote"],
             "znp_text": entry["atom_text"],
             "context_sources": entry.get("context_sources", []),
-            "warnings": entry.get("warnings", []),
         } for entry in supports[:max_evidence]],
     }
 
@@ -165,8 +292,17 @@ GROUP_COVERAGE_PROMPT = """Проверь все обязательные усл
 obligation.id отдельно проверь объект, условия, исключения, альтернативы,
 отрицания, обязательные параметры и направления сравнения. Поле context
 или scope, равное контексту всего ТУ, заменено на ссылку "tu_requirement.text".
-Не переноси подтверждение одного условия на другое. Используй только
-переданные link_id. Если доказательств недостаточно, covered=false;
+Не переноси подтверждение одного условия на другое.
+ТУ и ЗнП — разные документы одного проекта: номера пунктов, названия
+разделов и роли документов могут различаться. Это не причина отказа.
+Проверяй только текущее obligation.text; контекст и scope уточняют
+применимые условия, но не превращают все соседние требования в обязательства
+этого задания. Отдельно оцени совпадение объекта и полноту покрытия.
+То же требование или допустимое более строгое решение для того же объекта
+подтверждай; частичное выполнение не является покрытием.
+Используй только переданные link_id. Каждый ID относится к конкретному
+znp_quote, а не ко всем фактам из znp_text. Используй полный текст только
+для понимания применимости. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
 Верни ровно один результат для каждого obligation.id, строго JSON:
 {"results":[{"obligation_id":"...","covered":false,"evidence_ids":[],
@@ -181,7 +317,7 @@ def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence
     payload.pop("obligation")
     rows = []
     for obligation in obligations:
-        row = obligation.as_dict()
+        row = _semantic_obligation(obligation)
         for key in ("context", "scope"):
             if row[key] == requirement.text:
                 row[key] = "tu_requirement.text"
@@ -277,24 +413,39 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         }
     chosen = list(dict.fromkeys(selected))
     safe = bool(chosen) and all(
-        not blocking_coverage_warnings(allowed[key])
-        and allowed[key].get("scope_consistent", True)
+        not blocking_coverage_warnings(allowed[key], obligation)
+        and coverage_scope_allows(allowed[key])
         for key in chosen
     )
     # A link was initially checked against the WHOLE TU clause. For an
     # enumerated requirement it can therefore report mismatches simply because
     # the other list members live in separate ZnP clauses. Check the selected
     # evidence against THIS obligation before validating its coverage.
-    selected_text = "\n".join(allowed[key]["atom_text"] for key in chosen)
+    # Never certify one condition by borrowing a number that is elsewhere
+    # in the atom but absent from the selected evidence. Legacy test/diagnostic
+    # entries without a quote retain the previous explicit text input.
+    selected_text = "\n".join(allowed[key].get("quote", allowed[key]["atom_text"])
+                              for key in chosen)
     from app.requirements.tools import tool_verify_engineering_params
     obligation_params = tool_verify_engineering_params(obligation.text, selected_text)
     required_scope = "\n".join([obligation.text, obligation.scope,
                                 *(str(s.get("text", "")) for s in requirement.context_sources)])
+    def evidence_scope_conflict(entry):
+        stated_scope = "\n".join([
+            entry["atom_text"],
+            *(str(s.get("text", "")) for s in entry.get("context_sources", [])),
+        ])
+        # The primary lexical gate sees only clause texts. When Coverage
+        # resolves a contextual warning, compare explicit identifiers from
+        # the supplied parent context as well. No new keyword heuristics.
+        if CONTEXT_REVIEW in entry.get("warnings", []) or CONTEXT_REVIEW in requirement.warnings:
+            required_ids, stated_ids = _object_ids(required_scope), _object_ids(stated_scope)
+            if required_ids and stated_ids and required_ids.isdisjoint(stated_ids):
+                return True
+        return semantic_scope_conflict(required_scope, stated_scope)
+
     safe = safe and obligation_params["supports_safe"] and not any(
-        semantic_scope_conflict(required_scope, "\n".join([
-            allowed[key]["atom_text"],
-            *(str(s.get("text", "")) for s in allowed[key].get("context_sources", [])),
-        ])) for key in chosen
+        evidence_scope_conflict(allowed[key]) for key in chosen
     )
     complete = (
         response.get("covered") is True
@@ -317,10 +468,60 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         "model_covered": response.get("covered") is True,
         "model_object_consistent": response.get("object_consistent") is True,
         "selected_blocking_warnings": sorted({warning for key in chosen
-            for warning in blocking_coverage_warnings(allowed[key])}),
+            for warning in blocking_coverage_warnings(allowed[key], obligation)}),
+        **({"local_source_risks": list(obligation.local_source_risks)}
+           if obligation.local_source_risks else {}),
         "obligation_param_check": obligation_params,
         "obligation_scope_uncertain": obligation.uncertain_scope,
+        "scope_resolved_by_model": complete and (
+            CONTEXT_REVIEW in requirement.warnings
+            or any(CONTEXT_REVIEW in allowed[key].get("warnings", []) for key in chosen)
+        ),
     }
+
+
+def matching_shadow(requirement, obligation, supports):
+    """Evaluate the narrow fast path without changing the official verdict.
+
+    An already positive Matching decision on a complete, identical, direct
+    statement can be tested against the same local gate. No new LLM call and
+    no synthetic result presented as an actual Coverage response.
+    """
+    from app.requirements.tools import _normalize_quote_text, _strip_clause_number
+
+    if requirement.warnings or requirement.context_sources or obligation.uncertain_scope:
+        return None
+    def normalized(value):
+        return _normalize_quote_text(_strip_clause_number(value))
+    if normalized(requirement.text) != normalized(obligation.text):
+        return None
+    # Do not optimize lists, compound sentences or conditional statements.
+    # Exact wording alone cannot demonstrate independence from context.
+    value = normalized(obligation.text).rstrip(".")
+    if (not value or "\n" in obligation.text
+            or re.search(r"[;!?]|[.]\s|\b(?:если|кроме|при|либо|или|все|кажд\w*|не)\b", value)):
+        return None
+    for link in supports[:35]:
+        if (link.get("relation") != "supports" or link.get("proposed_relation") != "supports"
+                or not link.get("model_confidence_available") or link.get("confidence", 0) < .7
+                or link.get("warnings") or link.get("context_sources")
+                or len(link.get("evidence_ranges", [])) != 2
+                or not link.get("coverage_scope_consistent")):
+            continue
+        if not (normalized(link["tu_quote"]) == value.rstrip(".")
+                or normalized(link["tu_quote"]) == normalized(obligation.text)):
+            continue
+        if (normalized(link["quote"]) != normalized(obligation.text)
+                or normalized(link["atom_text"]) != normalized(link["quote"])):
+            continue
+        candidate = validate_coverage_response(requirement, obligation, supports, {
+            "covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+            "reasoning": "Теневая проверка дословного решения Matching",
+        })
+        if candidate["status"] == "fulfilled":
+            return {"obligation_id": obligation.id, "evidence_ids": candidate["evidence_ids"],
+                    "would_fulfill": True, "basis": "exact_matching_shadow"}
+    return None
 
 
 def all_obligations_covered(items: list[dict[str, Any]]) -> bool:
@@ -396,6 +597,11 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
     Restrict inference to labelled table rows. In unstructured prose, or if
     both axes appear, leave interpretation to the existing semantic audit.
     """
+    from app.requirements.tools import explicit_equipment_scope_conflict
+
+    if explicit_equipment_scope_conflict(tu_text, znp_text):
+        return True
+
     def axis(text):
         line = text.split("\n", 1)[0]
         if "|" not in line:
@@ -424,6 +630,11 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
     left, right = axis(tu_text), axis(znp_text)
     pairs = ({"reactive_lower", "reactive_upper"}, {"network_baseline", "network_commissioned"})
     return len(left) == len(right) == 1 and any(left | right == pair for pair in pairs)
+
+
+def explicit_object_ids_disjoint(tu_text: str, znp_text: str) -> bool:
+    left, right = _object_ids(tu_text), _object_ids(znp_text)
+    return bool(left and right and left.isdisjoint(right))
 
 
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
@@ -457,7 +668,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     """
     from app.requirements.tools import (
         _content_tokens, tool_verify_engineering_params,
-        equipment_type_comparison,
+        equipment_type_comparison, excitation_mode_opposition,
     )
     tu_ids = _object_ids(requirement.text)
     tu_words = _content_tokens(requirement.text)
@@ -478,21 +689,22 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
             requirement.text, atom.text
         ):
             continue
+        qualitative_opposition = excitation_mode_opposition(requirement.text, atom.text)
         other_ids = _object_ids(atom.text)
         shared_ids = tu_ids & other_ids
         # A model/type value is not the identity of the object whose type is
         # prescribed. Explicit different type values are a conflict candidate.
         explicit_type_conflict = equipment_type_comparison(requirement.text, atom.text) == "mismatch"
-        if not explicit_type_conflict:
+        if not explicit_type_conflict and not qualitative_opposition:
             if tu_ids and not shared_ids:
                 continue
             if not tu_ids and other_ids:
                 continue
         shared_words = (tu_words & _content_tokens(atom.text)) - generic
-        if not explicit_type_conflict and not shared_ids and len(shared_words) < 2:
+        if not explicit_type_conflict and not qualitative_opposition and not shared_ids and len(shared_words) < 2:
             continue
         diff = tool_verify_engineering_params(requirement.text, atom.text)
-        if ("mismatch" not in diff["mismatch_types"]
+        if (not qualitative_opposition and "mismatch" not in diff["mismatch_types"]
                 and not deontic.search(requirement.text)
                 and not deontic.search(atom.text)):
             continue
@@ -503,6 +715,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
             "text": atom.text,
             "clause_number": atom.clause_number,
             "mismatches": diff["mismatches"],
+            **({"qualitative_opposition": True} if qualitative_opposition else {}),
             "shared_subject_tokens": len(shared_words),
             "object_ids": list(shared_ids),
             "sources": getattr(atom, "sources", ()) or (),
@@ -531,27 +744,44 @@ CONFLICT_PROMPT = """Независимая проверка возможных 
 """
 
 
+def conflict_payload(requirement, batch, *, fragments=None, range_documents=None):
+    payload = {
+        "requirement": {"id": requirement.id, "text": requirement.text,
+                        "context_sources": requirement.context_sources},
+        "candidates": [dict(row) for row in batch],
+    }
+    catalog = {}
+    if range_documents:
+        from app.requirements.evidence_ranges import add_review_catalog
+        catalog = add_review_catalog(payload, requirement, batch, fragments or {},
+                                     range_documents, candidate_field="candidates",
+                                     requirement_field="requirement")
+    return payload, catalog
+
+
 def assess_conflicts(
     requirement: TURequirement, candidates: list[dict[str, Any]], ai: Any,
     *,
-    batch_size: int = 8,
+    batch_size: int = 8, fragments=None, range_documents=None,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
+    from app.requirements.tools import tool_verify_engineering_params, excitation_mode_opposition
+
     confirmed = []
     uncertain = []
     errors: list[dict[str, str]] = []
     calls = 0
     for i in range(0, len(candidates), batch_size):
         batch = candidates[i:i + batch_size]
-        payload = {
-            "requirement": {"id": requirement.id, "text": requirement.text,
-                            "context_sources": requirement.context_sources},
-            "candidates": batch,
-        }
+        from app.requirements.evidence_ranges import (
+            REVIEW_RANGE_PROMPT, resolve_review_proposals, resolve_pair, public_range,
+        )
+        payload, catalog = conflict_payload(requirement, batch, fragments=fragments,
+                                            range_documents=range_documents)
         calls += 1
         try:
             response = ai.complete_json(
-                system_prompt=CONFLICT_PROMPT,
+                system_prompt=CONFLICT_PROMPT + (REVIEW_RANGE_PROMPT if range_documents else ""),
                 user_prompt=json.dumps(payload, ensure_ascii=False),
             )
         except Exception as exc:
@@ -564,6 +794,20 @@ def assess_conflicts(
             errors.extend({"atom_id": x["atom_id"], "reason": "Invalid DeepSeek audit response"} for x in batch)
             continue
         by_id = {x["atom_id"]: x for x in batch}
+        # The legacy protocol permits two empty arrays to clear the batch.
+        # A malformed or foreign reference is NOT a clean audit. Validate
+        # the whole disposition envelope before interpreting omissions.
+        conflict_ids = [row.get("atom_id") if isinstance(row, dict) else None
+                        for row in response["conflicts"]]
+        dispositions = conflict_ids + response["uncertain_ids"]
+        if (any(not isinstance(key, str) or key not in by_id for key in dispositions)
+                or len(dispositions) != len(set(dispositions))):
+            uncertain.extend(by_id)
+            errors.extend({"atom_id": key, "reason": "Invalid or ambiguous audit candidate ID"}
+                          for key in by_id)
+            continue
+        if range_documents:
+            response = resolve_review_proposals(response, "conflicts", requirement, batch, catalog)
         seen = set()
         for suggestion in response["conflicts"]:
             if not isinstance(suggestion, dict):
@@ -574,6 +818,11 @@ def assess_conflicts(
                 continue
             seen.add(key)
             tu_quote, znp_quote = suggestion.get("tu_quote"), suggestion.get("znp_quote")
+            ranges = resolve_pair(suggestion, requirement, candidate, fragments or {},
+                                  (range_documents or {}).get("znp"))
+            if "_resolved_ranges" in suggestion and ranges is None:
+                uncertain.append(key)
+                continue
             if not isinstance(tu_quote, str) or not isinstance(znp_quote, str) or not _quote_in_text(requirement.text, tu_quote) or not _quote_in_text(candidate["text"], znp_quote) or not tu_quote.strip() or not znp_quote.strip():
                 uncertain.append(key)
                 continue
@@ -598,7 +847,9 @@ def assess_conflicts(
             if sources and resolved is None:
                 uncertain.append(key)
                 continue
-            if resolved is None:
+            if ranges:
+                fragment_id, page = ranges[1].fragment_id, ranges[1].page
+            elif resolved is None:
                 raw = candidate["text"]
                 if not _quote_in_text(raw, znp_quote):
                     uncertain.append(key)
@@ -608,18 +859,48 @@ def assess_conflicts(
                 fragment_id, page = resolved.get("fragment_id"), resolved.get("page")
             else:
                 fragment_id, page = resolved.fragment_id, resolved.page
+            # The independent semantic audit must not attach a whole-clause
+            # mismatch to an unrelated pair of quotes either. For numeric
+            # evidence, require a mismatch in the cited values themselves.
+            quote_params = tool_verify_engineering_params(tu_quote, znp_quote)
+            numeric_keys = ("power", "voltage", "category", "accuracy",
+                            "constraints", "ranges", "quantities", "tolerances",
+                            "lifetimes", "protection_codes")
+            numeric_evidence = any(
+                values.get(field)
+                for values in quote_params["extracted"].values()
+                for field in numeric_keys
+            )
+            tu_scope = "\n".join([requirement.text, *(str(s.get("text", "")) for s in requirement.context_sources)])
+            znp_scope = "\n".join([candidate["text"], *(str(s.get("text", "")) for s in candidate.get("context_sources", []))])
+            if (parameter_scope_disjoint(tu_quote, znp_quote)
+                    or parameter_scope_disjoint(tu_scope, znp_scope)
+                    or operating_mode_conflict(tu_quote, znp_quote)
+                    or operating_mode_conflict(tu_scope, znp_scope)
+                    or (numeric_evidence and quote_params["comparison_status"] != "mismatch"
+                        and not excitation_mode_opposition(tu_quote, znp_quote))):
+                uncertain.append(key)
+                continue
             confirmed.append({
                 "atom_id": key, "clause_number": candidate["clause_number"],
                 "fragment_id": fragment_id, "page": page,
                 "tu_quote": tu_quote, "quote": znp_quote,
                 "relation": "conflicts",
+                **({"evidence_ranges": [public_range(entry) for entry in ranges],
+                    "tu_fragment_id": ranges[0].fragment_id, "tu_page": ranges[0].page}
+                   if ranges else {}),
                 "reasoning": str(suggestion.get("reasoning") or "")[:500],
-                "param_check": {"mismatches": candidate["mismatches"]},
+                "param_check": {"mismatches": quote_params["mismatches"],
+                                "comparison_status": quote_params["comparison_status"]},
             })
         for key in response["uncertain_ids"]:
             if key in by_id and key not in seen:
                 uncertain.append(key)
                 seen.add(key)
-        # Do not equate omission from an LLM response with confirmed safety:
-        # explicit empty conflicts + empty uncertain means candidates cleared.
+        # Explicit opposite modes must remain visible for review until an
+        # actual contradiction is grounded. An omitted answer is insufficient
+        # to clear this local signal (the object still requires verification).
+        unresolved_modes = {row["atom_id"] for row in batch if row.get("qualitative_opposition")}
+        unresolved_modes.difference_update(row["atom_id"] for row in confirmed)
+        uncertain.extend(unresolved_modes)
     return confirmed, sorted(set(uncertain)), calls, errors

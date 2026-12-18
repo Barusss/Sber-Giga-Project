@@ -67,7 +67,7 @@ def focus_control_available(payload, focus):
             and any("сильного действия" in t or "арв сд" in t for t in candidates))
 
 
-def prepare_packet(payload, clause, max_bytes, tokenizer=None, *, focused=False):
+def prepare_packet(payload, clause, max_bytes, tokenizer=None, *, focused=False, require_focus_controls=True):
     if payload.get("phase") != "matching":
         return None
     atoms = payload["znp_atoms"]
@@ -85,7 +85,7 @@ def prepare_packet(payload, clause, max_bytes, tokenizer=None, *, focused=False)
         refs = payload["tu_candidates"][rid].get("point_source_ids", [])
         if not refs or not all(sid in sources for sid in refs):
             return None
-    if clause == "10.5" and not focus_control_available(payload, focus[0]):
+    if require_focus_controls and clause == "10.5" and not focus_control_available(payload, focus[0]):
         return None
     payload = json.loads(json.dumps(payload, ensure_ascii=False))
     if not focused:

@@ -624,3 +624,278 @@ def test_targeted_has_no_separate_cap_across_restart(database, monkeypatch):
     with pytest.raises(LLMCallLimitExceeded) as error:
         direct.complete_json(system_prompt="targeted", user_prompt=request(2))
     assert error.value.scope == "global"
+
+def test_operation_profile_isolated_and_pinned(monkeypatch):
+    from app.requirements.operation_profile import new_profile, profile_config
+    from app.requirements.checkpoints import estimate_reservation
+
+    monkeypatch.setattr(settings, "deepseek_model", "original-model")
+    monkeypatch.setattr(settings, "deepseek_thinking", "disabled")
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
+    monkeypatch.setattr(settings, "requirements_grouped_output_target", None)
+    monkeypatch.setattr(settings, "requirements_expert_max_tokens", 32000)
+    standard = new_profile("standard")
+    expert = new_profile("expert", use_tools=True)
+    assert "deepseek_api_key" not in expert["config"]
+    assert settings.deepseek_thinking == "disabled"
+    monkeypatch.setattr(settings, "deepseek_model", "changed-model")
+    a, b = profile_config(standard), profile_config(expert)
+    assert a.deepseek_model == b.deepseek_model == "original-model"
+    assert a.deepseek_thinking == "disabled"
+    assert b.deepseek_thinking == "enabled"
+    assert b.deepseek_max_tokens == 32000
+    assert a.grouped_output_target == b.grouped_output_target == 6000
+    assert a.deepseek_connect_attempts == b.deepseek_connect_attempts == 1
+    assert request_fingerprint("system", "user", config=a) != request_fingerprint("system", "user", config=b)
+    assert estimate_reservation("system", "user", config=b) - estimate_reservation("system", "user", config=a) == 26000
+    with pytest.raises(ValueError):
+        new_profile("standard", use_tools=True)
+    with pytest.raises(ValueError):
+        profile_config({**expert, "version": -1})
+
+
+def _matching_tool_packet():
+    import json
+    return json.dumps({
+        "phase": "matching",
+        "znp_atoms": [{"id": "a", "clause_number": "1", "text_id": "za",
+                       "candidate_ids": ["r"], "context_candidate_ids": []}],
+        "tu_candidates": {"r": {"clause_number": "2", "text_id": "tr"}},
+        "text_pool": {"za": "Frequency 55 Hz", "tr": "Frequency 50 Hz"},
+        "source_pool": {},
+    })
+
+
+def test_tool_selection_is_saved_before_pause_and_final_resumes(database):
+    import json
+    from app.core.config import Settings
+    from app.requirements.matching_tools import complete_matching
+    from app.requirements.llm_tracking import TrackedRequirementsLLM
+
+    Factory, job_id = database
+
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=100)
+        selections = 0
+        finals = 0
+
+        def last_usage_total(self):
+            return 23
+
+        def complete_tool_selection(self, **kwargs):
+            self.selections += 1
+            with Factory() as db:
+                db.get(OperationJob, job_id).pause_requested = True
+                db.commit()
+            return {"reasoning_content": "not for user journal", "tool_calls": [{
+                "id": "one", "type": "function", "function": {
+                    "name": "get_candidate_context",
+                    "arguments": json.dumps({"atom_id": "a", "requirement_ids": ["r"]}),
+                },
+            }]}
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.finals += 1
+            payload = json.loads(user_prompt)
+            assert payload["phase"] == "matching"
+            assert payload["tool_results"][0]["result"]["tu"][0]["text"] == "Frequency 50 Hz"
+            return {"links": []}
+
+    fake = Model()
+    first = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, fake, Factory))
+    with pytest.raises(ComparisonPause):
+        complete_matching(first, "Compare", _matching_tool_packet())
+    with Factory() as db:
+        rows = db.scalars(select(ComparisonLLMCheckpoint)).all()
+        assert len(rows) == 1 and rows[0].status == "succeeded"
+        assert "reasoning_content" not in rows[0].response
+        assert rows[0].phase == "matching"
+        db.get(OperationJob, job_id).pause_requested = False
+        db.commit()
+    resumed = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, fake, Factory))
+    assert complete_matching(resumed, "Compare", _matching_tool_packet()) == {"links": []}
+    assert (fake.selections, fake.finals) == (1, 1)
+    assert resumed.trace()["replayed_by_phase"]["matching"] == 1
+    assert resumed.trace()["attempted_by_phase"]["matching"] == 1
+    totals = checkpoint_counts(job_id, Factory)
+    assert totals["requests_attempted"] == 2
+    assert totals["tokens_used"] == 46
+    assert totals["by_phase"] == {"matching": 2}
+
+
+def test_tool_selection_direct_json_does_not_pay_for_final(database):
+    from app.core.config import Settings
+    from app.requirements.matching_tools import complete_matching
+    from app.requirements.llm_tracking import TrackedRequirementsLLM
+
+    Factory, job_id = database
+
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=100)
+        selections = 0
+
+        def last_usage_total(self):
+            return 15
+
+        def complete_tool_selection(self, **kwargs):
+            self.selections += 1
+            return {"content": '{"links": []}'}
+
+        def complete_json(self, **kwargs):
+            pytest.fail("A direct answer must not trigger a final request")
+
+    fake = Model()
+    for _ in range(2):
+        wrapped = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, fake, Factory))
+        assert complete_matching(wrapped, "Compare", _matching_tool_packet()) == {"links": []}
+    assert fake.selections == 1
+    assert checkpoint_counts(job_id, Factory)["requests_attempted"] == 1
+
+
+def test_tool_selection_fingerprint_contains_schemas():
+    from app.requirements.matching_tools import MATCHING_TOOLS
+
+    plain = request_fingerprint("compare", _matching_tool_packet())
+    selection = request_fingerprint("compare", _matching_tool_packet(), tools=MATCHING_TOOLS)
+    assert plain != selection
+    assert selection != request_fingerprint("compare", _matching_tool_packet(), tools=MATCHING_TOOLS[:1])
+
+def test_expert_generation_increase_replays_success_and_retries_only_truncated(database):
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.core.config import Settings
+    from app.requirements.checkpoints import ComparisonGenerationLimit
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000,
+                          deepseek_thinking="enabled")
+        def __init__(self):
+            self.calls = []
+        def last_usage_total(self):
+            return 100
+        def complete_json(self, *, system_prompt, user_prompt, max_tokens=None):
+            limit = self.config.deepseek_max_tokens if max_tokens is None else max_tokens
+            self.calls.append((system_prompt, limit))
+            if system_prompt == "incomplete" and limit == 48000:
+                raise DeepSeekResponseError("DeepSeek response was truncated")
+            return {"links": []}
+
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    first = CheckpointedDeepSeek(job_id, fake, Factory)
+    assert first.complete_json(system_prompt="finished", user_prompt=payload) == {"links": []}
+    with pytest.raises(ComparisonGenerationLimit):
+        first.complete_json(system_prompt="incomplete", user_prompt=payload)
+    with pytest.raises(ComparisonGenerationLimit):
+        first.complete_json(system_prompt="incomplete", user_prompt=payload)
+    assert fake.calls == [("finished", 48000), ("incomplete", 48000)]
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000]}
+        db.commit()
+    resumed = CheckpointedDeepSeek(job_id, fake, Factory)
+    assert resumed.complete_json(system_prompt="finished", user_prompt=payload) == {"links": []}
+    assert resumed.complete_json(system_prompt="incomplete", user_prompt=payload) == {"links": []}
+    assert resumed.complete_json(system_prompt="new", user_prompt=payload) == {"links": []}
+    assert fake.calls == [("finished", 48000), ("incomplete", 48000),
+                          ("incomplete", 64000), ("new", 64000)]
+    assert checkpoint_counts(job_id, Factory)["requests_attempted"] == 4
+    assert checkpoint_counts(job_id, Factory)["tokens_used"] == 400
+    assert fake.config.deepseek_max_tokens == 48000
+
+
+def test_generation_increase_does_not_bypass_uncertain_old_request(database):
+    from app.ai.deepseek import DeepSeekAPIError
+    from app.core.config import Settings
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000)
+        calls = 0
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            raise DeepSeekAPIError("timeout")
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    with pytest.raises(ComparisonInterrupted):
+        CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="unknown", user_prompt=payload)
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000]}
+        db.commit()
+    with pytest.raises(ComparisonUncertain):
+        CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="unknown", user_prompt=payload)
+    assert fake.calls == 1
+
+def test_authorized_uncertain_retry_uses_increased_limit_and_keeps_old_reservation(database):
+    from app.ai.deepseek import DeepSeekAPIError
+    from app.core.config import Settings
+    from app.requirements.checkpoints import ComparisonTokenBudget
+    from app.requirements.operation_profile import new_profile
+
+    Factory, job_id = database
+
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=48000)
+        def __init__(self):
+            self.calls = []
+        def last_usage_total(self):
+            return None if len(self.calls) == 1 else 100
+        def complete_json(self, *, system_prompt, user_prompt, max_tokens=None):
+            self.calls.append(max_tokens or self.config.deepseek_max_tokens)
+            if len(self.calls) == 1:
+                raise DeepSeekAPIError("timeout")
+            return {"links": []}
+
+    fake = Model()
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_profile": new_profile("expert")}
+        db.commit()
+    payload = '{"phase":"matching","znp_atoms":[]}'
+    def call():
+        return CheckpointedDeepSeek(job_id, fake, Factory).complete_json(
+            system_prompt="compare", user_prompt=payload)
+    with pytest.raises(ComparisonInterrupted):
+        call()
+    old_reserved = checkpoint_counts(job_id, Factory)["tokens_uncertain"]
+    assert old_reserved > 48000
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "generation_limit_increases": [64000],
+                      "retry_uncertain": True, "llm_token_budget": old_reserved + 1}
+        db.commit()
+    with pytest.raises(ComparisonTokenBudget):
+        call()
+    with Factory() as db:
+        assert db.scalar(select(ComparisonLLMCheckpoint)).status == "failed"
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": 2000000}
+        db.commit()
+    assert call() == {"links": []}
+    with Factory() as db:
+        rows = db.scalars(select(ComparisonLLMCheckpoint)).all()
+        assert {row.status for row in rows} == {"superseded", "succeeded"}
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "retry_uncertain": False}
+        db.commit()
+    assert call() == {"links": []}
+    assert fake.calls == [48000, 64000]
+    counts = checkpoint_counts(job_id, Factory)
+    assert counts["tokens_uncertain"] == old_reserved
+    assert counts["tokens_used"] == 100
+    assert counts["requests_attempted"] == 2
+    assert counts["uncertain"] == 0
+    assert counts["saved"] == 1

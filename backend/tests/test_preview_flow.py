@@ -32,6 +32,30 @@ def flow(client, monkeypatch):
             return {"atoms": []}
         if "znp_candidates" in payload:
             return {"links": []}
+        if payload.get("phase") == "matching" and "znp_atoms" in payload:
+            # The recheck now uses the actual compact grouped wire format.
+            # Only the provider is mocked; keep retrieval and validation real.
+            from app.requirements.matching_tools import expand_records
+            payload = expand_records(payload)
+            texts = payload["text_pool"]
+            rows = []
+            for atom in payload["znp_atoms"]:
+                atom_text = texts[atom["text_id"]]
+                allowed = atom["candidate_ids"] + atom["context_candidate_ids"]
+                links = []
+                for rid in allowed:
+                    candidate = payload["tu_candidates"][rid]
+                    tu_text = texts[candidate["text_id"]]
+                    if atom_text.split("КЛ-")[1].split()[0] != tu_text.split("КЛ-")[1].split()[0]:
+                        continue
+                    links.append({"requirement_id": rid, "relation": "supports",
+                                  "tu_quote": tu_text, "znp_quote": atom_text,
+                                  "confidence": 0.95, "reasoning": "Same cable and power"})
+                    break
+                rows.append({"atom_id": atom["id"], "role": "technical",
+                             "role_reason": "Cable power requirement", "search_more": False,
+                             "links": links})
+            return {"links": rows}
         if "znp_atom" in payload:
             atom = payload["znp_atom"]
             candidate = next((candidate for candidate in payload["tu_candidates"]
@@ -410,7 +434,8 @@ def test_queued_preview_preserves_manual_verdict_and_findings(flow):
     assert client.get(f"/api/v1/projects/{project}/comparisons/{pair}").json()["current_run_id"] == full_id
 
 
-def test_queued_single_znp_recheck_is_separate_and_keeps_official_run(flow):
+@pytest.mark.parametrize("mode", ["standard", "expert"])
+def test_queued_single_znp_recheck_is_separate_and_keeps_official_run(flow, mode):
     client, project_id, pair_id = flow
     base = f"/api/v1/projects/{project_id}"
     response = client.post(f"{base}/operations", json={
@@ -428,15 +453,18 @@ def test_queued_single_znp_recheck_is_separate_and_keeps_official_run(flow):
     retry = client.post(f"{base}/operations", json={
         "kind": "comparison_atom_recheck",
         "pair_ids": [pair_id], "run_id": run_id,
-        "atom_id": atom["atom_id"],
+        "atom_id": atom["atom_id"], "comparison_mode": mode,
     })
     assert retry.status_code == 202, retry.text
     task = client.get(f"{base}/operations/{retry.json()['id']}").json()
-    assert task["status"] == "completed", task
+    assert task["status"] == "completed", json.dumps(task, ensure_ascii=False)
+    assert task["comparison_mode"] == mode
+    assert task["generation_limit"] == (48000 if mode == "expert" else 6000)
     reviews = client.get(report_url + "/atom-reviews").json()
     assert len(reviews) == 1
     assert reviews[0]["atom_id"] == atom["atom_id"]
     assert reviews[0]["result"]["model_checked"] is True
+    assert reviews[0]["result"]["comparison_mode"] == mode
     assert reviews[0]["result"]["validated_links"]
     assert client.get(report_url).json() == original
 

@@ -13,6 +13,7 @@ from io import BytesIO
 from uuid import uuid4
 from pathlib import Path
 from threading import Lock
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -33,8 +34,9 @@ from app.normatives.extraction import extract_normative_facts
 from app.normatives.verification import DEFAULT_STANDARDS_BATCH, check_document_standards
 from app.requirements.workspace import run_comparison as execute_comparison
 from app.requirements.atom_review import run_atom_recheck
+from app.requirements.operation_profile import new_profile
 from app.requirements.checkpoints import (
-    ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, checkpoint_counts,
+    ComparisonPause, ComparisonCancelled, ComparisonTokenBudget, ComparisonGenerationLimit, checkpoint_counts,
 )
 
 router = APIRouter(tags=["operations"])
@@ -52,6 +54,7 @@ KINDS = ("normative_extract", "normative_check", *COMPARISON_KINDS)
 class ResumeRequest(BaseModel):
     accept_replay_risk: bool = False
     llm_token_budget: int | None = Field(default=None, ge=1, le=1_000_000_000)
+    generation_limit: int | None = Field(default=None, ge=1, le=128_000)
 
 
 class OperationRequest(BaseModel):
@@ -63,6 +66,8 @@ class OperationRequest(BaseModel):
     allow_incomplete_sources: bool = False
     run_id: str | None = None
     atom_id: str | None = None
+    comparison_mode: Literal["standard", "expert"] = "standard"
+    use_matching_tools: bool = False
 
 
 def _project(db: Session, project_id: str) -> Project:
@@ -74,6 +79,13 @@ def _project(db: Session, project_id: str) -> Project:
     return project
 
 
+def current_generation_limit(job: OperationJob) -> int | None:
+    increases = job.params.get("generation_limit_increases", [])
+    if increases:
+        return increases[-1]
+    return (job.params.get("llm_profile") or {}).get("config", {}).get("deepseek_max_tokens")
+
+
 def _out(job: OperationJob) -> dict:
     return {
         "id": job.id, "project_id": job.project_id, "kind": job.kind,
@@ -83,6 +95,9 @@ def _out(job: OperationJob) -> dict:
         "test_mode": bool(job.params.get("test_mode", False)),
         "run_id": job.params.get("run_id"),
         "atom_id": job.params.get("atom_id"),
+        "comparison_mode": (job.params.get("llm_profile") or {}).get("mode"),
+        "use_matching_tools": bool((job.params.get("llm_profile") or {}).get("use_tools")),
+        "generation_limit": current_generation_limit(job),
         "pause_requested": bool(job.pause_requested),
         "checkpoint": (
             checkpoint_counts(job.id, SessionLocal)
@@ -291,10 +306,15 @@ def _run_comparisons(db: Session, job: OperationJob) -> dict:
         for flag in ("grouped_matching", "stage_batching", "promote_points", "compact_format", "review_conditions", "conflict_first"):
             if flag in job.params:
                 kwargs[flag] = job.params[flag]
+        if "llm_profile" in job.params:
+            kwargs["llm_profile"] = job.params["llm_profile"]
         kwargs["checkpoint_job_id"] = job.id
         kwargs["checkpoint_session_factory"] = SessionLocal
         result = execute_comparison(job.project_id, pair_id, db, **kwargs)
-        results.append({"pair_id": pair_id, "run_id": result["run"]["id"]})
+        entry = {"pair_id": pair_id, "run_id": result["run"]["id"]}
+        if result["run"].get("assessment_state") == "incomplete":
+            entry["assessment_state"] = "incomplete"
+        results.append(entry)
         done.add(pair_id)
         _update(db, job.id, stage="comparing",
                 message=f"Выполнено сверок: {index + 1} из {len(pair_ids)}",
@@ -331,6 +351,7 @@ def _run_atom_recheck(db: Session, job: OperationJob) -> dict:
         atom_id=job.params["atom_id"],
         job_id=job.id,
         session_factory=SessionLocal,
+        **({"llm_profile": job.params["llm_profile"]} if "llm_profile" in job.params else {}),
     )
     _update(db, job.id, stage="snapshot", current=1, total=1)
     return result
@@ -404,8 +425,13 @@ def _worker(job_id: str):
                 else:
                     result = _run_comparisons(db, job)
                 diagnostics.capture("operation", "response", result)
+                incomplete = (job.kind in ("comparison", "comparison_batch") and any(
+                    entry.get("assessment_state") == "incomplete"
+                    for entry in result.get("runs", [])
+                ))
                 _update(db, job_id, status="completed", stage="complete",
-                        message="Операция завершена", result=result)
+                        message=("Сверка не завершена: сохранена диагностика"
+                                 if incomplete else "Операция завершена"), result=result)
             except _JobCancelled:
                 db.rollback()
                 _update(db, job_id, status="cancelled", stage="cancelled",
@@ -417,7 +443,8 @@ def _worker(job_id: str):
             except ComparisonPause as exc:
                 db.rollback()
                 label = str(exc) or "Операция приостановлена"
-                stage = "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused"
+                stage = ("generation_paused" if isinstance(exc, ComparisonGenerationLimit)
+                         else "budget_paused" if isinstance(exc, ComparisonTokenBudget) else "paused")
                 _update(db, job_id, status="paused", stage=stage,
                         message="Прогресс сохранён. Можно продолжить.", error=label)
             except Exception as exc:
@@ -492,6 +519,10 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
     _project(db, project_id)
     if payload.kind not in KINDS:
         raise HTTPException(422, "Unsupported operation")
+    if payload.kind not in COMPARISON_KINDS and (payload.comparison_mode != "standard" or payload.use_matching_tools):
+        raise HTTPException(422, "Comparison profile is only available for comparison operations")
+    if payload.use_matching_tools and payload.comparison_mode != "expert":
+        raise HTTPException(422, "Matching tools require expert mode")
     if payload.test_mode and payload.kind != "comparison":
         raise HTTPException(422, "Test mode supports one comparison pair only")
     if payload.kind == "comparison_atom_recheck" and (
@@ -514,13 +545,18 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
             raise HTTPException(422, "All pairs must belong to this project")
         grouped = (settings.requirements_grouped_matching_enabled if payload.test_mode
                    else settings.new_comparison_grouped_matching)
+        expert = payload.comparison_mode == "expert"
+        if expert:
+            grouped = True
+        profile = new_profile(payload.comparison_mode, use_tools=payload.use_matching_tools)
         params = {
             "pair_ids": list(dict.fromkeys(payload.pair_ids)),
             "test_mode": payload.test_mode,
             "allow_incomplete_sources": payload.allow_incomplete_sources,
-            "llm_token_budget": settings.requirements_llm_token_budget,
+            "llm_profile": profile,
+            "llm_token_budget": settings.requirements_expert_token_budget if expert else settings.requirements_llm_token_budget,
             "grouped_matching": grouped,
-            "stage_batching": settings.requirements_stage_batching_enabled and grouped,
+            "stage_batching": grouped and (expert or settings.requirements_stage_batching_enabled),
             "promote_points": True,
             "compact_format": True,
             "review_conditions": False,
@@ -543,6 +579,18 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
             params["run_id"] = payload.run_id
             params["atom_id"] = payload.atom_id
     return _out(_enqueue(db, project_id, payload.kind, params))
+
+
+@router.get("/projects/{project_id}/operations/comparison-profiles")
+def comparison_profiles(project_id: str, db: Session = Depends(get_db)):
+    if db.get(Project, project_id) is None:
+        raise HTTPException(404, "Project not found")
+    return {
+        mode: {"max_output_tokens": new_profile(mode)["config"]["deepseek_max_tokens"],
+               "token_budget": settings.requirements_expert_token_budget if mode == "expert" else settings.requirements_llm_token_budget,
+               "tools_available": mode == "expert"}
+        for mode in ("standard", "expert")
+    }
 
 
 @router.get("/projects/{project_id}/operations")
@@ -623,6 +671,14 @@ def resume_operation(project_id: str, job_id: str,
         raise HTTPException(422, "Новый бюджет должен быть больше текущего")
     if job.stage == "budget_paused" and payload.llm_token_budget is None:
         raise HTTPException(422, "Увеличьте бюджет токенов перед продолжением")
+    if job.stage == "generation_paused" and payload.generation_limit is None:
+        raise HTTPException(422, "Увеличьте лимит генерации перед продолжением")
+    if payload.generation_limit is not None:
+        current_limit = current_generation_limit(job)
+        if (job.params.get("llm_profile") or {}).get("mode") != "expert" or current_limit is None:
+            raise HTTPException(422, "Увеличение лимита генерации доступно только в экспертном режиме")
+        if payload.generation_limit <= current_limit:
+            raise HTTPException(422, "Новый лимит генерации должен быть больше текущего")
     uncertain = db.scalar(select(ComparisonLLMCheckpoint.id).where(
         ComparisonLLMCheckpoint.job_id == job.id,
         ComparisonLLMCheckpoint.status.in_(("sent", "failed")),
@@ -635,6 +691,9 @@ def resume_operation(project_id: str, job_id: str,
     # Serialize resume with enqueue so a stopped job cannot be reactivated
     # next to another running comparison of the same document pair.
     with _enqueue_lock:
+        db.refresh(job)
+        if job.status not in ("paused", "failed"):
+            raise HTTPException(409, "Operation cannot be resumed from this status")
         conflicts = db.scalars(select(OperationJob).where(
             OperationJob.project_id == project_id,
             OperationJob.id != job_id,
@@ -655,6 +714,8 @@ def resume_operation(project_id: str, job_id: str,
         params["retry_uncertain"] = bool(payload.accept_replay_risk)
         if payload.llm_token_budget is not None:
             params["llm_token_budget"] = payload.llm_token_budget
+        if payload.generation_limit is not None:
+            params["generation_limit_increases"] = [*params.get("generation_limit_increases", []), payload.generation_limit]
         job.params = params
         job.pause_requested = False
         job.cancel_requested = False

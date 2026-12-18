@@ -9,7 +9,10 @@ from app.core.config import Settings
 from app.requirements.compact_payload import compact_request
 from app.requirements.grouped_matching import CONFLICT_FIRST_PROMPT, CONDITION_PROMPT, prepare_group_request
 from app.requirements.matching_tools import MATCHING_TOOLS, MatchingTools
-from scripts.benchmark_matching_tools import BoundedHTTP, run_tool_round, tool_metrics, load_saved_first_round, wire
+from scripts.benchmark_matching_tools import (
+    BoundedHTTP, RESULTS_SEPARATOR, SELECTION_PROMPT, load_saved_first_round,
+    prompt_messages, run_tool_round, tool_metrics, wire,
+)
 from scripts.smoke_one_compact_group import prepare_packet, summarize
 from test_znp_first import atom
 
@@ -91,7 +94,7 @@ def test_cannot_read_other_atoms_candidate(packet):
     assert output == {"error": "candidate_outside_atom_scope"}
 
 
-def test_native_two_turns_return_tool_result_and_preserve_reasoning(packet):
+def test_native_selection_then_independent_json_final(packet):
     requests = []
     ids = packet["ids"].forward
     answer = {"links": [
@@ -105,19 +108,26 @@ def test_native_two_turns_return_tool_result_and_preserve_reasoning(packet):
     def handler(request):
         body = json.loads(request.content)
         requests.append(body)
-        assert body["tools"] == MATCHING_TOOLS
         if len(requests) == 1:
+            assert body["tools"] == MATCHING_TOOLS
             assert body["tool_choice"] == "auto"
+            assert SELECTION_PROMPT in body["messages"][0]["content"]
             return httpx.Response(200, json={"choices": [{"finish_reason": "tool_calls", "message": {
                 "role": "assistant", "content": None, "reasoning_content": "test-provider-state",
                 "tool_calls": [{"id": f"call-{i}", "type": "function",
                                 "function": {"name": name, "arguments": tool_args(packet)}}
                                for i, name in enumerate(("get_candidate_context", "verify_params"))],
             }}], "usage": {"total_tokens": 10}})
-        assert body["tool_choice"] == "none"
-        assert body["messages"][2]["reasoning_content"] == "test-provider-state"
-        assert [m["tool_call_id"] for m in body["messages"][3:]] == ["call-0", "call-1"]
-        assert json.loads(body["messages"][3]["content"])["znp"]["text"] == packet["payload"]["text_pool"]["t2"]
+        assert "tools" not in body and "tool_choice" not in body
+        assert body["response_format"] == {"type": "json_object"}
+        assert [m["role"] for m in body["messages"]] == ["system", "user"]
+        assert "test-provider-state" not in wire(body)
+        original, extra = body["messages"][1]["content"].split(RESULTS_SEPARATOR, 1)
+        assert original == packet["encoded"]
+        outputs = json.loads(extra)
+        assert [row["call_id"] for row in outputs] == ["call-0", "call-1"]
+        assert [row["name"] for row in outputs] == ["get_candidate_context", "verify_params"]
+        assert outputs[0]["result"]["znp"]["text"] == packet["payload"]["text_pool"]["t2"]
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
             "role": "assistant", "content": json.dumps(answer), "reasoning_content": "state-2",
         }}], "usage": {"total_tokens": 20}})
@@ -133,6 +143,11 @@ def test_native_two_turns_return_tool_result_and_preserve_reasoning(packet):
             bounded.post("https://example.test")
         assert len(requests) == 2
     assert summarize(packet, decoded)["semantic_controls_pass"]
+    assert trace["messages"][2]["reasoning_content"] == "test-provider-state"
+    assert trace["final_request_messages"] == requests[1]["messages"]
+    _, extra = requests[1]["messages"][1]["content"].split(RESULTS_SEPARATOR, 1)
+    assert [row["result"] for row in json.loads(extra)] == [
+        json.loads(m["content"]) for m in trace["messages"][3:]]
     metrics = tool_metrics(packet, trace)
     assert metrics["requested"] == metrics["executed"] == metrics["successful"] == 2
     assert metrics["focus_ranked_candidates_inspected"] == [{"rank": 1, "clause": "2.4.3"}]
@@ -202,23 +217,26 @@ def test_saved_first_round_dry_run_and_continuation_use_no_extra_initial_call(pa
         load_saved_first_round(tmp_path, {**plan, "request_sha256": "different"})
     offline = {}
     assert run_tool_round(packet, None, context_bytes=512000, trace=offline,
-                          first_message=message, dry_run=True) is None
+                          first_message=message, dry_run=True, legacy_selection=True) is None
     assert 0 < offline["tool_bytes"] < 100000
     assert offline["followup_input_bytes"] > offline["tool_bytes"]
     calls = []
     def handler(request):
         body = json.loads(request.content)
         calls.append(body)
-        assert body["tool_choice"] == "none"
-        assert body["messages"][2]["tool_calls"] == first["tool_calls"]
-        assert body["messages"][3]["tool_call_id"] == "call-original"
+        assert "tools" not in body and "tool_choice" not in body
+        assert body["response_format"] == {"type": "json_object"}
+        assert body["messages"] == offline["final_request_messages"]
+        original, extra = body["messages"][1]["content"].split(RESULTS_SEPARATOR, 1)
+        assert original == packet["encoded"]
+        assert json.loads(extra)[0]["call_id"] == "call-original"
         return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
             "message": {"role": "assistant", "content": '{"links":[]}'}}]})
     with httpx.Client(transport=httpx.MockTransport(handler)) as http:
         bounded = BoundedHTTP(http, max_attempts=1)
         cfg = Settings(_env_file=None, deepseek_api_key="test-key")
         result = run_tool_round(packet, DeepSeekClient(config=cfg, http_client=bounded),
-                                context_bytes=512000, first_message=message)
+                                context_bytes=512000, first_message=message, legacy_selection=True)
         assert result == {"links": []}
         assert bounded.attempts == len(calls) == 1
         with pytest.raises(DeepSeekAPIError, match="budget exhausted"):
@@ -226,3 +244,66 @@ def test_saved_first_round_dry_run_and_continuation_use_no_extra_initial_call(pa
     (tmp_path / "summary.json").write_text(json.dumps({"http_attempts": 2}), encoding="utf-8")
     with pytest.raises(ValueError, match="Not a verified"):
         load_saved_first_round(tmp_path, plan)
+
+
+def test_legacy_selection_prompt_is_preserved_for_saved_request(packet):
+    from app.requirements.matching_tools import TOOL_PROMPT
+    legacy = prompt_messages(packet, legacy_selection=True)
+    current = prompt_messages(packet)
+    assert legacy == [
+        {"role": "system", "content": packet["prompt"] + TOOL_PROMPT
+         + "\nИтоговый ответ должен быть одним JSON-объектом без Markdown."},
+        {"role": "user", "content": packet["encoded"]},
+    ]
+    assert current[1] == legacy[1]
+    assert current[0]["content"] == legacy[0]["content"] + SELECTION_PROMPT
+
+
+@pytest.mark.parametrize("content,expected", [
+    ('<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="get_candidate_context">', "textual tool markup"),
+    ("   ", "empty content"),
+    ("not json", "not JSON"),
+    ("[]", "not a JSON object"),
+])
+def test_final_invalid_response_never_retried_or_executed(packet, content, expected):
+    first = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call-original", "type": "function",
+         "function": {"name": "get_candidate_context", "arguments": tool_args(packet)}}]}
+    trace = {}
+    def handler(request):
+        body = json.loads(request.content)
+        assert "tools" not in body and "tool_choice" not in body
+        assert body["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": content}}]})
+    with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+        bounded = BoundedHTTP(http, max_attempts=1)
+        cfg = Settings(_env_file=None, deepseek_api_key="test-key")
+        with pytest.raises(DeepSeekResponseError, match=expected):
+            run_tool_round(packet, DeepSeekClient(config=cfg, http_client=bounded),
+                           context_bytes=512000, first_message=first, trace=trace)
+        assert bounded.attempts == 1
+    assert trace["requested_tool_calls"] == len(trace["tool_reports"]) == 1
+
+
+def test_final_context_guard_stops_before_http(packet):
+    first = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call-original", "type": "function",
+         "function": {"name": "get_candidate_context", "arguments": tool_args(packet)}}]}
+    trace = {}
+    run_tool_round(packet, None, context_bytes=512000, first_message=first, trace=trace, dry_run=True)
+    with pytest.raises(DeepSeekResponseError, match="context budget"):
+        # No client is passed: reaching the HTTP call would fail the test.
+        run_tool_round(packet, None, context_bytes=trace["followup_input_bytes"] + 6255,
+                       first_message=first)
+
+
+def test_textual_tool_markup_in_first_response_is_not_executed(packet):
+    class Model:
+        def complete_tool_turn(self, **kwargs):
+            return {"role": "assistant", "content": '<｜｜DSML｜｜ calls>'}
+    trace = {}
+    with pytest.raises(DeepSeekResponseError, match="textual tool markup"):
+        run_tool_round(packet, Model(), context_bytes=512000, trace=trace)
+    assert trace["requested_tool_calls"] == 0
+    assert trace["tool_reports"] == []

@@ -1,0 +1,7 @@
+.comparison-mode { margin: 12px 0; padding: 16px; display: grid; gap: 12px; }
+.comparison-mode-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(220px,1fr)); gap: 10px; }
+.comparison-mode-option { display: grid; gap: 6px; text-align: left; padding: 14px; white-space: normal; border: 1px solid currentColor; }
+.comparison-mode-option[aria-pressed='true'] { outline: 2px solid #27834e; outline-offset: -2px; background: rgba(39,131,78,.10); }
+.comparison-mode-option small { font-weight: normal; }
+.comparison-mode-tools { display: flex; gap: 8px; align-items: flex-start; }
+.comparison-mode p { margin: 0; }

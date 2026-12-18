@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review
+from app.documents.parser import TABLE_REVIEW, requires_pdf_layout_review, has_local_pdf_layout_markers
 from app.core.models import (
     Chunk,
     Document,
@@ -254,10 +254,48 @@ def _apply_quote_provenance(
     znp_clauses: dict[str, Clause],
     fragments_by_id: dict[str, Fragment],
     znp_document_id: str | None = None,
+    *,
+    znp_owners=None,
 ) -> None:
+    from app.requirements.evidence_ranges import restore_public_pair
+
     for item in items:
+        details = item.validation_details or {}
+        display_id = details.get("display_link_id")
+        display_pair = None
+        display_has_range = False
+        invalid_links = set()
+        for link in details.get("matches", []):
+            if "evidence_ranges" not in link:
+                continue
+            owner = (znp_owners or {}).get(link.get("atom_id"))
+            pair = (restore_public_pair(link["evidence_ranges"], item.requirement, owner,
+                                        fragments_by_id, znp_document_id) if owner is not None else None)
+            if pair and (pair[0].text != link.get("tu_quote") or pair[1].text != link.get("quote")):
+                pair = None
+            if not pair:
+                invalid_links.add(link.get("link_id"))
+                link["relation"] = "partial"
+                link["warnings"] = list(dict.fromkeys([*link.get("warnings", []),
+                                                       "evidence_range_invalidated"]))
+            if display_id is not None and link.get("link_id") == display_id:
+                display_has_range, display_pair = True, pair
+        if invalid_links:
+            for condition in details.get("obligation_coverage", []):
+                if invalid_links.intersection(condition.get("evidence_ids", [])):
+                    condition["status"] = "needs_review"
+                    condition["checked"] = False
+                    condition["selected_blocking_warnings"] = list(dict.fromkeys([
+                        *condition.get("selected_blocking_warnings", []), "evidence_range_invalidated"]))
+            details["local_obligations_covered"] = all(
+                row["status"] == "fulfilled" for row in details.get("obligation_coverage", []))
+            if item.status == RequirementStatus.fulfilled:
+                item.status = RequirementStatus.needs_review
+                item.reasoning = "Исходный диапазон изменился; требуется повторная проверка доказательства."
         tu_clause = tu_clauses.get(item.requirement.id)
-        tu_fragment = _fragment_for_quote(item.tu_quote, tu_clause, fragments_by_id)
+        tu_fragment = (fragments_by_id.get(display_pair[0].fragment_id) if display_pair
+                       else None if display_has_range
+                       else _fragment_for_quote(item.tu_quote, tu_clause, fragments_by_id))
         if tu_fragment is not None:
             item.tu_fragment_id = tu_fragment.id
             item.tu_page = tu_fragment.page
@@ -275,7 +313,9 @@ def _apply_quote_provenance(
         if item.matched_clause is None:
             continue
         znp_clause = znp_clauses.get(item.matched_clause.id)
-        znp_fragment = _fragment_for_quote(item.znp_quote, znp_clause, fragments_by_id)
+        znp_fragment = (fragments_by_id.get(display_pair[1].fragment_id) if display_pair
+                        else None if display_has_range
+                        else _fragment_for_quote(item.znp_quote, znp_clause, fragments_by_id))
         if znp_fragment is not None:
             item.znp_fragment_id = znp_fragment.id
             item.znp_page = znp_fragment.page
@@ -366,7 +406,8 @@ def prepare_tu_sources(db: Session, document: Document):
     ).order_by(Fragment.page, Fragment.position)).all()
     if not fragments:
         return clauses, {}, None
-    structural = atomize_document(document, fragments)
+    structural = atomize_document(document, fragments,
+                                  merge_numbered_children=not requires_pdf_layout_review(document))
     if requires_pdf_layout_review(document) and structural:
         clauses = [_clause_from_atom(atom) for atom in structural
                    if not is_service_clause(atom.text)]
@@ -403,6 +444,7 @@ def _analyze_test_subset(
     Restrict source inputs BEFORE DeepSeek atomization. Keep every child atom
     of those ten source clauses so splitting cannot silently drop evidence.
     """
+    config = getattr(agent.ai, "config", settings)
     selected_tu = select_technical_preview(tu_raw, limit=10)
     diagnostics.record(
         "comparison.preview_selected", tu_count=len(selected_tu),
@@ -433,10 +475,10 @@ def _analyze_test_subset(
     # number of selected obligations, rather than 15 fixed requests for any
     # input. Nontechnical legal catalogs are excluded before paid work.
     override = getattr(agent, "grouped_matching_override", None)
-    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+    agent.grouped_matching = (config.requirements_grouped_matching_enabled
                               if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
-        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+        config.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
@@ -453,15 +495,15 @@ def _analyze_test_subset(
     coverage_budget = min(30, max(16, expected_obligations * 2))
     ledger = TrackedRequirementsLLM(
         agent.ai,
-        max_calls=min(55, settings.requirements_llm_max_calls),
-        atomization_limit=min(7, settings.requirements_llm_atomization_calls),
+        max_calls=min(55, config.requirements_llm_max_calls),
+        atomization_limit=min(7, config.requirements_llm_atomization_calls),
         matching_limit=20,
         coverage_limit=coverage_budget,
         targeted_limit=0,
         contradictions_limit=3,
     )
     agent.ai = ledger
-    atomization = semantic_atomize(source_atoms, ledger, enabled=settings.requirements_semantic_atomization_enabled)
+    atomization = semantic_atomize(source_atoms, ledger, enabled=config.requirements_semantic_atomization_enabled)
     chosen_atoms = atomization.atoms
 
     tu_schemas: list[TURequirement] = []
@@ -538,6 +580,7 @@ def _analyze_test_subset(
         result.trace_info = {}
     apply_source_coverage_guard(
         result, source_coverage_ledger(znp_fragments, original_atoms),
+        fragments_by_id=fragments,
     )
     result.trace_info["test_mode"] = {
         "enabled": True,
@@ -571,6 +614,7 @@ def analyze_project_requirements(
     progress_callback: Callable[[str, int, int, str | None], None] | None = None,
     on_published: Callable[[CheckRequirementsResponse, Session], None] | None = None,
 ) -> CheckRequirementsResponse:
+    config = getattr(agent.ai, "config", settings)
     project_id = payload.project_id
     diagnostics.record("comparison.documents", tu_document_id=payload.tu_document_id,
                        znp_document_id=payload.znp_document_id)
@@ -626,7 +670,7 @@ def analyze_project_requirements(
         tu_longest=max((len(x.text) for x in tu_raw), default=0),
         znp_longest=max((len(x.text) for x in znp_raw), default=0),
     )
-    if (not tu_raw or not znp_raw) and (payload.test_mode or not settings.requirements_source_recovery_enabled):
+    if (not tu_raw or not znp_raw) and (payload.test_mode or not config.requirements_source_recovery_enabled):
         raise HTTPException(422, "No useful TU requirements or ZNP clauses extracted; check OCR and document structure")
     if progress_callback:
         progress_callback("preparing", 0, len(tu_raw), None)
@@ -673,36 +717,38 @@ def analyze_project_requirements(
     fragments_by_id.update({fragment.id: fragment for fragment in tu_fragments})
     candidates = [
         *source_candidates(tu_fragments, tu_coverage, side="tu",
-                           layout_unverified=requires_pdf_layout_review(tu_doc)),
+                           layout_unverified=requires_pdf_layout_review(tu_doc)
+                           and not has_local_pdf_layout_markers(tu_doc, tu_fragments)),
         *source_candidates(znp_fragments, source_coverage, side="znp",
-                           layout_unverified=requires_pdf_layout_review(znp_doc)),
+                           layout_unverified=requires_pdf_layout_review(znp_doc)
+                           and not has_local_pdf_layout_markers(znp_doc, znp_fragments)),
     ]
-    recovery_limit = (settings.requirements_llm_source_recovery_calls
-                      if settings.requirements_source_recovery_enabled else 0)
+    recovery_limit = (config.requirements_llm_source_recovery_calls
+                      if config.requirements_source_recovery_enabled else 0)
     override = getattr(agent, "grouped_matching_override", None)
-    agent.grouped_matching = (settings.requirements_grouped_matching_enabled
+    agent.grouped_matching = (config.requirements_grouped_matching_enabled
                               if override is None else override)
     agent.batch_stages = agent.grouped_matching and (
-        settings.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
+        config.requirements_stage_batching_enabled if agent.batch_stages is None else agent.batch_stages
     )
     agent.promote_points = bool(agent.batch_stages and agent.promote_points)
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
     agent.review_conditions = bool(agent.grouped_matching and getattr(agent, 'review_conditions', False))
     agent.conflict_first = bool(agent.grouped_matching and getattr(agent, 'conflict_first', False))
     recovery_plan = planned_candidates(candidates, recovery_limit)
-    recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages)
+    recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages, config=config)
                         if agent.grouped_matching else None)
     llm_ledger = TrackedRequirementsLLM(
         agent.ai,
-        max_calls=settings.requirements_llm_max_calls,
-        atomization_limit=settings.requirements_llm_atomization_calls,
+        max_calls=config.requirements_llm_max_calls,
+        atomization_limit=config.requirements_llm_atomization_calls,
         # Reverse search shares the overall request/token budgets. Do not
         # pause an entire full comparison at a separate targeted threshold.
         targeted_limit=None,
         source_recovery_limit=recovery_limit,
     )
     agent.ai = llm_ledger
-    agent.parallelism = settings.requirements_llm_parallelism
+    agent.parallelism = config.requirements_llm_parallelism
     if znp_fragments:
         diagnostics.record(
             "comparison.source_atoms", count=len(original_atoms),
@@ -718,7 +764,7 @@ def analyze_project_requirements(
             section_path=a.section_path, clause_number=a.clause_number,
             sources=[asdict(source) for source in a.sources],
         ) for a in original_atoms]
-        max_rows = max(1, (settings.deepseek_max_tokens - 100) // 200)
+        max_rows = max(1, (config.grouped_output_target - 100) // 200)
         grouped_baseline = sum((len(section) + max_rows - 1) // max_rows
                                for section in section_groups(structural_rows, fragments_by_id))
     # Check the first-pass budget before either path can make paid requests.
@@ -726,7 +772,7 @@ def analyze_project_requirements(
         tu_clauses=tu_raw,
         znp_source_atoms=len(original_atoms) if znp_fragments else len(znp_raw),
         atomization_eligible=(atomization_workload(original_atoms)["eligible"]
-                              if znp_fragments and settings.requirements_semantic_atomization_enabled else 0),
+                              if znp_fragments and config.requirements_semantic_atomization_enabled else 0),
         max_calls=llm_ledger.max_calls,
         atomization_limit=llm_ledger.phase_limits["atomization"],
         targeted_limit=llm_ledger.phase_limits["targeted"],
@@ -773,7 +819,7 @@ def analyze_project_requirements(
             # retrieval and independent contradiction search.
             secondary_atoms.append(candidate.atom)
     recovery_trace = {
-        "enabled": settings.requirements_source_recovery_enabled,
+        "enabled": config.requirements_source_recovery_enabled,
         "planned": len(recovery_plan),
         "planned_requests": len(recovery_batches) if recovery_batches is not None else len(recovery_plan),
         "reviewed": len(roles),
@@ -791,7 +837,7 @@ def analyze_project_requirements(
 
     if znp_fragments:
         atomization_started = perf_counter()
-        semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=settings.requirements_semantic_atomization_enabled)
+        semantic_result = semantic_atomize(original_atoms, agent.ai, enabled=config.requirements_semantic_atomization_enabled)
         atomization_ms = (perf_counter()-atomization_started)*1000
         conservative_atoms = [*semantic_result.atoms, *recovered_znp]
         atomization_trace = semantic_result.trace()
@@ -977,7 +1023,7 @@ def analyze_project_requirements(
         znp_count=len(znp_schemas),
         budget=llm_ledger.trace(),
     )
-    agent.bind_source_document(znp_doc.id, fragments_by_id)
+    agent.bind_source_document(znp_doc.id, fragments_by_id, tu_document_id=tu_doc.id)
     verification_started = perf_counter()
     verify_kwargs = {}
     if progress_callback:
@@ -997,8 +1043,6 @@ def analyze_project_requirements(
     if response.trace_info is None:
         response.trace_info = {}
     response.trace_info["source_recovery"] = recovery_trace
-    apply_source_coverage_guard(response, source_coverage, reviewed_fragment_ids=reviewed["znp"])
-    apply_source_coverage_guard(response, tu_coverage, side="tu", reviewed_fragment_ids=reviewed["tu"])
     if atomization_trace is not None:
         response.trace_info["atomization"] = atomization_trace
         if atomization_trace["degraded"]:
@@ -1029,27 +1073,45 @@ def analyze_project_requirements(
             f"DeepSeek comparison interrupted ({detail}). "
             "No new result was saved; the previous result remains current.",
         )
-    if matching_unreviewed or coverage_unreviewed:
-        # Missing semantic decisions are not evidence of non-compliance.
-        # Publish the collected evidence and the unchecked source rows instead
-        # of rolling back the whole run. Keep explicit human verdicts intact
-        # through the existing preservation logic below.
+    targeted_unreviewed = stages.get("targeted", {}).get("incomplete_requirements", 0)
+    audit_unreviewed = stages.get("contradictions", {}).get("unreviewed", 0)
+    incomplete = bool(matching_unreviewed or coverage_unreviewed or targeted_unreviewed
+                      or audit_unreviewed or stages.get("contradictions", {}).get("failed")
+                      or stages.get("matching", {}).get("limited")
+                      or stages.get("targeted", {}).get("limit_reached"))
+    response.trace_info["assessment_state"] = "incomplete" if incomplete else "complete"
+    if incomplete:
+        # Preserve a diagnostic snapshot, never overwrite official findings
+        # or human decisions with an unfinished automatic assessment.
         partial = {
             "matching_unreviewed": matching_unreviewed,
             "coverage_unreviewed": coverage_unreviewed,
+            "targeted_unreviewed": targeted_unreviewed,
+            "audit_unreviewed": audit_unreviewed,
         }
         response.trace_info["partial_result"] = partial
         response.trace_info["degraded"] = True
         for item in response.checked_requirements:
             details = item.validation_details or {}
-            details["partial_result"] = partial
-            item.validation_details = details
-            unchecked_conditions = any(
+            # Legacy reports have no comparison snapshot. Persist the global
+            # summary separately from the requirement-local warning.
+            details["comparison_partial_result"] = partial
+            pending_ids = details.get("matching_pending_atom_ids")
+            # Older producers without local matching diagnostics fail closed.
+            local_matching = (matching_unreviewed if pending_ids is None
+                              else len(pending_ids))
+            unchecked_conditions = sum(
                 row.get("checked") is False
                 for row in details.get("obligation_coverage", [])
             )
+            if local_matching or unchecked_conditions or item.status == RequirementStatus.missing:
+                details["partial_result"] = {
+                    "matching_unreviewed": local_matching,
+                    "coverage_unreviewed": unchecked_conditions,
+                }
+            item.validation_details = details
             if (not item.is_confirmed_by_human and
-                    (matching_unreviewed or unchecked_conditions or
+                    (local_matching or unchecked_conditions or
                      item.status == RequirementStatus.missing)):
                 if item.status != RequirementStatus.needs_review:
                     item.reasoning = (
@@ -1069,7 +1131,21 @@ def analyze_project_requirements(
     _attach_provenance(response.checked_requirements, tu_schemas, znp_schemas)
     _apply_quote_provenance(
         response.checked_requirements, tu_clauses, znp_clauses, fragments_by_id, znp_doc.id,
+        znp_owners={item.id: item for item in [*znp_schemas, *secondary_schemas]},
     )
+    apply_source_coverage_guard(response, source_coverage, reviewed_fragment_ids=reviewed["znp"],
+                                fragments_by_id=fragments_by_id)
+    apply_source_coverage_guard(response, tu_coverage, side="tu", reviewed_fragment_ids=reviewed["tu"],
+                                fragments_by_id=fragments_by_id)
+    if incomplete:
+        response.stats = requirement_stats(item.status for item in response.checked_requirements)
+        # Preparation may have created/deleted requirements in this transaction.
+        # Roll all of that back before saving the read-only diagnostic result.
+        db.rollback()
+        if on_published is not None:
+            on_published(response, db)
+            db.commit()
+        return response
     for item in response.checked_requirements:
         db_requirement = db_requirements.get(item.requirement.id)
         item.automatic_status = item.status
