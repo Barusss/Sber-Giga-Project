@@ -87,6 +87,15 @@ def make_answer_content(payload: dict | None = None, *, rows: list[dict] | None 
     return json.dumps({"links": rows}, ensure_ascii=False)
 
 
+def make_local_answer_content(payload: dict | None = None, *, rows: list[dict] | None = None) -> str:
+    if rows is None:
+        rows = default_answer_rows(payload)
+    from app.requirements.compact_payload import compact_request
+
+    _, ids = compact_request(payload or make_payload(), records=True)
+    return json.dumps(ids.encode({"links": rows}), ensure_ascii=False)
+
+
 def make_case(case_id: str = "case-1", **overrides) -> dict:
     payload = overrides.pop("payload", None) or make_payload()
     expected = overrides.pop("expected", None)
@@ -99,7 +108,7 @@ def make_case(case_id: str = "case-1", **overrides) -> dict:
         }
     responses = overrides.pop("responses", None)
     if responses is None:
-        responses = [{"role": "assistant", "content": make_answer_content(payload)}]
+        responses = [{"role": "assistant", "content": make_local_answer_content(payload)}]
     case = {
         "case_id": case_id,
         "kind": "native_tool_matching",
