@@ -409,6 +409,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
             "obligation_id": obligation.id, "text": obligation.text,
             "status": "needs_review", "evidence_ids": [],
             "reasoning": "Модель не вернула проверяемые идентификаторы доказательств",
+            "blocking_reasons": ["invalid_evidence_ids"],
             "checked": False,
         }
     chosen = list(dict.fromkeys(selected))
@@ -444,9 +445,24 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
                 return True
         return semantic_scope_conflict(required_scope, stated_scope)
 
-    safe = safe and obligation_params["supports_safe"] and not any(
-        evidence_scope_conflict(allowed[key]) for key in chosen
-    )
+    scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
+    reasons = []
+    if not chosen:
+        reasons.append("evidence_incomplete")
+    if response.get("covered") is not True:
+        reasons.append("model_rejected")
+    if response.get("object_consistent") is not True or scope_conflict:
+        reasons.append("object_mismatch")
+    if any(not coverage_scope_allows(allowed[key]) for key in chosen):
+        reasons.append("link_scope_or_relation_invalid")
+    reasons.extend(sorted({w for key in chosen
+                           for w in blocking_coverage_warnings(allowed[key], obligation)}))
+    if not obligation_params["supports_safe"]:
+        reasons.extend("parameter:" + kind for kind in
+                       (obligation_params["mismatch_types"] or ["unparsed"]))
+    if obligation.uncertain_scope:
+        reasons.append("scope_unresolved")
+    safe = safe and obligation_params["supports_safe"] and not scope_conflict
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
@@ -459,7 +475,9 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         # representative set. Ordinary existence claims need only sufficient
         # evidence plus the independent contradiction scan.
         complete = False
+        reasons.append("universal_candidate_limit")
     return {
+        "blocking_reasons": list(dict.fromkeys(reasons)),
         "obligation_id": obligation.id, "text": obligation.text,
         "status": "fulfilled" if complete else "needs_review",
         "evidence_ids": chosen, "checked": True,

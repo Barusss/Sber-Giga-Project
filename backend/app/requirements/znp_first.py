@@ -1988,6 +1988,12 @@ class ZnPFirstAgent:
                 "targeted_model_calls": targeted_calls,
                 "independent_conflict_candidates": sum(a["candidate_count"] for a in audits.values()),
                 "independent_conflict_links": sum(len(a["confirmed"]) for a in audits.values()),
+                "coverage_blocking_reasons": dict(Counter(
+                    reason for rows in coverage_results.values() for row in rows
+                    for reason in row.get("blocking_reasons", [
+                        "no_evidence" if row["status"] == "uncovered" else "coverage_unresolved"
+                    ] if row["status"] != "fulfilled" else [])
+                )),
                 "uncovered_obligations": sum(sum(r["status"] != "fulfilled" for r in rows)
                                             for rows in coverage_results.values()),
                 "retrieval_limited_atoms": len(set(limited_atoms)),

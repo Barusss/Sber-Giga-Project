@@ -219,3 +219,13 @@ def test_budget_plan_does_not_warn_about_disabled_targeted_cap():
     assert plan.targeted_limit is None
     assert not any(w.startswith("targeted_cap") for w in plan.warnings)
     assert not plan.blockers
+
+
+def test_coverage_reports_model_and_parameter_rejections():
+    from app.requirements.coverage import validate_coverage_response
+    req, obligations, evidence = case()
+    result = validate_coverage_response(req, obligations[0], evidence, {
+        "covered": False, "object_consistent": True, "evidence_ids": ["e1"],
+    })
+    assert result["status"] == "needs_review"
+    assert "model_rejected" in result["blocking_reasons"]
