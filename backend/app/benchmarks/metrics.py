@@ -127,6 +127,7 @@ def evaluate_tool_calls(
 
 LOW_SAMPLE_WARNING = "Мало измерений: p95 неустойчив (меньше 20)."
 EMPTY_LATENCY_WARNING = "Нет измерений latency."
+EMPTY_PROVIDER_WARNING = "Нет сохранённых измерений provider latency."
 _INSUFFICIENT_THRESHOLD = 20
 
 
@@ -169,4 +170,18 @@ def latency_stats(samples: list[float]) -> dict:
         "max": round(ordered[-1], 3),
         "insufficient_samples": insufficient,
         "warning": LOW_SAMPLE_WARNING if insufficient else None,
+    }
+
+
+def aggregate_latency(
+    local_samples: list[float],
+    provider_samples: list[float | None],
+) -> dict:
+    provider_values = [value for value in provider_samples if value is not None]
+    provider = latency_stats(provider_values)
+    if provider["count"] == 0:
+        provider["warning"] = EMPTY_PROVIDER_WARNING
+    return {
+        "local": latency_stats(local_samples),
+        "provider": provider,
     }

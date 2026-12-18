@@ -6,6 +6,7 @@ import pytest
 from app.benchmarks.metrics import (
     LinkComparison,
     ToolCallStats,
+    aggregate_latency,
     compare_links,
     evaluate_tool_calls,
     latency_stats,
@@ -408,3 +409,66 @@ def test_latency_stats_median_min_max_p50_p95():
     assert stats["max"] == 200.0
     assert stats["insufficient_samples"] is True
     assert stats["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."
+
+
+def test_aggregate_latency_reports_provider_only_from_saved_values():
+    result = aggregate_latency(
+        local_samples=[1.1, 1.2],
+        provider_samples=[1000.0, None, 2000.0],
+    )
+    assert result["local"]["count"] == 2
+    assert result["local"]["p50"] == 1.15
+    assert result["local"]["p95"] == 1.195
+    assert result["local"]["min"] == 1.1
+    assert result["local"]["max"] == 1.2
+
+    provider = result["provider"]
+    assert provider["count"] == 2
+    assert provider["p50"] == 1500.0
+    assert provider["p95"] == 1950.0
+    assert provider["min"] == 1000.0
+    assert provider["median"] == 1500.0
+    assert provider["max"] == 2000.0
+    assert provider["insufficient_samples"] is True
+    assert provider["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."
+    assert 1.1 not in [
+        provider["p50"],
+        provider["p95"],
+        provider["min"],
+        provider["median"],
+        provider["max"],
+    ]
+
+
+def test_aggregate_latency_without_provider_values_has_distinct_warning():
+    result = aggregate_latency(
+        local_samples=[1.1],
+        provider_samples=[None, None],
+    )
+    assert result["local"]["count"] == 1
+    assert result["provider"] == {
+        "count": 0,
+        "p50": None,
+        "p95": None,
+        "min": None,
+        "median": None,
+        "max": None,
+        "insufficient_samples": True,
+        "warning": "Нет сохранённых измерений provider latency.",
+    }
+
+
+def test_aggregate_latency_does_not_mix_local_and_provider_statistics():
+    result = aggregate_latency(local_samples=[1000.0], provider_samples=[])
+    assert result["local"]["p50"] == 1000.0
+    assert result["provider"]["count"] == 0
+    assert result["provider"]["p50"] is None
+
+    provider_many = aggregate_latency(
+        local_samples=[1.1],
+        provider_samples=[float(v) for v in range(1, 21)],
+    )
+    assert provider_many["provider"]["count"] == 20
+    assert provider_many["provider"]["insufficient_samples"] is False
+    assert provider_many["provider"]["warning"] is None
+    assert provider_many["local"]["count"] == 1
