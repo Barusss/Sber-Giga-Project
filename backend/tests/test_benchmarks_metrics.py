@@ -8,6 +8,8 @@ from app.benchmarks.metrics import (
     ToolCallStats,
     compare_links,
     evaluate_tool_calls,
+    latency_stats,
+    percentile,
     task_success,
 )
 from app.benchmarks.replay import ReplayOutcome, reconstruct_packet, replay_case
@@ -344,3 +346,65 @@ def test_evaluate_tool_calls_invalid_json_arguments_do_not_match_or_crash():
     assert stats.call_validity_percent == 100.0
     assert stats.execution_rate_percent == 0.0
     assert stats.tool_accuracy_percent == 0.0
+
+
+def test_percentile_r7_exact_values_and_no_mutation():
+    assert percentile([120], 0.5) == 120
+    assert percentile([100, 120, 140], 0.5) == 120
+    assert percentile([100, 200], 0.5) == 150
+    assert percentile([10, 20], 0.95) == 19.5
+
+    original = [140, 100, 120, 200]
+    snapshot = list(original)
+    assert percentile(original, 0.5) == percentile(sorted(original), 0.5)
+    assert percentile(original, 0.95) == percentile(sorted(original), 0.95)
+    assert original == snapshot
+
+
+def test_percentile_rejects_out_of_range_q():
+    with pytest.raises(ValueError):
+        percentile([1], 1.1)
+    with pytest.raises(ValueError):
+        percentile([1], -0.1)
+
+
+def test_latency_stats_empty_single_and_insufficient_samples():
+    assert latency_stats([]) == {
+        "count": 0,
+        "p50": None,
+        "p95": None,
+        "min": None,
+        "median": None,
+        "max": None,
+        "insufficient_samples": True,
+        "warning": "Нет измерений latency.",
+    }
+    single = latency_stats([5])
+    assert single["count"] == 1
+    assert single["p50"] == 5.0
+    assert single["p95"] == 5.0
+    assert single["min"] == 5.0
+    assert single["median"] == 5.0
+    assert single["max"] == 5.0
+    assert single["insufficient_samples"] is True
+    assert single["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."
+
+    nineteen = latency_stats([float(v) for v in range(1, 20)])
+    assert nineteen["insufficient_samples"] is True
+    assert nineteen["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."
+
+    twenty = latency_stats([float(v) for v in range(1, 21)])
+    assert twenty["insufficient_samples"] is False
+    assert twenty["warning"] is None
+
+
+def test_latency_stats_median_min_max_p50_p95():
+    stats = latency_stats([100.0, 200.0])
+    assert stats["count"] == 2
+    assert stats["min"] == 100.0
+    assert stats["median"] == 150.0
+    assert stats["p50"] == 150.0
+    assert stats["p95"] == 195.0
+    assert stats["max"] == 200.0
+    assert stats["insufficient_samples"] is True
+    assert stats["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."

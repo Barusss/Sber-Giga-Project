@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
+import math
 
 from app.requirements.compact_payload import LocalIds
 
@@ -122,3 +123,50 @@ def evaluate_tool_calls(
         execution_rate_percent=_percent(execution_successes, requested_calls),
         tool_accuracy_percent=_percent(successful_matching_calls, expected_calls),
     )
+
+
+LOW_SAMPLE_WARNING = "Мало измерений: p95 неустойчив (меньше 20)."
+EMPTY_LATENCY_WARNING = "Нет измерений latency."
+_INSUFFICIENT_THRESHOLD = 20
+
+
+def percentile(samples: list[float], q: float) -> float | None:
+    if not 0 <= q <= 1:
+        raise ValueError("q must be between 0 and 1")
+    if not samples:
+        return None
+    ordered = sorted(samples)
+    rank = (len(ordered) - 1) * q
+    lower = math.floor(rank)
+    upper = math.ceil(rank)
+    value = ordered[lower] + (ordered[upper] - ordered[lower]) * (rank - lower)
+    return round(value, 3)
+
+
+def latency_stats(samples: list[float]) -> dict:
+    ordered = sorted(samples)
+    count = len(ordered)
+    if count == 0:
+        return {
+            "count": 0,
+            "p50": None,
+            "p95": None,
+            "min": None,
+            "median": None,
+            "max": None,
+            "insufficient_samples": True,
+            "warning": EMPTY_LATENCY_WARNING,
+        }
+    p50 = percentile(ordered, 0.5)
+    p95 = percentile(ordered, 0.95)
+    insufficient = count < _INSUFFICIENT_THRESHOLD
+    return {
+        "count": count,
+        "p50": p50,
+        "p95": p95,
+        "min": round(ordered[0], 3),
+        "median": p50,
+        "max": round(ordered[-1], 3),
+        "insufficient_samples": insufficient,
+        "warning": LOW_SAMPLE_WARNING if insufficient else None,
+    }
