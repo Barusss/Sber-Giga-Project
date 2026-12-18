@@ -42,7 +42,7 @@ def _skip_reason(fragment: Fragment, *, side: str = "znp") -> str | None:
         # additional obligations. Never exclude the entire catalog by title.
         if re.fullmatch(r"основание:\s*заявка\s*№\s*[\w/-]+\s+на\s+присоединение[.]?", text, re.I):
             return "administrative_application_reference"
-        if re.fullmatch(r"(?:приложение\s+[А-ЯA-Z]\.\s*)?(?:перечень|список)\s+сокращений", text, re.I):
+        if re.fullmatch(r"(?:приложение\s+[А-ЯA-Z]\.\s*)?(?:перечень|список)\s+сокращений(?:\s*\n\s*сокращение\s+расшифровка)?", text, re.I):
             return "abbreviation_catalog_heading"
         if fragment.block_type == "table_row" and re.fullmatch(r"сокращение\s*\|\s*расшифровка", text, re.I):
             return "abbreviation_catalog_header"
@@ -317,7 +317,14 @@ def _source_dependencies(item, side, atoms_by_id):
         if item.znp_fragment_id:
             result.add(item.znp_fragment_id)
     details = item.validation_details or {}
-    for link in details.get("matches", []):
+    coverage = details.get("obligation_coverage", [])
+    selected_ids = {key for row in coverage for key in row.get("evidence_ids", [])}
+    complete_selection = bool(coverage and all(
+        row.get("status") == "fulfilled" and row.get("evidence_ids") for row in coverage))
+    matches = details.get("matches", [])
+    if complete_selection and selected_ids <= {link.get("link_id") for link in matches}:
+        matches = [link for link in matches if link.get("link_id") in selected_ids]
+    for link in matches:
         fid = link.get("tu_fragment_id" if side == "tu" else "fragment_id")
         if fid:
             result.add(fid)
@@ -381,7 +388,21 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
         # treated as clean merely because another fragment was role-reviewed.
         for fid in remaining - affected:
             fragment = fragments_by_id.get(fid)
-            if fragment is not None and scope_overlap(item.requirement.text, fragment.text or ""):
+            if fragment is None:
+                continue
+            if re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?", (fragment.text or "").strip()):
+                # A detached bare value has no subject. Keep it unclassified,
+                # but only associate it with nearby evidence on its own page.
+                # Explicit dependencies above always remain blocking.
+                nearby = any(
+                    (source := fragments_by_id.get(dependency)) is not None
+                    and source.page == fragment.page
+                    and abs(source.position - fragment.position) <= 2
+                    for dependency in dependencies
+                )
+                if nearby:
+                    affected.add(fid)
+            elif scope_overlap(item.requirement.text, fragment.text or ""):
                 affected.add(fid)
         provenance_missing = not dependencies or not dependencies <= records.keys()
         if not unknown and not affected and (all_reviewed or not provenance_missing):
