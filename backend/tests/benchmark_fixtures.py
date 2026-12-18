@@ -1,6 +1,9 @@
 """Synthetic offline benchmark fixtures; no private documents or golden data."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 
 def make_payload() -> dict:
     return {
@@ -50,3 +53,74 @@ def make_payload() -> dict:
             },
         ],
     }
+
+
+def default_answer_rows(payload: dict | None = None) -> list[dict]:
+    payload = payload or make_payload()
+    return [
+        {
+            "atom_id": "znp-1",
+            "role": "technical",
+            "role_reason": "Проверено",
+            "search_more": False,
+            "links": [{
+                "requirement_id": "tu-1",
+                "relation": "conflicts",
+                "tu_quote": payload["text_pool"]["t1"],
+                "znp_quote": payload["text_pool"]["t2"],
+                "reasoning": "Различаются",
+            }],
+        },
+        {
+            "atom_id": "znp-2",
+            "role": "technical",
+            "role_reason": "Проверено",
+            "search_more": False,
+            "links": [],
+        },
+    ]
+
+
+def make_answer_content(payload: dict | None = None, *, rows: list[dict] | None = None) -> str:
+    if rows is None:
+        rows = default_answer_rows(payload)
+    return json.dumps({"links": rows}, ensure_ascii=False)
+
+
+def make_case(case_id: str = "case-1", **overrides) -> dict:
+    payload = overrides.pop("payload", None) or make_payload()
+    expected = overrides.pop("expected", None)
+    if expected is None:
+        expected = {
+            "tools": [],
+            "links": [{"atom_id": "znp-1", "requirement_id": "tu-1", "relation": "conflicts"}],
+            "forbidden_links": [],
+            "link_mode": "exact",
+        }
+    responses = overrides.pop("responses", None)
+    if responses is None:
+        responses = [{"role": "assistant", "content": make_answer_content(payload)}]
+    case = {
+        "case_id": case_id,
+        "kind": "native_tool_matching",
+        "packet": {"payload": payload},
+        "responses": responses,
+        "expected": expected,
+    }
+    case.update(overrides)
+    return case
+
+
+def make_dataset(*cases: dict, dataset_id: str = "synthetic-private-001") -> dict:
+    return {
+        "schema_version": 1,
+        "dataset_id": dataset_id,
+        "cases": list(cases) or [make_case()],
+    }
+
+
+def write_json(path: Path, data: object) -> Path:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    return path

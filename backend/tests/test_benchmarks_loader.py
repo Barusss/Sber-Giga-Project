@@ -10,6 +10,7 @@ from app.benchmarks.schema import (
     CASE_KIND,
     parse_dataset,
 )
+from benchmark_fixtures import make_case, make_dataset, write_json
 
 
 def raw_dataset(case_id="case-1", kind=CASE_KIND):
@@ -71,3 +72,12 @@ def test_load_dataset_case_error_contains_case_id(tmp_path):
     with pytest.raises(BenchmarkDatasetError) as exc:
         load_dataset(path)
     assert "bad-case-42" in str(exc.value)
+
+
+def test_synthetic_case_and_dataset_factories_load(tmp_path):
+    data = make_dataset(make_case("case-1"), make_case("case-2"))
+    path = write_json(tmp_path / "nested" / "dataset.json", data)
+    loaded = load_dataset(path)
+    assert [case.case_id for case in loaded.cases] == ["case-1", "case-2"]
+    assert loaded.cases[0].expected.links[0].atom_id == "znp-1"
+    assert loaded.cases[0].responses[0]["role"] == "assistant"
