@@ -93,12 +93,18 @@ def test_main_writes_report_and_returns_zero(tmp_path, monkeypatch, capsys):
     assert str(out_path) in captured.out
 
 
-def test_main_dataset_error_returns_two_without_creating_out_file(tmp_path, capsys):
+def test_main_dataset_error_returns_two_without_creating_out_file(tmp_path, monkeypatch, capsys):
+    from app.benchmarks import cli
     from app.benchmarks.cli import main
 
     broken = tmp_path / "broken.json"
     broken.write_text("{bad", encoding="utf-8")
     out_path = tmp_path / "result.json"
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("run_dataset must not be called for invalid dataset")
+
+    monkeypatch.setattr(cli, "run_dataset", unexpected)
     code = main(["--dataset", str(broken), "--out", str(out_path)])
     assert code == 2
     assert not out_path.exists()
@@ -186,3 +192,52 @@ def test_module_runs_dataset_subprocess(tmp_path):
     assert report["case_count"] == 1
     assert report["latency_repeats"] == 1
     assert report["task_success"]["total"] == 1
+
+
+def test_invalid_latency_repeats_exits_two_without_reading_or_writing(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    from app.benchmarks import cli
+    from app.benchmarks.cli import main
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("dataset must not be touched on argument error")
+
+    monkeypatch.setattr(cli, "load_dataset", unexpected)
+    monkeypatch.setattr(cli, "run_dataset", unexpected)
+    out_path = tmp_path / "result.json"
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "--dataset", str(tmp_path / "missing.json"),
+            "--out", str(out_path),
+            "--latency-repeats", "0",
+        ])
+    assert exc.value.code == 2
+    assert not out_path.exists()
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+
+
+def test_main_can_be_called_twice_in_same_process(tmp_path, monkeypatch):
+    from app.benchmarks.cli import main
+
+    monkeypatch.setattr(time, "perf_counter", lambda: 0.0)
+    dataset_path = valid_dataset_path(tmp_path)
+    first_out = tmp_path / "first.json"
+    second_out = tmp_path / "second.json"
+    assert main([
+        "--dataset", str(dataset_path),
+        "--out", str(first_out),
+        "--latency-repeats", "1",
+    ]) == 0
+    assert main([
+        "--dataset", str(dataset_path),
+        "--out", str(second_out),
+        "--latency-repeats", "1",
+    ]) == 0
+    first = json.loads(first_out.read_text(encoding="utf-8"))
+    second = json.loads(second_out.read_text(encoding="utf-8"))
+    assert first == second
+    assert first["case_count"] == 1
