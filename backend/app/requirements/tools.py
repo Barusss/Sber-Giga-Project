@@ -1380,6 +1380,8 @@ def _verification_lifetimes(text: str) -> list[dict[str, str]]:
             scope = 'equipment_life'
         elif re.search(r'срок\w*\s+действ|действи\w*\s+документ', context, re.I):
             scope = 'document_validity'
+        elif re.search(r'хранени\w*\s+данн\w*', context, re.I):
+            scope = 'data_retention'
         op = (m.group('op') or '').casefold().strip()
         comparison = _comparison_kind(op) if op else 'value'
         if op in {'более', 'выше'}:
@@ -1624,10 +1626,69 @@ def excitation_mode_opposition(required: str, stated: str) -> bool:
     return len(modes) == 1 and bool(excitation_modes(stated) - modes)
 
 
+# Restrict projection to explicit, independently labelled equipment rows.
+# Ambiguous rows, repeated IDs and table cells retain the original checks.
+_EQUIPMENT_ROW = re.compile(
+    r"^\s*(?:[•●–—-]\s*|\d+[.)]\s*)?"
+    r"(?P<kind>газов\w*\s+турбин\w*|парова?\w*\s+турбин\w*|"
+    r"кот[её]л[- ]утилизатор\w*|ДЭС\b|дизель[- ]генератор\w*|СОПТ\b|КРУЭ\b)",
+    re.I,
+)
+
+
+def _equipment_row_kind(line):
+    match = _EQUIPMENT_ROW.match(line)
+    if not match:
+        return None
+    kind = match.group("kind").casefold()
+    if kind.startswith("газов"):
+        return "gas_turbine"
+    if kind.startswith("пар"):
+        return "steam_turbine"
+    if kind.startswith("кот"):
+        return "heat_recovery_boiler"
+    if kind.startswith(("дэс", "дизель")):
+        return "diesel"
+    return kind
+
+
+def _project_equipment_rows(required, stated):
+    target = _equipment_row_kind(required)
+    if not target or "\n" in required.strip() or "|" in stated:
+        return stated
+    lines = stated.splitlines()
+    labels = [_equipment_row_kind(line) for line in lines]
+    # Require explicit rows on both sides and no unlabeled continuation
+    # after a labelled row. Never select one of several same-object rows.
+    if labels.count(target) != 1 or len(set(labels) - {None}) < 2:
+        return stated
+    first = next(i for i, label in enumerate(labels) if label)
+    if any(not label for label in labels[first:]):
+        return stated
+    return lines[labels.index(target)]
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
+    znp_text = _project_equipment_rows(tu_text, znp_text)
     mismatches: list[str] = []
     mismatch_types: list[str] = []
+    # Multiplicity is a separate requirement from the equipment unit rating.
+    count_pattern = r"(?<!\d)(\d+)\s*[×хx*]\s*(\d+(?:[.,]\d+)?)\s*(кВт|МВт)\b"
+    for count, value, unit in re.findall(count_pattern, tu_text, re.I):
+        stated = re.findall(count_pattern, znp_text, re.I)
+        # Explicit count wording for diesel generators is equivalent to 2×.
+        if re.search(r"\bДЭС\b|дизель[- ]генератор", tu_text, re.I):
+            words = {"один": "1", "два": "2", "три": "3", "четыре": "4"}
+            spelled = re.findall(
+                r"\b(один|два|три|четыре|\d+)\s+дизель[- ]генератор\w*"
+                r"\s+(?:мощностью\s+)?(?:по\s+)?(\d+(?:[.,]\d+)?)\s*(кВт|МВт)\b",
+                znp_text, re.I)
+            stated.extend((words.get(c.casefold(), c), v, u) for c,v,u in spelled)
+        if not any((c, _normalize_number(v), u.casefold()) ==
+                   (count, _normalize_number(value), unit.casefold()) for c, v, u in stated):
+            mismatches.append("Количество единиц оборудования не подтверждено")
+            mismatch_types.append("equipment_count_unknown")
     required_modes = excitation_modes(tu_text)
     stated_modes = excitation_modes(znp_text)
     if len(required_modes) == 1 and (required_modes != stated_modes):
