@@ -137,3 +137,23 @@ def test_parse_dataset_rejects_invalid_packet_payload(case, fragment):
     message = str(exc.value)
     assert "case-1" in message or "cases[0]" in message
     assert fragment in message
+
+
+@pytest.mark.parametrize("responses", ["bad", [], [{}, {}, {}], ["bad"]])
+def test_parse_dataset_rejects_invalid_responses(responses):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(raw_case(responses=responses)))
+    assert "responses" in str(exc.value)
+
+
+def test_parse_dataset_accepts_one_or_two_saved_responses_with_arbitrary_tool_calls():
+    single = parse_dataset(raw_dataset(raw_case()))
+    assert len(single.cases[0].responses) == 1
+
+    two = raw_case(responses=[
+        {"role": "assistant", "content": None, "tool_calls": "not-a-list"},
+        {"role": "assistant", "content": "{\"links\": []}"},
+    ])
+    parsed = parse_dataset(raw_dataset(two))
+    assert len(parsed.cases[0].responses) == 2
+    assert parsed.cases[0].responses[0]["tool_calls"] == "not-a-list"

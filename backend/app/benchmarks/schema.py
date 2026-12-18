@@ -69,6 +69,17 @@ def _parse_payload(raw: dict, case_id: str) -> dict:
     return payload
 
 
+def _parse_responses(raw: dict, case_id: str) -> list[dict]:
+    responses = raw.get("responses")
+    if not isinstance(responses, list) or len(responses) not in (1, 2):
+        raise BenchmarkDatasetError(
+            f"case {case_id}: responses must be a list of 1 or 2 objects",
+        )
+    if not all(isinstance(response, dict) for response in responses):
+        raise BenchmarkDatasetError(f"case {case_id}: responses must contain objects")
+    return responses
+
+
 def _parse_case(raw: object, index: int) -> BenchmarkCase:
     if not isinstance(raw, dict):
         raise BenchmarkDatasetError(f"cases[{index}] must be an object")
@@ -80,11 +91,12 @@ def _parse_case(raw: object, index: int) -> BenchmarkCase:
     if not isinstance(kind, str) or kind.strip() != CASE_KIND:
         raise BenchmarkDatasetError(f"case {normalized_id}: kind must be {CASE_KIND}")
     payload = _parse_payload(raw, normalized_id)
+    responses = _parse_responses(raw, normalized_id)
     return BenchmarkCase(
         case_id=normalized_id,
         kind=CASE_KIND,
         payload=payload,
-        responses=[],
+        responses=responses,
         expected=ExpectedResult(tools=[], links=[]),
     )
 
