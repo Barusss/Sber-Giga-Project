@@ -185,3 +185,63 @@ def aggregate_latency(
         "local": latency_stats(local_samples),
         "provider": provider,
     }
+
+
+_TOOL_COUNTERS = (
+    "requested_calls",
+    "expected_calls",
+    "valid_calls",
+    "executed_calls",
+    "execution_successes",
+    "matched_any_calls",
+    "successful_matching_calls",
+    "unexpected_calls",
+    "missing_expected_calls",
+)
+
+
+def aggregate_results(
+    case_results: list[dict],
+    *,
+    provider_latency_samples: list[float | None] | None = None,
+) -> dict:
+    total = len(case_results)
+    passed = sum(1 for case in case_results if case.get("task_success") is True)
+    tool_totals = {name: 0 for name in _TOOL_COUNTERS}
+    no_tool_cases_with_calls = 0
+    local_samples: list[float] = []
+    for case in case_results:
+        tool = case.get("tool_calling", {})
+        for name in _TOOL_COUNTERS:
+            tool_totals[name] += int(tool.get(name, 0) or 0)
+        if tool.get("expected_calls", 0) == 0 and tool.get("requested_calls", 0) > 0:
+            no_tool_cases_with_calls += 1
+        local_samples.extend(case.get("latency_ms", {}).get("samples", []))
+    tool_calling = {
+        **tool_totals,
+        "no_tool_cases_with_calls": no_tool_cases_with_calls,
+        "call_validity_percent": _percent(
+            tool_totals["valid_calls"],
+            tool_totals["requested_calls"],
+        ),
+        "execution_rate_percent": _percent(
+            tool_totals["execution_successes"],
+            tool_totals["requested_calls"],
+        ),
+        "tool_accuracy_percent": _percent(
+            tool_totals["successful_matching_calls"],
+            tool_totals["expected_calls"],
+        ),
+    }
+    return {
+        "task_success": {
+            "total": total,
+            "passed": passed,
+            "percent": _percent(passed, total),
+        },
+        "tool_calling": tool_calling,
+        "latency": aggregate_latency(
+            local_samples,
+            list(provider_latency_samples or []),
+        ),
+    }

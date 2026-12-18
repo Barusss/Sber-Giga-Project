@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from app.benchmarks import runner
+from app.benchmarks.metrics import aggregate_results
 from app.benchmarks.runner import run_case
 from app.benchmarks.schema import parse_dataset
 from benchmark_fixtures import make_case, make_dataset, make_local_answer_content, make_payload
@@ -139,3 +139,164 @@ def test_run_case_result_shape_matches_contract():
     assert result["tool_calling"]["execution_rate_percent"] is None
     assert result["tool_calling"]["tool_accuracy_percent"] is None
     json.dumps(result)
+
+
+def synthetic_case_result(
+    case_id,
+    *,
+    success=True,
+    tool_calling=None,
+    samples=None,
+):
+    counters = {
+        "requested_calls": 0,
+        "expected_calls": 0,
+        "valid_calls": 0,
+        "executed_calls": 0,
+        "execution_successes": 0,
+        "matched_any_calls": 0,
+        "successful_matching_calls": 0,
+        "unexpected_calls": 0,
+        "missing_expected_calls": 0,
+        "call_validity_percent": None,
+        "execution_rate_percent": None,
+        "tool_accuracy_percent": None,
+    }
+    counters.update(tool_calling or {})
+    return {
+        "case_id": case_id,
+        "task_success": success,
+        "tool_calling": counters,
+        "latency_ms": {"samples": list(samples or [1.0])},
+    }
+
+
+def test_aggregate_results_task_success_counts_and_percent():
+    results = [
+        synthetic_case_result("case-1", success=True),
+        synthetic_case_result("case-2", success=False),
+    ]
+    report = aggregate_results(results)
+    assert report["task_success"] == {"total": 2, "passed": 1, "percent": 50.0}
+
+
+def test_aggregate_results_sums_tool_counters_and_recomputes_percentages():
+    results = [
+        synthetic_case_result(
+            "case-1",
+            tool_calling={
+                "requested_calls": 1,
+                "expected_calls": 2,
+                "valid_calls": 1,
+                "executed_calls": 1,
+                "execution_successes": 1,
+                "matched_any_calls": 1,
+                "successful_matching_calls": 1,
+                "unexpected_calls": 0,
+                "missing_expected_calls": 1,
+            },
+        ),
+        synthetic_case_result(
+            "case-2",
+            tool_calling={
+                "requested_calls": 3,
+                "expected_calls": 1,
+                "valid_calls": 0,
+                "executed_calls": 0,
+                "execution_successes": 0,
+                "matched_any_calls": 0,
+                "successful_matching_calls": 0,
+                "unexpected_calls": 3,
+                "missing_expected_calls": 1,
+            },
+        ),
+    ]
+    tool_calling = aggregate_results(results)["tool_calling"]
+    assert tool_calling == {
+        "requested_calls": 4,
+        "expected_calls": 3,
+        "valid_calls": 1,
+        "executed_calls": 1,
+        "execution_successes": 1,
+        "matched_any_calls": 1,
+        "successful_matching_calls": 1,
+        "unexpected_calls": 3,
+        "missing_expected_calls": 2,
+        "no_tool_cases_with_calls": 0,
+        "call_validity_percent": 25.0,
+        "execution_rate_percent": 25.0,
+        "tool_accuracy_percent": 33.33,
+    }
+
+
+def test_aggregate_results_null_percentages_and_no_tool_cases_with_calls():
+    empty = aggregate_results([
+        synthetic_case_result("case-1"),
+        synthetic_case_result("case-2"),
+    ])
+    assert empty["task_success"]["percent"] == 100.0
+    assert empty["tool_calling"]["call_validity_percent"] is None
+    assert empty["tool_calling"]["execution_rate_percent"] is None
+    assert empty["tool_calling"]["tool_accuracy_percent"] is None
+    assert empty["tool_calling"]["no_tool_cases_with_calls"] == 0
+
+    calls_without_expected = aggregate_results([
+        synthetic_case_result("case-1", tool_calling={
+            "requested_calls": 2,
+            "expected_calls": 0,
+            "valid_calls": 2,
+            "executed_calls": 2,
+            "execution_successes": 2,
+            "matched_any_calls": 0,
+            "successful_matching_calls": 0,
+            "unexpected_calls": 2,
+            "missing_expected_calls": 0,
+        }),
+        synthetic_case_result("case-2", tool_calling={
+            "requested_calls": 1,
+            "expected_calls": 1,
+            "valid_calls": 1,
+            "executed_calls": 1,
+            "execution_successes": 1,
+            "matched_any_calls": 1,
+            "successful_matching_calls": 1,
+            "unexpected_calls": 0,
+            "missing_expected_calls": 0,
+        }),
+    ])
+    assert calls_without_expected["tool_calling"]["no_tool_cases_with_calls"] == 1
+    assert calls_without_expected["tool_calling"]["tool_accuracy_percent"] == 100.0
+    assert calls_without_expected["tool_calling"]["call_validity_percent"] == 100.0
+
+
+def test_aggregate_results_flattens_local_samples_and_keeps_provider_separate():
+    results = [
+        synthetic_case_result("case-1", samples=[1.0, 2.0]),
+        synthetic_case_result("case-2", samples=[3.0]),
+    ]
+    report = aggregate_results(results, provider_latency_samples=[100.0, None, 200.0])
+    assert report["latency"]["local"]["count"] == 3
+    assert report["latency"]["local"]["min"] == 1.0
+    assert report["latency"]["local"]["max"] == 3.0
+    assert report["latency"]["local"]["p50"] == 2.0
+    assert report["latency"]["local"]["p95"] == 2.9
+    provider = report["latency"]["provider"]
+    assert provider["count"] == 2
+    assert provider["min"] == 100.0
+    assert provider["max"] == 200.0
+    assert provider["p50"] == 150.0
+    assert provider["p95"] == 195.0
+    assert provider["warning"] == "Мало измерений: p95 неустойчив (меньше 20)."
+
+    without_provider = aggregate_results(results)
+    assert without_provider["latency"]["provider"] == {
+        "count": 0,
+        "p50": None,
+        "p95": None,
+        "min": None,
+        "median": None,
+        "max": None,
+        "insufficient_samples": True,
+        "warning": "Нет сохранённых измерений provider latency.",
+    }
+    assert without_provider["latency"]["local"]["count"] == 3
