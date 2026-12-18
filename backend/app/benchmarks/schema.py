@@ -49,3 +49,22 @@ class BenchmarkDataset:
     schema_version: int
     dataset_id: str
     cases: list[BenchmarkCase]
+
+
+def parse_dataset(data: object) -> BenchmarkDataset:
+    if not isinstance(data, dict):
+        raise BenchmarkDatasetError("dataset root must be an object")
+    version = data.get("schema_version")
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise BenchmarkDatasetError(f"schema_version must be {SCHEMA_VERSION}")
+    dataset_id = data.get("dataset_id")
+    if not isinstance(dataset_id, str) or not dataset_id.strip():
+        raise BenchmarkDatasetError("dataset_id must be a non-empty string")
+    raw_cases = data.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise BenchmarkDatasetError("cases must be a non-empty list")
+    return BenchmarkDataset(
+        schema_version=version,
+        dataset_id=dataset_id.strip(),
+        cases=[],
+    )

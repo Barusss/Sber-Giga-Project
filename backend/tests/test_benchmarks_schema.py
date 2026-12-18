@@ -14,6 +14,7 @@ from app.benchmarks.schema import (
     LINK_MODES,
     RELATIONS,
     SCHEMA_VERSION,
+    parse_dataset,
 )
 
 
@@ -45,3 +46,18 @@ def test_schema_dataclasses_defaults_and_frozen():
 
     with pytest.raises(FrozenInstanceError):
         expected.link_mode = "subset"
+
+
+@pytest.mark.parametrize("data, fragment", [
+    ([], "root"),
+    ({"schema_version": True, "dataset_id": "ds", "cases": [{}]}, "schema_version"),
+    ({"schema_version": 2, "dataset_id": "ds", "cases": [{}]}, "schema_version"),
+    ({"schema_version": 1, "dataset_id": "", "cases": [{}]}, "dataset_id"),
+    ({"schema_version": 1, "dataset_id": 123, "cases": [{}]}, "dataset_id"),
+    ({"schema_version": 1, "dataset_id": "ds", "cases": "bad"}, "cases"),
+    ({"schema_version": 1, "dataset_id": "ds", "cases": []}, "cases"),
+])
+def test_parse_dataset_rejects_invalid_root(data, fragment):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(data)
+    assert fragment in str(exc.value)
