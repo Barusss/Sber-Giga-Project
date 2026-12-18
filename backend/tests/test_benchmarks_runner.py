@@ -1,5 +1,7 @@
 """Runner tests for per-case benchmark results and aggregation."""
 import json
+from pathlib import Path
+import socket
 import time
 
 import pytest
@@ -374,3 +376,31 @@ def test_run_dataset_reports_provider_latency_from_cases_only():
     assert 1234.5 not in [
         sample for case in result["cases"] for sample in case["latency_ms"]["samples"]
     ]
+
+
+def test_run_dataset_never_uses_network(monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("network access is forbidden")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(socket, "create_connection", forbidden)
+    result = run_dataset(parse_fixture_dataset(make_case()), latency_repeats=1)
+    assert result["case_count"] == 1
+    assert result["task_success"]["passed"] == 1
+
+
+def test_benchmark_sources_do_not_reference_network_database_or_provider_clients():
+    benchmarks_dir = Path(__file__).resolve().parents[1] / "app" / "benchmarks"
+    forbidden_tokens = (
+        "import httpx",
+        "from httpx",
+        "import requests",
+        "from requests",
+        "DeepSeekClient",
+        "SessionLocal",
+        "settings.database_url",
+    )
+    for path in sorted(benchmarks_dir.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        for token in forbidden_tokens:
+            assert token not in source, f"{path.name} references {token}"
