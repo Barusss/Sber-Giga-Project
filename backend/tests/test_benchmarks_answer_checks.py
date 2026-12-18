@@ -71,6 +71,17 @@ def test_check_answer_rejects_link_outside_candidate_scope_and_unknown_relation(
     assert result.invalid_links == 1
 
 
+def test_check_answer_rejects_non_string_relation_without_raising():
+    payload = make_payload()
+    for relation in (["supports"], {"value": "supports"}):
+        decoded = decoded_answer(payload)
+        decoded["links"][0]["links"][0]["relation"] = relation
+        result = check_answer(payload, decoded)
+        assert result.valid is False
+        assert result.invalid_links == 1
+        assert result.actual_links == frozenset()
+
+
 def test_check_answer_rejects_bad_quotes():
     payload = make_payload()
 

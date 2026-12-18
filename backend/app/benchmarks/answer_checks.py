@@ -86,6 +86,7 @@ def check_answer(payload: dict, decoded: dict) -> AnswerCheckResult:
                 isinstance(requirement_id, str)
                 and requirement_id in allowed
                 and isinstance(target, dict)
+                and isinstance(relation, str)
                 and relation in RELATIONS
                 and _quote_ok(payload, atom, znp_quote)
                 and len(znp_quote) <= 600
