@@ -69,6 +69,43 @@ def _parse_payload(raw: dict, case_id: str) -> dict:
     return payload
 
 
+def _parse_expected_tools(raw_tools: object, case_id: str) -> list[ExpectedToolCall]:
+    if not isinstance(raw_tools, list):
+        raise BenchmarkDatasetError(f"case {case_id}: expected.tools must be a list")
+    tools = []
+    for index, item in enumerate(raw_tools):
+        if not isinstance(item, dict) or set(item) != {"name", "arguments"}:
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.tools[{index}] must contain name and arguments",
+            )
+        name = item["name"]
+        if not isinstance(name, str) or not name.strip():
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.tools[{index}].name must be a non-empty string",
+            )
+        arguments = item["arguments"]
+        if not isinstance(arguments, dict):
+            raise BenchmarkDatasetError(
+                f"case {case_id}: expected.tools[{index}].arguments must be an object",
+            )
+        tools.append(ExpectedToolCall(name=name.strip(), arguments=arguments))
+    return tools
+
+
+def _parse_expected(raw: dict, case_id: str) -> ExpectedResult:
+    expected = raw.get("expected")
+    if not isinstance(expected, dict):
+        raise BenchmarkDatasetError(f"case {case_id}: expected must be an object")
+    tools = _parse_expected_tools(expected.get("tools"), case_id)
+    for field in ("links", "forbidden_links"):
+        if field in expected and not isinstance(expected[field], list):
+            raise BenchmarkDatasetError(f"case {case_id}: expected.{field} must be a list")
+    link_mode = expected.get("link_mode", "exact")
+    if not isinstance(link_mode, str):
+        raise BenchmarkDatasetError(f"case {case_id}: expected.link_mode must be a string")
+    return ExpectedResult(tools=tools, links=[], link_mode=link_mode)
+
+
 def _parse_responses(raw: dict, case_id: str) -> list[dict]:
     responses = raw.get("responses")
     if not isinstance(responses, list) or len(responses) not in (1, 2):
@@ -92,12 +129,13 @@ def _parse_case(raw: object, index: int) -> BenchmarkCase:
         raise BenchmarkDatasetError(f"case {normalized_id}: kind must be {CASE_KIND}")
     payload = _parse_payload(raw, normalized_id)
     responses = _parse_responses(raw, normalized_id)
+    expected = _parse_expected(raw, normalized_id)
     return BenchmarkCase(
         case_id=normalized_id,
         kind=CASE_KIND,
         payload=payload,
         responses=responses,
-        expected=ExpectedResult(tools=[], links=[]),
+        expected=expected,
     )
 
 

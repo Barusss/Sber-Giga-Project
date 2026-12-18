@@ -42,6 +42,12 @@ def raw_case(case_id="case-1", **overrides):
     return case
 
 
+def raw_expected(**overrides):
+    expected = {"tools": [], "links": [], "forbidden_links": [], "link_mode": "exact"}
+    expected.update(overrides)
+    return expected
+
+
 def raw_dataset(*cases):
     return {"schema_version": 1, "dataset_id": "ds-1", "cases": list(cases) or [raw_case()]}
 
@@ -157,3 +163,41 @@ def test_parse_dataset_accepts_one_or_two_saved_responses_with_arbitrary_tool_ca
     parsed = parse_dataset(raw_dataset(two))
     assert len(parsed.cases[0].responses) == 2
     assert parsed.cases[0].responses[0]["tool_calls"] == "not-a-list"
+
+
+def test_parse_dataset_rejects_missing_expected():
+    case = raw_case()
+    del case["expected"]
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(case))
+    assert "expected" in str(exc.value)
+
+
+@pytest.mark.parametrize("expected, fragment", [
+    ("bad", "expected"),
+    ({"links": []}, "expected.tools"),
+    (raw_expected(tools="bad"), "expected.tools"),
+    (raw_expected(tools=["bad"]), "expected.tools"),
+    (raw_expected(tools=[{"name": "", "arguments": {}}]), "name"),
+    (raw_expected(tools=[{"name": 5, "arguments": {}}]), "name"),
+    (raw_expected(tools=[{"name": "verify_params", "arguments": "bad"}]), "arguments"),
+    (raw_expected(tools=[{"name": "verify_params", "arguments": {}, "extra": 1}]), "expected.tools"),
+    (raw_expected(tools=[{"name": "verify_params"}]), "expected.tools"),
+])
+def test_parse_dataset_rejects_invalid_expected_tools(expected, fragment):
+    with pytest.raises(BenchmarkDatasetError) as exc:
+        parse_dataset(raw_dataset(raw_case(expected=expected)))
+    message = str(exc.value)
+    assert "case-1" in message or "cases[0]" in message
+    assert fragment in message
+
+
+def test_parse_dataset_parses_expected_tools():
+    expected = raw_expected(tools=[{
+        "name": " verify_params ",
+        "arguments": {"atom_id": "A1", "requirement_ids": ["R1"]},
+    }])
+    parsed = parse_dataset(raw_dataset(raw_case(expected=expected)))
+    tool = parsed.cases[0].expected.tools[0]
+    assert tool.name == "verify_params"
+    assert tool.arguments == {"atom_id": "A1", "requirement_ids": ["R1"]}
