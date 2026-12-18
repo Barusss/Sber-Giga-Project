@@ -158,6 +158,7 @@ def run_module(*args):
         for key, value in os.environ.items()
         if key not in {"DATABASE_URL", "DEEPSEEK_API_KEY"}
     }
+    env["PYTHONIOENCODING"] = "utf-8"
     return subprocess.run(
         [sys.executable, "-m", "app.benchmarks", *args],
         cwd=BACKEND_DIR,
@@ -241,3 +242,49 @@ def test_main_can_be_called_twice_in_same_process(tmp_path, monkeypatch):
     second = json.loads(second_out.read_text(encoding="utf-8"))
     assert first == second
     assert first["case_count"] == 1
+
+
+def test_module_help_is_localized_in_russian():
+    result = run_module("--help")
+    assert result.returncode == 0
+    assert "использование:" in result.stdout
+    assert "параметры:" in result.stdout
+    assert "показать это сообщение и выйти" in result.stdout
+    assert "usage:" not in result.stdout
+    assert "options:" not in result.stdout
+    assert "show this help message and exit" not in result.stdout
+
+
+def test_missing_required_arguments_error_is_localized_in_russian(capsys):
+    from app.benchmarks.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main(["--dataset", "dataset.json"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "использование:" in err
+    assert "ошибка:" in err
+    assert "обязательные аргументы не указаны:" in err
+    assert "usage:" not in err
+    assert "error:" not in err
+    assert "required" not in err
+
+
+def test_invalid_latency_argument_error_is_localized_in_russian(capsys):
+    from app.benchmarks.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "--dataset", "dataset.json",
+            "--out", "result.json",
+            "--latency-repeats", "0",
+        ])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "использование:" in err
+    assert "ошибка:" in err
+    assert "аргумент --latency-repeats:" in err
+    assert "ожидается целое число >= 1" in err
+    assert "argument " not in err
+    assert "usage:" not in err
+    assert "error:" not in err
