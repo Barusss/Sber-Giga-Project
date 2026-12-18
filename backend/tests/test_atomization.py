@@ -441,3 +441,16 @@ def test_prose_note_cannot_bridge_two_distinct_tables():
     assert {s.fragment_id for s in atoms[0].sources} == {"old-table", "note-between"}
     assert [s.fragment_id for s in atoms[1].sources] == ["new-table"]
     assert "Только при наличии двух линий." in atoms[0].text
+
+
+def test_verified_numbered_heading_beats_unrelated_parent_number():
+    first = fragment("old", 1, "1. Только при наличии резерва.")
+    first.section_path = "Другой раздел"
+    heading = fragment("heading", 2, "1. Оборудование")
+    heading.block_type = "heading"
+    heading.section_path = "1. Оборудование"
+    child = fragment("child", 3, "1.1. Кабель 95 мм².")
+    child.section_path = heading.section_path
+    result = atomize_fragments("doc", [first, heading, child])[-1]
+    assert "parent_scope_unresolved" not in result.warnings
+    assert "heading" in {source.fragment_id for source in result.context_sources}
