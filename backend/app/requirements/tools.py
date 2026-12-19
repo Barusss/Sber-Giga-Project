@@ -1723,10 +1723,14 @@ def scoped_scalar_parameters(text):
 def _compare_scoped_scalars(required, stated, families):
     left = [r for r in required if r["parameter"] in families]
     right = [r for r in stated if r["parameter"] in families]
-    if not left or not all(r["object"] for r in left):
+    if not left or not any(r["object"] for r in left):
         return None
     results = []
     for row in left:
+        if not row["object"]:
+            results.append({"object": None, "object_id": None, "parameter": row["parameter"],
+                            "value": row["value"], "unit": row["unit"], "status": "object_scope_unknown"})
+            continue
         same = [r for r in right if r["parameter"] == row["parameter"]
                 and r["object"] == row["object"] and r["object_id"] == row["object_id"]]
         unknown = [r for r in right if r["parameter"] == row["parameter"]
@@ -1828,7 +1832,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         scoped_families.update(families)
         for check in checks:
             if check["status"] != "match":
-                mismatches.append("Параметр объекта не подтверждён: " + check["object"]
+                mismatches.append("Параметр объекта не подтверждён: " + (check["object"] or "unknown")
                                   + " / " + check["parameter"])
                 mismatch_types.append(check["status"])
         return True

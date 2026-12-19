@@ -173,3 +173,10 @@ def test_scoped_scalar_keeps_turbine_identity(stated, expected):
 ])
 def test_scoped_scalar_does_not_ignore_unparsed_table_conflict(required, stated):
     assert not tool_verify_engineering_params(required, stated)["supports_safe"]
+
+
+def test_scoped_power_with_unknown_second_object_does_not_fall_back_to_sets():
+    from app.requirements.tools import tool_verify_engineering_params
+    required = 'ГТ 174,4 МВт; агрегат 65 МВт'
+    stated = 'ГТ 65 МВт; агрегат 174,4 МВт'
+    assert not tool_verify_engineering_params(required, stated)['supports_safe']
