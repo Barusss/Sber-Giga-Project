@@ -508,7 +508,12 @@ class ZnPFirstAgent:
                 break
             except DeepSeekResponseError as exc:
                 if "truncated" not in str(exc).casefold():
-                    raise
+                    if not self.use_targeted_tools:
+                        raise
+                    requests += 1
+                    invalid_response = True
+                    failed_ids.update(row["clause_id"] for row in batch)
+                    continue
                 requests += 1
                 truncated += 1
                 diagnostics.record(

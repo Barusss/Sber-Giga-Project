@@ -141,3 +141,69 @@ def test_standard_profile_can_opt_into_targeted_without_expert_matching():
     assert profile["use_targeted_tools"] is True and profile["use_tools"] is False
     assert profile_config(profile).deepseek_thinking == "disabled"
     assert not new_profile("standard")["use_targeted_tools"]
+
+
+def test_native_targeted_does_not_count_hidden_pairs_as_reviewed():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_znp_first import atom
+    req = requirement("Предусмотреть насос Н-1.")
+    obligation, = build_obligations(req)
+    candidates = [atom(i, f"Насос Н-1. Кандидат {i}.") for i in range(8)]
+    atoms = {candidate.id: candidate for candidate in candidates}
+    rows = [{"clause_id": key, "obligation_ids":[obligation.id]} for key in atoms]
+    class AI:
+        def complete_tool_selection(self, *, system_prompt, user_prompt, tools):
+            payload = json.loads(user_prompt)
+            visible = [r["atom_id"] for r in payload["znp_candidates"]]
+            assert visible == list(atoms)[:2]
+            # A hidden atom must not be accepted even if the model invents its ID.
+            return {"content":json.dumps({"links":[],"no_links":[
+                {"atom_id":aid,"obligation_id":obligation.id}
+                for aid in [*visible, candidates[-1].id]]})}
+    agent = ZnPFirstAgent(ai_client=AI(), embedder=EmbeddingService(enabled=False),
+                          use_targeted_tools=True, batch_size=6)
+    result = agent._judge_targeted_adaptive(req, rows, atoms)
+    assert result["checked_ids"] == set(list(atoms)[:2])
+    batch, answer = result["answers"][0]
+    assert agent._targeted_pair_results(batch, answer) == {
+        (obligation.id, aid) for aid in list(atoms)[:2]}
+
+
+def test_multi_fragment_claim_rejects_stale_source():
+    from types import SimpleNamespace
+    from app.requirements.evidence_ranges import add_review_catalog
+    req = requirement("Предусмотреть насос Н-1\nс приводом 150 кВт.")
+    req.sources = []
+    fragments = {}
+    for i, line in enumerate(req.text.splitlines()):
+        fid = f"tu-{i}"
+        req.sources.append({"fragment_id":fid,"page":i+1,"start_offset":0,"end_offset":len(line),"text":line})
+        fragments[fid] = SimpleNamespace(id=fid,document_id="tu",page=i+1,
+                                         text=line if i == 0 else line.replace("150","160"),
+                                         block_type="paragraph")
+    obligation, = build_obligations(req)
+    payload = {"tu_requirement":{}, "znp_candidates":[], "obligations":[{"id":obligation.id}]}
+    add_review_catalog(payload, req, [], fragments, {"tu":"tu","znp":"znp"},
+                       candidate_field="znp_candidates", requirement_field="tu_requirement", obligation_ranges=True)
+    assert not payload["obligations"][0]["range_ids"]
+
+
+def test_malformed_native_selection_is_reported_without_aborting_other_batches():
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_znp_first import atom
+    req = requirement("Предусмотреть насос Н-1.")
+    obligation, = build_obligations(req)
+    atoms = {a.id: a for a in [atom(i) for i in range(4)]}
+    rows = [{"clause_id": key, "obligation_ids":[obligation.id]} for key in atoms]
+    class AI:
+        def complete_tool_selection(self, **kwargs):
+            return {"content":"not JSON"}
+    agent = ZnPFirstAgent(ai_client=AI(), embedder=EmbeddingService(enabled=False),
+                          use_targeted_tools=True)
+    result = agent._judge_targeted_adaptive(req, rows, atoms)
+    assert result["invalid_response"] is True
+    assert result["checked_ids"] == set()
+    assert result["failed_ids"] == set(atoms)
