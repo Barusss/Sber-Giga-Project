@@ -997,3 +997,23 @@ def test_audit_does_not_discard_shared_generator_with_different_turbines():
     zn = atom(1, 'Установка: паровая турбина 65 МВт, генератор 220 МВт.')
     assert not parameter_scope_disjoint(tu.text, zn.text)
     assert conflict_candidates(tu, [zn])
+
+
+def test_missing_context_cannot_clear_table_source_warning():
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    req = requirement('Предусмотреть мощность 150 кВт.')
+    zn = atom(1, 'Предусмотреть мощность 150 кВт.')
+    zn.sources = [{'fragment_id': 'znp-1', 'text': zn.text, 'page': 1,
+                   'start_offset': 0, 'end_offset': len(zn.text)}]
+    zn.context_sources = [{'fragment_id': 'missing', 'text': 'Условие', 'page': 1}]
+    zn.warnings = ['table_structure_unverified']
+    fragments = {'znp-1': {'text': zn.text, 'block_type': 'paragraph'}}
+    proposal = {'relation': 'supports', 'confidence': 1,
+                'tu_quote': req.text, 'znp_quote': zn.text}
+    link = ZnPFirstAgent._validated_link(zn, req, proposal, 1, fragments_by_id=fragments)
+    assert link is not None
+    assert 'table_structure_unverified' in link['warnings']
+    result = validate_coverage_response(req, build_obligations(req)[0], [link], {
+        'covered': True, 'object_consistent': True,
+        'evidence_ids': [link['link_id']], 'reasoning': 'Совпадает'})
+    assert result['status'] != 'fulfilled'

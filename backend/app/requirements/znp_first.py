@@ -652,8 +652,9 @@ class ZnPFirstAgent:
             and 0 <= start < end <= len(raw) and raw[start:end] == source_text
             and _quote_in_text(source_text or "", znp_quote)
             and "|" not in (source_text or "")
-            and all(not str(field((fragments_by_id or {}).get(c.get("fragment_id")), "container_id") or "")
-                    .startswith("table_structure_unverified") for c in atom.context_sources)
+            # A context that has not been independently grounded cannot be
+            # treated as proof that the quotation is independent of a table.
+            and not atom.context_sources
         )
         localized_znp_warnings = [w for w in atom.warnings if not (
             clean_prose and w in {"table_structure_unverified", "mixed_table_prose_scope_requires_review"}
