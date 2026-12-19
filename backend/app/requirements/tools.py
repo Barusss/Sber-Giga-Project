@@ -1021,6 +1021,7 @@ def tool_search_znp_clauses(
     positive evidence.
     """
     query_tokens, query_constraints = _search_features(query)
+    query_codes = _extract_normative_codes(query)
     semantic_available = bool(
         query_embedding
         and clause_embeddings is not None
@@ -1033,6 +1034,7 @@ def tool_search_znp_clauses(
     for idx, clause in enumerate(znp_clauses):
         clause_tokens, clause_constraints = _search_features(clause.text)
         overlap = query_tokens & clause_tokens
+        exact_codes = query_codes & _extract_normative_codes(clause.text)
         constraint_support = False
         constraint_conflict = False
         for required in query_constraints:
@@ -1092,9 +1094,10 @@ def tool_search_znp_clauses(
             "constraint_conflict": constraint_conflict,
             "constraint_bonus": round(support_bonus, 3),
             "channels": ["lexical", "semantic"] if semantic_available else ["lexical"],
+            "exact_normative_matches": len(exact_codes),
         })
 
-    scored.sort(key=lambda item: item["similarity_score"], reverse=True)
+    scored.sort(key=lambda item: (item["exact_normative_matches"], item["similarity_score"]), reverse=True)
     return scored[:top_k]
 
 

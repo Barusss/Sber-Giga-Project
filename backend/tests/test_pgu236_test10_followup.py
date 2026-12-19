@@ -39,3 +39,12 @@ def test_targeted_catalog_has_exact_ranges_for_each_condition():
             sid, start, end = payload["evidence_ranges"][key]
             assert payload["range_sources"][sid][start:end] == o.source_quote
     assert not payload["tu_requirement"]["range_ids"]
+
+
+def test_normative_retrieval_prioritizes_exact_document_identifier():
+    from app.requirements.tools import tool_search_znp_clauses
+    query = "ГОСТ Р 21.101-2020 Система проектной документации для строительства"
+    wrong = atom(1, "ГОСТ Р 21.102-2020 Система проектной документации для строительства")
+    right = atom(2, "Проектирование по ГОСТ Р 21.101-2020")
+    result = tool_search_znp_clauses(query, [wrong, right], top_k=1)
+    assert result[0]["clause_id"] == right.id
