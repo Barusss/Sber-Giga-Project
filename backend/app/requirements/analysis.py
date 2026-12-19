@@ -1144,6 +1144,12 @@ def analyze_project_requirements(
                                 fragments_by_id=fragments_by_id)
     apply_source_coverage_guard(response, tu_coverage, side="tu", reviewed_fragment_ids=reviewed["tu"],
                                 fragments_by_id=fragments_by_id)
+    from app.requirements.stage_diagnostics import requirement_stage_summary
+    stage_summary = requirement_stage_summary(response)
+    if response.trace_info is None:
+        response.trace_info = {}
+    response.trace_info["requirement_stage_summary"] = stage_summary
+    diagnostics.record("comparison.requirement_stage_summary", **stage_summary)
     if incomplete:
         response.stats = requirement_stats(item.status for item in response.checked_requirements)
         # Preparation may have created/deleted requirements in this transaction.
