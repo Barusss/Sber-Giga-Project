@@ -1539,8 +1539,21 @@ class ZnPFirstAgent:
                                     if not trace["validated_links"]:
                                         trace["outcome"] = outcome
                             for batch, answer in batch_result["answers"]:
-                                for pair in self._targeted_pair_results(batch, answer):
+                                decided_pairs = self._targeted_pair_results(batch, answer)
+                                for pair in decided_pairs:
                                     pair_states[pair] = "judged"
+                                # Proposed links are only provisional until the
+                                # common provenance gate has accepted them.
+                                for proposed in answer["links"]:
+                                    if not isinstance(proposed, dict):
+                                        continue
+                                    aid = proposed.get("atom_id")
+                                    oid = proposed.get("obligation_id")
+                                    if not isinstance(aid, str):
+                                        continue
+                                    for pair in decided_pairs:
+                                        if pair[1] == aid and (oid is None or oid == pair[0]):
+                                            pair_states[pair] = "invalid_response"
                                 selected_by_id = {
                                     row["clause_id"]: row for row in batch
                                 }
@@ -1582,6 +1595,8 @@ class ZnPFirstAgent:
                                             and e["proposed_relation"] == proposal.get("relation")
                                             for e in entries)
                                     if duplicate:
+                                        if (obligation_id, aid) in decided_pairs:
+                                            pair_states[(obligation_id, aid)] = "judged"
                                         continue
                                     atom = znp_by_id[aid]
                                     trace = traces_by_atom[aid]
@@ -1602,6 +1617,8 @@ class ZnPFirstAgent:
                                             )
                                     if entry is None:
                                         continue
+                                    if (obligation_id, aid) in decided_pairs:
+                                        pair_states[(obligation_id, aid)] = "judged"
                                     entry["source_phase"] = "targeted"
                                     entry["obligation_id"] = obligation_id
                                     entries.append(entry)
@@ -1617,7 +1634,7 @@ class ZnPFirstAgent:
                 targeted_skipped_reason = "model_unavailable"
                 if gap_queries:
                     incomplete_targeted_requirements.add(requirement.id)
-            if any(state == "pending" for state in pair_states.values()):
+            if any(state != "judged" for state in pair_states.values()):
                 targeted_model_checked = False
             targeted_diagnostics[requirement.id] = {
                 "candidates": targeted_candidates_count,

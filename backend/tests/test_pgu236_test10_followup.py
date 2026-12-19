@@ -59,3 +59,23 @@ def test_coverage_excludes_foreign_condition_and_wrong_normative_document():
     correct = evidence(first.text, first.text, "correct")
     assert [r["link_id"] for r in obligation_evidence(first, [foreign, wrong, correct])] == ["correct"]
     assert validate_coverage_response(req, first, [foreign, wrong, correct], positive("foreign"))["status"] == "needs_review"
+
+
+def test_invalid_targeted_quote_is_not_reported_as_judged():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    class Model:
+        def complete_json(self, *, system_prompt, user_prompt):
+            p = json.loads(user_prompt)
+            if "znp_candidates" in p:
+                return {"links": [{"atom_id": c["atom_id"], "obligation_id": oid,
+                    "tu_quote": p["tu_requirement"]["text"], "znp_quote": c["text"],
+                    "relation": "supports", "confidence": .95}
+                    for c in p["znp_candidates"] for oid in c["obligation_ids"]]}
+            return {"links": [], "search_more": False}
+    req = requirement("Предусмотреть:\n- Заземление;\n- Молниезащита.")
+    result = ZnPFirstAgent(ai_client=Model(), embedder=EmbeddingService(enabled=False),
+                           batch_size=6).verify_all([req], [atom(1, "Заземление и молниезащита.")])
+    pairs = result.checked_requirements[0].validation_details["targeted_diagnostics"]["pairs"]
+    assert pairs and all(row["status"] == "invalid_response" for row in pairs)
