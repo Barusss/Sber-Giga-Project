@@ -7,12 +7,12 @@ from collections import Counter
 ID_FIELDS = frozenset({
     "id", "job_id", "atom_id", "requirement_id", "obligation_id", "link_id",
     "fragment_id", "document_id", "clause_id", "candidate_ids",
-    "context_candidate_ids", "evidence_ids", "uncertain_ids",
+    "context_candidate_ids", "evidence_ids", "uncertain_ids", "obligation_ids",
 })
 SHARED_FIELDS = frozenset({
     "tu_requirement", "requirement", "obligation", "evidence", "znp_candidates",
     "candidates", "source_fragments", "context_sources", "requirements",
-    "conditions", "mismatches", "point_source_ids", "context_source_ids", "source_ids",
+    "conditions", "obligations", "mismatches", "point_source_ids", "context_source_ids", "source_ids",
 })
 
 ID_PROMPT = """

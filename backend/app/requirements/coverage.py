@@ -616,10 +616,24 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
     Restrict inference to labelled table rows. In unstructured prose, or if
     both axes appear, leave interpretation to the existing semantic audit.
     """
-    from app.requirements.tools import explicit_equipment_scope_conflict
+    from app.requirements.tools import (explicit_equipment_scope_conflict,
+                                        _SCALAR_SCOPE, _verification_voltage, _verification_power)
 
     if explicit_equipment_scope_conflict(tu_text, znp_text):
         return True
+
+    # Explicit, single engineering axes in prose (including a governing
+    # heading) can also prove disjointness. Do not extrapolate to mixed axes.
+    left_labels = {m.lastgroup for m in _SCALAR_SCOPE.finditer(tu_text)}
+    right_labels = {m.lastgroup for m in _SCALAR_SCOPE.finditer(znp_text)}
+    voltage_axes = {"delivery", "dc_supply", "busduct"}
+    power_axes = {"gas_turbine", "steam_turbine", "diesel"}
+    for axes, extract in ((voltage_axes, _verification_voltage), (power_axes, _verification_power)):
+        if (len(left_labels) == len(right_labels) == 1
+                and left_labels <= axes and right_labels <= axes
+                and left_labels.isdisjoint(right_labels)
+                and extract(tu_text) and extract(znp_text)):
+            return True
 
     def axis(text):
         line = text.split("\n", 1)[0]
@@ -702,6 +716,7 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
         r"не\s+предусмотр\w*|исключ\w*|отсутств\w*)\b",
         re.IGNORECASE,
     )
+    obligations = build_obligations(requirement)
     candidates = []
     for atom in atoms:
         if parameter_scope_disjoint(requirement.text, atom.text) or operating_mode_conflict(
@@ -731,6 +746,8 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
         # contradiction; a human/model still checks object and context.
         candidates.append({
             "atom_id": atom.id,
+            "obligation_ids": [o.id for o in obligations
+                               if not parameter_scope_disjoint(o.scope + "\n" + o.text, atom.text)],
             "text": atom.text,
             "clause_number": atom.clause_number,
             "mismatches": diff["mismatches"],
@@ -757,6 +774,7 @@ CONFLICT_PROMPT = """Независимая проверка возможных 
 Разные объекты, разные условия, исключения и альтернативы нельзя смешивать.
 Выдели только реальные противоречия. При сомнении верни ID в uncertain_ids.
 Цитаты должны быть точными подстроками соответствующих документов.
+Цитируй конкретное обязательное условие из obligations, не целый список.
 Верни JSON:
 {"conflicts":[{"atom_id":"...","tu_quote":"...","znp_quote":"...","reasoning":"..."}],
  "uncertain_ids":[]}
@@ -768,6 +786,8 @@ def conflict_payload(requirement, batch, *, fragments=None, range_documents=None
         "requirement": {"id": requirement.id, "text": requirement.text,
                         "context_sources": requirement.context_sources},
         "candidates": [dict(row) for row in batch],
+        "obligations": [{"id": o.id, "text": o.text, "scope": o.scope}
+                        for o in build_obligations(requirement)],
     }
     catalog = {}
     if range_documents:
@@ -786,6 +806,7 @@ def assess_conflicts(
     """Validate a complete independent contradiction candidate scan in batches."""
     from app.requirements.tools import tool_verify_engineering_params, excitation_mode_opposition
 
+    obligations = build_obligations(requirement)
     confirmed = []
     uncertain = []
     errors: list[dict[str, str]] = []
@@ -889,6 +910,16 @@ def assess_conflicts(
                 fragment_id, page = resolved.get("fragment_id"), resolved.get("page")
             else:
                 fragment_id, page = resolved.fragment_id, resolved.page
+            # A broad parent citation cannot assign its numeric mismatch to
+            # one of several independent conditions. Keep it unresolved.
+            owners = [o for o in obligations if _quote_in_text(o.source_quote, tu_quote)]
+            if len(owners) != 1:
+                uncertain.append(key)
+                continue
+            owner = owners[0]
+            if candidate.get("obligation_ids") is not None and owner.id not in candidate["obligation_ids"]:
+                uncertain.append(key)
+                continue
             # The independent semantic audit must not attach a whole-clause
             # mismatch to an unrelated pair of quotes either. For numeric
             # evidence, require a mismatch in the cited values themselves.
@@ -912,7 +943,7 @@ def assess_conflicts(
                 uncertain.append(key)
                 continue
             confirmed.append({
-                "atom_id": key, "clause_number": candidate["clause_number"],
+                "atom_id": key, "obligation_id": owner.id, "clause_number": candidate["clause_number"],
                 "fragment_id": fragment_id, "page": page,
                 "tu_quote": tu_quote, "quote": znp_quote,
                 "relation": "conflicts",

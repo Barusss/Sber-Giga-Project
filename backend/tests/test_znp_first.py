@@ -942,3 +942,37 @@ def test_audit_multiple_distinct_conflicts_same_candidate():
             ], "uncertain_ids": []}
     confirmed, uncertain, _, errors = assess_conflicts(req, [candidate], Audit())
     assert len(confirmed) == 2 and not uncertain and not errors
+
+
+@pytest.mark.parametrize("stated", ["СОПТ 110 В.", "Токопровод генератора 10,5 кВ."])
+def test_audit_delivery_route_does_not_conflict_with_other_voltage_axis(stated):
+    from app.requirements.coverage import assess_conflicts, conflict_candidates
+    tu = requirement("Выдача мощности предусматривается через:\n"
+                     "— генератор 236 МВт → ячейка № 12 КРУЭ 110 кВ;\n"
+                     "— генератор 236 МВт → ячейка № 14 КРУЭ 110 кВ.")
+    zn = atom(1, stated)
+    candidate = dict(atom_id=zn.id, text=zn.text, clause_number=zn.clause_number,
+                     fragment_id=zn.fragment_id, page=zn.page, sources=zn.sources,
+                     context_sources=[], mismatches=[])
+    class Audit:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [{"atom_id": zn.id, "tu_quote": tu.text,
+                                   "znp_quote": zn.text}], "uncertain_ids": []}
+    confirmed, _, _, errors = assess_conflicts(tu, [candidate], Audit())
+    assert not confirmed and not errors
+    assert not conflict_candidates(tu, [zn])
+
+
+def test_audit_confirms_same_dc_supply_voltage_and_records_obligation():
+    from app.requirements.coverage import assess_conflicts, build_obligations
+    tu, zn = requirement("СОПТ 220 В."), atom(1, "СОПТ 110 В.")
+    candidate = dict(atom_id=zn.id, text=zn.text, clause_number=zn.clause_number,
+                     fragment_id=zn.fragment_id, page=zn.page, sources=zn.sources,
+                     context_sources=[], mismatches=[])
+    class Audit:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [{"atom_id": zn.id, "tu_quote": tu.text,
+                                   "znp_quote": zn.text}], "uncertain_ids": []}
+    confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], Audit())
+    assert len(confirmed) == 1 and not uncertain and not errors
+    assert confirmed[0]["obligation_id"] == build_obligations(tu)[0].id
