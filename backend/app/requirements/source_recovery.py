@@ -98,8 +98,12 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
         local_role = _local_role(fragment, text, layout_unverified=fragment_layout_unverified,
                                  hard=row.get("reason") in HARD_REASONS)
         payload = None
-        if (local_role is None and row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS
-                and not fragment_layout_unverified and not text.isdecimal()):
+        # Role classification does not establish a table row or verify OCR
+        # operators. Keep those warnings on the recovered atom at the evidence gate.
+        classification_blocked = row.get("reason") in (HARD_REASONS - {OCR_OPERATOR_REVIEW})
+        readable = bool(re.search(r"[А-Яа-яЁёA-Za-z]{2}", text))
+        if (local_role is None and not classification_blocked and len(text) <= MAX_TARGET_CHARS
+                and readable and not text.isdecimal()):
             neighbors = [
                 {"fragment_id": f.id, "text": f.text, "block_type": f.block_type,
                  "section_path": f.section_path}
@@ -111,6 +115,7 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
                 "fragment_id": fragment.id, "text": text,
                 "page": fragment.page, "block_type": fragment.block_type,
                 "section_path": fragment.section_path, "neighbors": neighbors,
+                "source_warnings": list(warnings),
             }
         output.append(SourceCandidate(side, atom, payload, row.get("review_hint"), local_role))
     return output

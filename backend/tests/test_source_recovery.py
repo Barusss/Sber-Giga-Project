@@ -81,7 +81,10 @@ def test_only_fully_reviewed_roles_allow_local_verdict_not_document_completeness
     ocr = fragment(3, "Частота 50 + 0,2 Гц")
     ocr.extraction_method = "ocr"
     ledger = source_coverage_ledger([ocr], [])
-    assert not planned_candidates(source_candidates([ocr], ledger, side="znp"), 100)
+    ocr_candidates = planned_candidates(source_candidates([ocr], ledger, side="znp"), 100)
+    assert len(ocr_candidates) == 1
+    assert "ocr_numeric_operator_unverified" in ocr_candidates[0].atom.warnings
+    assert ocr_candidates[0].atom.sources[0].text == ocr.text
     unsafe = result()
     apply_source_coverage_guard(unsafe, ledger, reviewed_fragment_ids={"f3"})
     assert unsafe.checked_requirements[0].status == RequirementStatus.needs_review
@@ -101,3 +104,15 @@ def test_local_recovery_only_complete_prescription_without_paid_budget():
     assert "context_scope_requires_review" in candidates[0].atom.warnings
     assert local_recovery_roles(source_candidates(sources, ledger, side="tu",
                                                   layout_unverified=True)) == {}
+
+
+def test_table_role_review_preserves_structure_warning_and_offsets():
+    source = fragment(1, "КЛ-31 | 6 кВ | КЛ-32 | 10 кВ")
+    source.container_id = "table_structure_unverified:1"
+    ledger = source_coverage_ledger([source], [])
+    candidate = source_candidates([source], ledger, side="tu")[0]
+    assert candidate.payload is not None
+    assert "table_structure_unverified" in candidate.atom.warnings
+    span = candidate.atom.sources[0]
+    assert source.text[span.start_offset:span.end_offset] == span.text
+    assert candidate.local_role is None
