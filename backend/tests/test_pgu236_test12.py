@@ -223,6 +223,13 @@ def test_malformed_native_selection_preserves_successful_next_batch():
     class AI:
         calls = 0
 
+        def complete_json(self, **kwargs):
+            response = self.complete_tool_selection(**kwargs)
+            try:
+                return json.loads(response["content"])
+            except ValueError:
+                return {"invalid": True}
+
         def complete_tool_selection(self, **kwargs):
             self.calls += 1
             if self.calls == 1:

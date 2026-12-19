@@ -6,6 +6,8 @@ from app.documents.parser import ExtractedBlock
 
 
 def project_with_clauses(client, monkeypatch, count=14):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "requirements_grouped_matching_enabled", False)
     def blocks(data, suffix):
         kind = "TU" if data == b"tu-preview" else "ZnP"
         return [
