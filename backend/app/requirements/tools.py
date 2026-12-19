@@ -1228,7 +1228,8 @@ _YEARS_RE = re.compile(
 _VERIFICATION_RANGE_RE = re.compile(
     r"(?<![\w.])(?:от\s*)?(?P<lower>" + _SIGNED_NUMBER + r")"
     r"\s*(?:до|\.{2,}|…|[–—-])\s*(?P<upper>" + _SIGNED_NUMBER + r")"
-    r"(?:\s*(?P<unit>о\.?\s*е\.?|" + _UNIT_SRC + r")(?![а-яёa-z0-9]))?(?![\d.,])",
+    r"(?!\d|[.,]\d)"
+    r"(?:\s*(?P<unit>о\.?\s*е\.?|" + _UNIT_SRC + r")(?![а-яёa-z0-9]))?",
     re.I,
 )
 _VERIFICATION_QUANTITY_RE = re.compile(
@@ -1327,9 +1328,15 @@ def _verification_ranges(text: str) -> list[dict[str, str]]:
             normalized_unit = ("о.е." if unit and re.fullmatch(r"о\.?\s*е\.?", unit, re.I)
                                else _canonical_unit(unit or "1"))
             context = _parameter_context_for_unit(line, match.start(), normalized_unit)
+            # A trailing mode/condition is part of the range's scope, even
+            # when the parameter label is placed before the numeric bounds.
+            suffix = line[match.end():].strip(" .;,")
+            qualifiers = _normalize_space(suffix).casefold() if re.search(
+                r"\b(?:режим\w*|при|если|кроме|либо|или)\b", suffix, re.I) else ""
             found.append(dict(lower=_normalize_number(match.group("lower")),
                               upper=_normalize_number(match.group("upper")),
-                              unit=normalized_unit, context=context))
+                              unit=normalized_unit, context=context,
+                              **({"qualifiers": qualifiers} if qualifiers else {})))
     return found
 
 
@@ -1446,23 +1453,38 @@ def _same_parameter_context(left, right):
 
 
 def _interval_context_matches(left, right):
+    if left.get("qualifiers", "") != right.get("qualifiers", ""):
+        return False
     if _same_parameter_context(left, right):
         return True
-    # Equal explicit ranges can be compared as values when neither supplies
-    # context. This does not establish object identity or evidence support.
+    # In a numeric range check, "рабочий диапазон" and "диапазон" are
+    # equivalent labels when all other context (including the object) agrees.
+    # This does not equate allowable limits with actual operating values.
+    def normalized(row):
+        return {**row, "context": re.sub(r"\bрабоч\w*\s+(?=диапазон\w*)", "",
+                                         row.get("context", ""), flags=re.I)}
+    if _same_parameter_context(normalized(left), normalized(right)):
+        return True
     return (not left.get("context", "").strip() and not right.get("context", "").strip()
-            and left["unit"] == right["unit"]
-            and left["unit"] not in _CONTEXT_REQUIRED_UNITS)
+            and left["unit"] not in _CONTEXT_REQUIRED_UNITS
+            and right["unit"] not in _CONTEXT_REQUIRED_UNITS)
+
+
+def _interval_bounds(item):
+    # Only explicitly supported physical unit families are converted.
+    unit, factor = _SCALAR_UNITS.get(item["unit"], (item["unit"], 1))
+    return unit, Decimal(item["lower"]) * factor, Decimal(item["upper"]) * factor
 
 
 def _comparable_intervals(required, candidates):
     return [item for item in candidates
-            if item['unit'] == required['unit'] and _interval_context_matches(required, item)]
+            if _interval_bounds(item)[0] == _interval_bounds(required)[0]
+            and _interval_context_matches(required, item)]
 
 
 def _same_interval(left, right):
-    return (_interval_context_matches(left, right)
-            and all(left[k] == right[k] for k in ('unit', 'lower', 'upper')))
+    a, b = _interval_bounds(left), _interval_bounds(right)
+    return (_interval_context_matches(left, right) and a == b and a[1] <= a[2])
 
 
 def _mask_intervals(text: str) -> str:
@@ -2046,8 +2068,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if candidates and all(_same_interval(required, c) for c in candidates):
             continue
         kind = 'tolerance_scope_unknown'
-        if candidates and all(float(c['upper']) < float(required['lower'])
-                              or float(c['lower']) > float(required['upper']) for c in candidates):
+        _, low, high = _interval_bounds(required)
+        if candidates and all(_interval_bounds(c)[2] < low
+                              or _interval_bounds(c)[1] > high for c in candidates):
             kind = 'mismatch'
         elif not candidates:
             scalars = _explicit_tolerance_scalar_values(required, znp_scalar_text)
