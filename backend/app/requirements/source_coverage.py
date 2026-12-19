@@ -299,46 +299,79 @@ def source_coverage_summary(ledger: dict) -> dict:
 
 
 def _source_dependencies(item, side, atoms_by_id):
-    """Include every accepted link and its enclosing source/context, not only
-    the representative matched clause shown by the UI."""
+    """Use the evidence selected by checked obligations, not the UI example.
+
+    Keep governing context and all TU sources (which define the obligation).
+    Older/incomplete results without a checked selection use the conservative
+    legacy dependency set instead of inferring that their sources are safe.
+    """
+    def source_ids(sources):
+        return {source["fragment_id"] for source in sources if source.get("fragment_id")}
+
     def ids(obj):
         if obj is None:
             return set()
-        return {source.get("fragment_id") for source in
-                (*obj.sources, *obj.context_sources) if source.get("fragment_id")} | (
-                    {obj.fragment_id} if obj.fragment_id else set())
+        return source_ids((*obj.sources, *obj.context_sources)) | (
+            {obj.fragment_id} if obj.fragment_id else set())
+
+    details = item.validation_details or {}
+    coverage = details.get("obligation_coverage", [])
+    selected_ids = {key for row in coverage for key in row.get("evidence_ids", [])}
+    matches = details.get("matches", [])
+    selected = [link for link in matches if link.get("link_id") in selected_ids]
+    complete_selection = bool(coverage and all(
+        row.get("status") == "fulfilled" and row.get("checked") and row.get("evidence_ids")
+        for row in coverage) and selected_ids == {link.get("link_id") for link in selected}
+        and all(link.get("relation") in ("supports", "partial") for link in selected))
 
     if side == "tu":
         result = ids(item.requirement)
         if item.tu_fragment_id:
             result.add(item.tu_fragment_id)
+    elif complete_selection:
+        result = set()
     else:
         result = ids(item.matched_clause)
         if item.znp_fragment_id:
             result.add(item.znp_fragment_id)
-    details = item.validation_details or {}
-    coverage = details.get("obligation_coverage", [])
-    selected_ids = {key for row in coverage for key in row.get("evidence_ids", [])}
-    complete_selection = bool(coverage and all(
-        row.get("status") == "fulfilled" and row.get("evidence_ids") for row in coverage))
-    matches = details.get("matches", [])
-    if complete_selection and selected_ids <= {link.get("link_id") for link in matches}:
-        matches = [link for link in matches if link.get("link_id") in selected_ids]
-    for link in matches:
+
+    for link in selected if complete_selection else matches:
         fid = link.get("tu_fragment_id" if side == "tu" else "fragment_id")
         if fid:
             result.add(fid)
+        ranges = [entry for entry in link.get("evidence_ranges", [])
+                  if entry.get("side") == side and entry.get("role") == "evidence"
+                  and entry.get("fragment_id")]
+        result.update(source_ids(ranges))
         if side == "znp":
             atom = atoms_by_id.get(link.get("atom_id")) or {}
-            for source in (*atom.get("sources", []), *atom.get("context_sources", []),
-                           *link.get("context_sources", [])):
-                if source.get("fragment_id"):
-                    result.add(source["fragment_id"])
-    if side == "znp":
+            result.update(source_ids((*atom.get("context_sources", []),
+                                      *link.get("context_sources", []))))
+            # Exact ranges were resolved and verified by the link gate. Other
+            # source spans of that atom are not necessarily selected evidence.
+            # Without ranges keep the whole selected atom conservatively.
+            if not complete_selection or not fid or not any(
+                    entry["fragment_id"] == fid for entry in ranges):
+                result.update(source_ids(atom.get("sources", [])))
+    if side == "znp" and not complete_selection:
         for part in details.get("items", []):
-            result.update(e["fragment_id"] for e in part.get("evidence", [])
-                          if e.get("fragment_id"))
+            result.update(source_ids(part.get("evidence", [])))
     return result
+
+
+def _nearby_source(fragment, dependencies, fragments_by_id, *, same_container=False):
+    for dependency in dependencies:
+        source = fragments_by_id.get(dependency)
+        if source is None or source.page != fragment.page or abs(source.position - fragment.position) > 2:
+            continue
+        if source.section_path and fragment.section_path and source.section_path != fragment.section_path:
+            continue
+        if source.container_id and fragment.container_id and source.container_id != fragment.container_id:
+            continue
+        if same_container and not (source.container_id and source.container_id == fragment.container_id):
+            continue
+        return True
+    return False
 
 
 def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "znp",
@@ -347,7 +380,7 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
     an otherwise validated verdict. No verdict is promoted by this guard."""
     from app.requirements.schemas import RequirementStatus, requirement_stats
     from app.requirements.source_recovery import HARD_REASONS
-    from app.requirements.coverage import scope_overlap
+    from app.requirements.coverage import _object_ids, scope_overlap
 
     if response.trace_info is None:
         response.trace_info = {}
@@ -384,28 +417,33 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
             continue
         dependencies = _source_dependencies(item, side, atoms_by_id)
         affected = remaining & dependencies
-        # A recovered evidence source with a hard/partial defect must not be
-        # treated as clean merely because another fragment was role-reviewed.
+        candidates = set()
+        requirement_text = item.requirement.text
+        object_ids = _object_ids(requirement_text)
+        # Lexical similarity is a review lead, not proof of dependency. A
+        # detached value or an explicit shared equipment ID can still signal a
+        # local source defect or competing evidence; keep those cases blocking.
         for fid in remaining - affected:
             fragment = fragments_by_id.get(fid)
             if fragment is None:
                 continue
-            if re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?", (fragment.text or "").strip()):
-                # A detached bare value has no subject. Keep it unclassified,
-                # but only associate it with nearby evidence on its own page.
-                # Explicit dependencies above always remain blocking.
-                nearby = any(
-                    (source := fragments_by_id.get(dependency)) is not None
-                    and source.page == fragment.page
-                    and abs(source.position - fragment.position) <= 2
-                    for dependency in dependencies
-                )
-                if nearby:
+            fragment_text = fragment.text or ""
+            if re.fullmatch(r"[+−-]?\d+(?:[.,]\d+)?", fragment_text.strip()):
+                if _nearby_source(fragment, dependencies, fragments_by_id):
                     affected.add(fid)
-            elif scope_overlap(item.requirement.text, fragment.text or ""):
+            elif object_ids & _object_ids(fragment_text):
                 affected.add(fid)
+            elif scope_overlap(requirement_text, fragment_text):
+                if _nearby_source(fragment, dependencies, fragments_by_id, same_container=True):
+                    affected.add(fid)
+                else:
+                    candidates.add(fid)
+        if candidates:
+            details = dict(item.validation_details or {})
+            details[f"{key}_candidate_fragment_ids"] = sorted(candidates)
+            item.validation_details = details
         provenance_missing = not dependencies or not dependencies <= records.keys()
-        if not unknown and not affected and (all_reviewed or not provenance_missing):
+        if not unknown and not affected and (not provenance_missing or (all_reviewed and not dependencies)):
             continue
         item.status = RequirementStatus.needs_review
         item.automatic_status = RequirementStatus.needs_review
@@ -416,6 +454,7 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
         details = dict(item.validation_details or {})
         details["source_coverage_incomplete" if side == "znp" else "tu_source_coverage_incomplete"] = True
         details[f"{key}_affected_fragment_ids"] = sorted(affected)
+        details[f"{key}_block_reason"] = "dependent_source_gap" if affected else "unverified_provenance"
         item.validation_details = details
         downgraded += 1
     summary["downgraded_fulfilled"] = downgraded

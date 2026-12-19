@@ -977,3 +977,82 @@ def test_table_warning_is_not_removed_without_verified_span():
     from app.requirements.coverage import blocking_coverage_warnings
     assert "table_structure_unverified" in blocking_coverage_warnings(
         {"warnings": ["table_structure_unverified"], "znp_warnings": ["table_structure_unverified"]})
+
+
+@pytest.mark.parametrize("side", ["tu", "znp"])
+def test_lexical_overlap_alone_is_diagnostic_not_a_source_dependency(side):
+    from app.requirements.schemas import ZNPClause
+    source = fragment("verified", 0, "Защита трансформатора от перенапряжений.")
+    gap = fragment("gap", 10, "Защита кабелей от механических повреждений.")
+    atom = atomize_fragments("doc", [source])[0]
+    ledger = source_coverage_ledger([source, gap], [atom], side=side)
+    req = TURequirement(id="t", clause_number="1", category=RequirementCategory.other,
+                        text=source.text, sources=[asdict(atom.sources[0])])
+    zn = ZNPClause(id="z", clause_number="1", text=source.text,
+                   sources=[asdict(atom.sources[0])])
+    row = RequirementCheckItem(id="valid", requirement=req, matched_clause=zn,
+                               status=RequirementStatus.fulfilled, confidence_score=.95)
+    response = CheckRequirementsResponse(checked_requirements=[row], stats={})
+    apply_source_coverage_guard(response, ledger, side=side,
+                                fragments_by_id={"verified": source, "gap": gap})
+    key = "source_coverage" if side == "znp" else "tu_source_coverage"
+    assert row.status == RequirementStatus.fulfilled
+    assert row.validation_details[f"{key}_candidate_fragment_ids"] == ["gap"]
+    assert response.trace_info[key]["complete"] is False
+
+
+@pytest.mark.parametrize("dependency", ["display", "unselected_source", "selected_context", "selected_source"])
+def test_selected_ranges_not_display_or_unused_atom_sources_control_guard(dependency):
+    from app.requirements.schemas import ZNPClause
+    source = fragment("verified", 0, "Установлена защита от перенапряжений.")
+    gap = fragment("gap", 10, "Дополнительные сведения.")
+    atom = atomize_fragments("doc", [source])[0]
+    ledger = source_coverage_ledger([source, gap], [atom])
+    req = TURequirement(id="t", clause_number="1", category=RequirementCategory.other,
+                        text=source.text)
+    zn = ZNPClause(id="display", clause_number="1", text=gap.text,
+                   fragment_id="gap" if dependency == "display" else "verified")
+    fid = "gap" if dependency == "selected_source" else "verified"
+    exact = {"side": "znp", "fragment_id": fid, "role": "evidence"}
+    link = {"link_id": "selected", "atom_id": "a", "fragment_id": fid,
+            "relation": "supports", "evidence_ranges": [exact],
+            "context_sources": ([{"fragment_id": "gap"}] if dependency == "selected_context" else [])}
+    atom_record = {"atom_id": "a", "sources": [{"fragment_id": fid}], "context_sources": []}
+    if dependency == "unselected_source":
+        atom_record["sources"].append({"fragment_id": "gap"})
+    row = RequirementCheckItem(id="valid", requirement=req, matched_clause=zn,
+                               znp_fragment_id=zn.fragment_id, status=RequirementStatus.fulfilled,
+                               confidence_score=.95, validation_details={"matches": [link],
+                               "obligation_coverage": [{"status": "fulfilled", "checked": True,
+                                                        "evidence_ids": ["selected"]}]})
+    response = CheckRequirementsResponse(checked_requirements=[row], stats={},
+                                         trace_info={"znp_atom_results": [atom_record]})
+    apply_source_coverage_guard(response, ledger, fragments_by_id={"verified": source, "gap": gap})
+    assert row.status == (RequirementStatus.fulfilled if dependency in ("display", "unselected_source")
+                          else RequirementStatus.needs_review)
+
+
+@pytest.mark.parametrize("gap_text,container,section,expected", [
+    ("КЛ-1: защита не предусмотрена.", None, "Другой раздел", RequirementStatus.needs_review),
+    ("630", "table-2", "Раздел 1", RequirementStatus.fulfilled),
+    ("630", "table-1", "Раздел 1", RequirementStatus.needs_review),
+])
+def test_source_gap_still_blocks_explicit_object_or_local_value(gap_text, container, section, expected):
+    from app.requirements.schemas import ZNPClause
+    source = fragment("verified", 0, "КЛ-1: предусмотрена защита, мощность 630 кВт.")
+    source.container_id = "table-1"
+    gap = fragment("gap", 1, gap_text, section_path=section)
+    gap.container_id = container
+    atom = atomize_fragments("doc", [source])[0]
+    ledger = source_coverage_ledger([source, gap], [atom])
+    req = TURequirement(id="t", clause_number="1", category=RequirementCategory.other, text=source.text)
+    zn = ZNPClause(id="z", clause_number="1", text=source.text,
+                   sources=[asdict(atom.sources[0])])
+    row = RequirementCheckItem(id="valid", requirement=req, matched_clause=zn,
+                               status=RequirementStatus.fulfilled, confidence_score=.95)
+    response = CheckRequirementsResponse(checked_requirements=[row], stats={})
+    apply_source_coverage_guard(response, ledger, fragments_by_id={"verified": source, "gap": gap})
+    assert row.status == expected
+    if expected == RequirementStatus.needs_review:
+        assert row.validation_details["source_coverage_affected_fragment_ids"] == ["gap"]
+        assert row.validation_details["source_coverage_block_reason"] == "dependent_source_gap"
