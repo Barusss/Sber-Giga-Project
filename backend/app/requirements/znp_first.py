@@ -39,6 +39,7 @@ from app.requirements.tools import (
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
+    retain_confirmed_coverage,
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
@@ -1258,12 +1259,22 @@ class ZnPFirstAgent:
                     if entry["relation"] in {"supports", "partial"}
                     and coverage_scope_allows(entry)]
 
+        retained_coverage = {}
+
+        def pending_obligations(requirement):
+            retained = retained_coverage.get(requirement.id, {})
+            return [o for o in obligations[requirement.id] if o.id not in retained]
+
         def coverage_for(requirement, evidence):
+            pending = pending_obligations(requirement)
             if self.grouped_matching:
-                return assess_grouped_coverage(requirement, obligations[requirement.id],
-                                               evidence, self.ai)
-            return [assess_coverage(requirement, obligation, evidence, self.ai)
-                    for obligation in obligations[requirement.id]]
+                checked = assess_grouped_coverage(requirement, pending, evidence, self.ai) if pending else []
+            else:
+                checked = [assess_coverage(requirement, obligation, evidence, self.ai)
+                           for obligation in pending]
+            by_id = {**retained_coverage.get(requirement.id, {}),
+                     **{row["obligation_id"]: row for row in checked}}
+            return [by_id[o.id] for o in obligations[requirement.id]]
 
         def gaps_for(requirement, initial):
             by_id = {row["obligation_id"]: row for row in initial}
@@ -1313,7 +1324,7 @@ class ZnPFirstAgent:
                 if not evidence:
                     result[requirement.id] = coverage_for(requirement, evidence)
                     continue
-                for obligation in obligations[requirement.id]:
+                for obligation in pending_obligations(requirement):
                     jobs.append(StageJob(obligation.id, requirement,
                                          coverage_payload(requirement, obligation, evidence), 220))
             replies = run_stage_jobs("coverage", jobs, points, COVERAGE_PROMPT,
@@ -1323,6 +1334,10 @@ class ZnPFirstAgent:
                     continue
                 checks = []
                 for obligation in obligations[requirement.id]:
+                    retained = retained_coverage.get(requirement.id, {}).get(obligation.id)
+                    if retained is not None:
+                        checks.append(retained)
+                        continue
                     reply = replies.get(obligation.id)
                     if (not isinstance(reply, dict)
                             or not isinstance(reply.get("covered"), bool)
@@ -1668,6 +1683,8 @@ class ZnPFirstAgent:
             if initial and initial_evidence == json.dumps(evidence, ensure_ascii=False, sort_keys=True):
                 coverage_results[requirement.id] = initial
             elif model_available:
+                retained_coverage[requirement.id] = retain_confirmed_coverage(
+                    requirement, obligations[requirement.id], evidence, initial)
                 if self.parallelism > 1 or self.batch_stages:
                     deferred_coverage.append((requirement, evidence))
                 else:

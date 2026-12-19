@@ -16,3 +16,14 @@ def test_conditional_and_alternative_prescriptions_stay_together():
     for text in ('Предусмотреть насос Н-1 или насос Н-2.',
                  'Предусмотреть насос Н-1. При отказе предусмотреть насос Н-2.'):
         assert len(build_obligations(requirement(text))) == 1
+
+
+def test_reuse_confirmed_claim_only_if_selected_evidence_remains_valid():
+    from app.requirements.coverage import retain_confirmed_coverage
+    from test_grouped_coverage import case
+    req, claims, evidence = case()
+    previous = [{"obligation_id": claims[0].id, "status": "fulfilled",
+                 "evidence_ids": ["e1"], "reasoning": "confirmed",
+                 "model_covered": True, "model_object_consistent": True}]
+    assert set(retain_confirmed_coverage(req, claims, evidence, previous)) == {claims[0].id}
+    assert retain_confirmed_coverage(req, claims, [], previous) == {}

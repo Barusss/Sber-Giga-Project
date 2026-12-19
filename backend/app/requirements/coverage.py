@@ -618,6 +618,23 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     }
 
 
+def retain_confirmed_coverage(requirement, obligations, supports, previous):
+    """Reuse only fulfilled claims whose previous selection still passes the local gate."""
+    by_id = {row["obligation_id"]: row for row in previous}
+    retained = {}
+    for obligation in obligations:
+        row = by_id.get(obligation.id, {})
+        if row.get("status") != "fulfilled" or re.search(
+            r"\b(?:все[хм]?|кажд\w*|люб\w*)\b", obligation.context, re.I
+        ):
+            continue
+        response = {"covered": row.get("model_covered"), "object_consistent": row.get("model_object_consistent"),
+                    "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning")}
+        if validate_coverage_response(requirement, obligation, supports, response)["status"] == "fulfilled":
+            retained[obligation.id] = row
+    return retained
+
+
 def matching_shadow(requirement, obligation, supports):
     """Evaluate the narrow fast path without changing the official verdict.
 
