@@ -35,7 +35,7 @@ from app.requirements.source_coverage import (
 )
 from app.requirements.semantic_atomization import semantic_atomize, atomization_workload
 from app.requirements.source_recovery import (
-    source_candidates, planned_candidates, review_candidates,
+    source_candidates, planned_candidates, review_candidates, local_recovery_roles,
     grouped_recovery_batches, review_grouped_candidates,
 )
 from app.requirements.budget_planning import plan_full_run
@@ -736,6 +736,7 @@ def analyze_project_requirements(
     agent.compact_format = bool(agent.batch_stages and agent.compact_format)
     agent.review_conditions = bool(agent.grouped_matching and getattr(agent, 'review_conditions', False))
     agent.conflict_first = bool(agent.grouped_matching and getattr(agent, 'conflict_first', False))
+    local_roles = local_recovery_roles(candidates)
     recovery_plan = planned_candidates(candidates, recovery_limit)
     recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages, config=config)
                         if agent.grouped_matching else None)
@@ -781,8 +782,10 @@ def analyze_project_requirements(
         targeted_enabled=agent.targeted_enabled,
         source_recovery_planned=(len(recovery_batches) if recovery_batches is not None
                                  else len(recovery_plan)),
-        recovered_znp_max=sum(item.side == "znp" for item in recovery_plan),
-        recovered_tu_max=sum(item.side == "tu" for item in recovery_plan),
+        recovered_znp_max=sum(item.side == "znp" for item in recovery_plan)
+        + sum(item.side == "znp" and item.local_role == "technical" for item in candidates),
+        recovered_tu_max=sum(item.side == "tu" for item in recovery_plan)
+        + sum(item.side == "tu" and item.local_role == "technical" for item in candidates),
         grouped_matching_baseline=grouped_baseline,
     )
     diagnostics.record("comparison.budget_preflight", **plan.as_dict())
@@ -799,6 +802,7 @@ def analyze_project_requirements(
                  review_candidates(recovery_plan, agent.ai, parallelism=agent.parallelism))
     except DeepSeekError as exc:
         raise HTTPException(503, "Source role review interrupted; no new result saved") from exc
+    roles = {**roles, **local_roles}
     reviewed = {"tu": set(), "znp": set()}
     secondary_atoms = []
     recovered_znp = []
@@ -824,6 +828,8 @@ def analyze_project_requirements(
         "planned": len(recovery_plan),
         "planned_requests": len(recovery_batches) if recovery_batches is not None else len(recovery_plan),
         "reviewed": len(roles),
+        "deterministic_technical": sum(role == "technical" for role in local_roles.values()),
+        "model_reviewed": len(roles) - len(local_roles),
         "technical": sum(role == "technical" for role in roles.values()),
         "metadata": sum(role == "metadata" for role in roles.values()),
         "uncertain": sum(role == "uncertain" for role in roles.values()),

@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass
 import json
+import re
 from uuid import NAMESPACE_URL, uuid5
 
 from app.documents.parser import OCR_OPERATOR_REVIEW, TABLE_REVIEW, ocr_operator_requires_review
@@ -36,10 +37,33 @@ class SourceCandidate:
     atom: DocumentAtom
     payload: dict | None
     hint: str | None
+    local_role: str | None = None
 
     @property
     def fragment_id(self):
         return self.atom.sources[0].fragment_id
+
+
+def _local_role(fragment, text, *, layout_unverified, hard):
+    """Only explicit complete prescriptions qualify without a model.
+
+    Do not infer a role from a topic, numeric value, catalog title or OCR.
+    Ambiguous continuations remain in the existing review queue.
+    """
+    if hard or layout_unverified or fragment.block_type != "paragraph":
+        return None
+    from app.requirements.extraction import _NUMBER_PREFIX_RE, _STRUCTURAL_DIRECTIVE
+    body = _NUMBER_PREFIX_RE.sub("", text, count=1)
+    if (_STRUCTURAL_DIRECTIVE.match(body) and body.endswith((".", "!"))
+            and len(body.split()) >= 3
+            and not re.search(r"\b(?:указанн\w*|выше|ниже|данн\w*|такие|следующие)\b", body, re.I)):
+        return "technical"
+    return None
+
+
+def local_recovery_roles(candidates):
+    return {item.fragment_id: item.local_role for item in candidates
+            if item.local_role is not None}
 
 
 def source_candidates(fragments, ledger, *, side, layout_unverified=False):
@@ -71,8 +95,10 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
             fragment.document_id, f"Фрагмент {fragment.position}", text,
             fragment.section_path, (source,), (), tuple(warnings),
         )
+        local_role = _local_role(fragment, text, layout_unverified=fragment_layout_unverified,
+                                 hard=row.get("reason") in HARD_REASONS)
         payload = None
-        if (row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS
+        if (local_role is None and row.get("reason") not in HARD_REASONS and len(text) <= MAX_TARGET_CHARS
                 and not fragment_layout_unverified and not text.isdecimal()):
             neighbors = [
                 {"fragment_id": f.id, "text": f.text, "block_type": f.block_type,
@@ -86,7 +112,7 @@ def source_candidates(fragments, ledger, *, side, layout_unverified=False):
                 "page": fragment.page, "block_type": fragment.block_type,
                 "section_path": fragment.section_path, "neighbors": neighbors,
             }
-        output.append(SourceCandidate(side, atom, payload, row.get("review_hint")))
+        output.append(SourceCandidate(side, atom, payload, row.get("review_hint"), local_role))
     return output
 
 
@@ -106,6 +132,9 @@ def review_candidates(candidates, model, *, parallelism):
         )
         if (not isinstance(reply, dict) or reply.get("fragment_id") != item.fragment_id
                 or not isinstance(reply.get("role"), str) or reply["role"] not in ROLES):
+            return "uncertain"
+        from app.requirements.grouped_matching import technical_content
+        if reply["role"] == "metadata" and technical_content(item.atom.text):
             return "uncertain"
         return reply["role"]
 

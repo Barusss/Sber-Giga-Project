@@ -85,3 +85,19 @@ def test_only_fully_reviewed_roles_allow_local_verdict_not_document_completeness
     unsafe = result()
     apply_source_coverage_guard(unsafe, ledger, reviewed_fragment_ids={"f3"})
     assert unsafe.checked_requirements[0].status == RequirementStatus.needs_review
+
+
+def test_local_recovery_only_complete_prescription_without_paid_budget():
+    from app.requirements.source_recovery import local_recovery_roles
+    sources = [fragment(1, "Предусмотреть резервное питание насосов."),
+               fragment(2, "При необходимости установить."),
+               fragment(3, "630")]
+    ledger = source_coverage_ledger(sources, [], side="tu")
+    candidates = source_candidates(sources, ledger, side="tu")
+    assert local_recovery_roles(candidates) == {"f1": "technical"}
+    assert planned_candidates(candidates, 0) == []
+    assert all(c.fragment_id != "f1" for c in planned_candidates(candidates, 100))
+    assert candidates[0].atom.sources[0].text == sources[0].text
+    assert "context_scope_requires_review" in candidates[0].atom.warnings
+    assert local_recovery_roles(source_candidates(sources, ledger, side="tu",
+                                                  layout_unverified=True)) == {}
