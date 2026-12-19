@@ -68,6 +68,7 @@ class OperationRequest(BaseModel):
     atom_id: str | None = None
     comparison_mode: Literal["standard", "expert"] = "standard"
     use_matching_tools: bool = False
+    use_targeted_tools: bool = False
 
 
 def _project(db: Session, project_id: str) -> Project:
@@ -97,6 +98,7 @@ def _out(job: OperationJob) -> dict:
         "atom_id": job.params.get("atom_id"),
         "comparison_mode": (job.params.get("llm_profile") or {}).get("mode"),
         "use_matching_tools": bool((job.params.get("llm_profile") or {}).get("use_tools")),
+        "use_targeted_tools": bool((job.params.get("llm_profile") or {}).get("use_targeted_tools")),
         "generation_limit": current_generation_limit(job),
         "pause_requested": bool(job.pause_requested),
         "checkpoint": (
@@ -519,7 +521,7 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
     _project(db, project_id)
     if payload.kind not in KINDS:
         raise HTTPException(422, "Unsupported operation")
-    if payload.kind not in COMPARISON_KINDS and (payload.comparison_mode != "standard" or payload.use_matching_tools):
+    if payload.kind not in COMPARISON_KINDS and (payload.comparison_mode != "standard" or payload.use_matching_tools or payload.use_targeted_tools):
         raise HTTPException(422, "Comparison profile is only available for comparison operations")
     if payload.use_matching_tools and payload.comparison_mode != "expert":
         raise HTTPException(422, "Matching tools require expert mode")
@@ -548,7 +550,8 @@ def enqueue_operation(project_id: str, payload: OperationRequest, db: Session = 
         expert = payload.comparison_mode == "expert"
         if expert:
             grouped = True
-        profile = new_profile(payload.comparison_mode, use_tools=payload.use_matching_tools)
+        profile = new_profile(payload.comparison_mode, use_tools=payload.use_matching_tools,
+                              use_targeted_tools=payload.use_targeted_tools)
         params = {
             "pair_ids": list(dict.fromkeys(payload.pair_ids)),
             "test_mode": payload.test_mode,
@@ -588,7 +591,7 @@ def comparison_profiles(project_id: str, db: Session = Depends(get_db)):
     return {
         mode: {"max_output_tokens": new_profile(mode)["config"]["deepseek_max_tokens"],
                "token_budget": settings.requirements_expert_token_budget if mode == "expert" else settings.requirements_llm_token_budget,
-               "tools_available": mode == "expert"}
+               "tools_available": True}
         for mode in ("standard", "expert")
     }
 

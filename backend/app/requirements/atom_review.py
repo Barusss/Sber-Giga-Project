@@ -103,6 +103,7 @@ def run_atom_recheck(db: Session, *, project_id: str, pair_id: str,
         compact_format=llm_profile is not None,
         conflict_first=llm_profile is not None,
         use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
+        use_targeted_tools=bool(llm_profile and llm_profile.get("use_targeted_tools")),
         evidence_version=(llm_profile or {}).get("evidence_version", 1),
     )
     if llm_profile is not None:

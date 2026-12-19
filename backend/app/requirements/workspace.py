@@ -263,6 +263,7 @@ def run_comparison(
         review_conditions=False if review_conditions is None else review_conditions,
         conflict_first=new_run if conflict_first is None else conflict_first,
         use_matching_tools=bool(llm_profile and llm_profile.get("use_tools")),
+        use_targeted_tools=bool(llm_profile and llm_profile.get("use_targeted_tools")),
         evidence_version=(llm_profile or {}).get("evidence_version", 1),
     )
     # A previous stage-batched job necessarily used grouped matching.

@@ -320,7 +320,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       await start({
         kind:'comparison_atom_recheck',
         pair_ids:[pairId], run_id:requestedRun, atom_id:atomId,
-        comparison_mode:mode,use_matching_tools:mode==='expert' && tools,
+        comparison_mode:mode,use_matching_tools:mode==='expert' && tools,use_targeted_tools:tools,
       })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -357,7 +357,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
       const job = await start({
         kind:'comparison', pair_ids:[pairId!], test_mode:testMode,
         allow_incomplete_sources:allowIncompleteSources,
-        comparison_mode:testMode?'standard':mode,use_matching_tools:!testMode && mode==='expert' && tools,
+        comparison_mode:testMode?'standard':mode,use_matching_tools:!testMode && mode==='expert' && tools,use_targeted_tools:tools,
       })
       observedActiveRuns.current.add(job.id)
     } catch(e) {

@@ -19,7 +19,7 @@ PINNED_FIELDS = (
 )
 
 
-def new_profile(mode="standard", *, use_tools=False):
+def new_profile(mode="standard", *, use_tools=False, use_targeted_tools=False):
     if mode not in ("standard", "expert") or (use_tools and mode != "expert"):
         raise ValueError("Unsupported comparison profile")
     config = {field: getattr(settings, field) for field in PINNED_FIELDS}
@@ -31,7 +31,7 @@ def new_profile(mode="standard", *, use_tools=False):
         config["deepseek_timeout_seconds"] = max(settings.deepseek_timeout_seconds,
                                                  settings.requirements_expert_timeout_seconds)
     return {"version": PROFILE_VERSION, "mode": mode, "use_tools": bool(use_tools),
-            "evidence_version": 2, "config": config}
+            "use_targeted_tools": bool(use_targeted_tools), "evidence_version": 2, "config": config}
 
 
 def profile_config(profile):

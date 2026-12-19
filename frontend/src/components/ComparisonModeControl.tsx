@@ -23,7 +23,7 @@ export function ComparisonModeControl({projectId,mode,onMode,tools,onTools,disab
     <strong>Глубина проверки</strong>
     <div className="comparison-mode-options">
       <button type="button" className="secondary comparison-mode-option" aria-pressed={mode==='standard'}
-        disabled={disabled} onClick={() => {onMode('standard');onTools(false)}}>
+        disabled={disabled} onClick={() => onMode('standard')}>
         <strong>Стандартная</strong><small>Основная сверка с полным релевантным контекстом</small>
       </button>
       <button type="button" className="secondary comparison-mode-option" aria-pressed={mode==='expert'}
@@ -33,9 +33,9 @@ export function ComparisonModeControl({projectId,mode,onMode,tools,onTools,disab
     </div>
     {mode==='expert' && <>
       <p className="workspace-analysis-note">Экспертная проверка может обнаружить больше сложных несоответствий, но не гарантирует точность. На крупных разделах возможна остановка по лимиту.</p>
-      <label className="comparison-mode-tools"><input type="checkbox" checked={tools} disabled={disabled}
-        onChange={e=>onTools(e.target.checked)}/> Дополнительные инструменты анализа (экспериментально; возможны дополнительные запросы)</label>
     </>}
+      <label className="comparison-mode-tools"><input type="checkbox" checked={tools} disabled={disabled}
+        onChange={e=>onTools(e.target.checked)}/> Дополнительные инструменты поиска недостающих доказательств{mode==='expert'?' и первичного сопоставления':''} (экспериментально; возможны дополнительные запросы)</label>
     {limits ? <p className="muted">Лимит генерации на запрос: {limits[mode].max_output_tokens.toLocaleString('ru-RU')} токенов.
       Бюджет операции: {limits[mode].token_budget.toLocaleString('ru-RU')} токенов.
       Это ограничение расхода, а не прогноз цены.</p> :

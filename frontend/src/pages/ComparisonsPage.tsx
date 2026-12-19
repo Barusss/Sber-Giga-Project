@@ -142,7 +142,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
       if (!window.confirm('Запустить '+(mode==='expert'?'экспертную (повышенный расход)':'стандартную')+' платную сверку '+ids.length+' пар?'+(unclassified ? ' Неклассифицированных фрагментов по парам: '+unclassified+'. Автоматические выводы могут быть ограничены.' : ''))) return
       await start({kind:ids.length === 1 ? 'comparison' : 'comparison_batch',
         pair_ids:ids,allow_incomplete_sources:unclassified > 0,
-        comparison_mode:mode,use_matching_tools:mode==='expert' && tools})
+        comparison_mode:mode,use_matching_tools:mode==='expert' && tools,use_targeted_tools:tools})
     } catch (e) {setError(e instanceof Error ? e.message : String(e))}
     finally {setBusy(false)}
   }

@@ -15,6 +15,7 @@ export type Operation = {
   test_mode?: boolean
   comparison_mode?: 'standard'|'expert'|null
   use_matching_tools?: boolean
+  use_targeted_tools?: boolean
   generation_limit?: number|null
   atom_id?: string|null
   run_id?: string|null
@@ -38,6 +39,7 @@ type OperationInput = {
   test_mode?: boolean
   comparison_mode?: 'standard'|'expert'
   use_matching_tools?: boolean
+  use_targeted_tools?: boolean
   allow_incomplete_sources?: boolean
   run_id?: string
   atom_id?: string
@@ -318,7 +320,7 @@ function OperationRow({job, cancel, pause, resume}: {
     <div className="operation-row-body">
       <div className="operation-row-title">
         <strong>{titles[job.kind]}</strong>
-        {job.comparison_mode && <span>{job.comparison_mode==='expert'?'Экспертная':'Стандартная'}{job.use_matching_tools?' · инструменты':''}</span>}
+        {job.comparison_mode && <span>{job.comparison_mode==='expert'?'Экспертная':'Стандартная'}{(job.use_matching_tools || job.use_targeted_tools)?' · инструменты':''}</span>}
         {description && <span>{description}</span>}
       </div>
       <p>{job.error || job.message}</p>

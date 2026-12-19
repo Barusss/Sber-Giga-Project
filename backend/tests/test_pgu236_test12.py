@@ -133,3 +133,11 @@ def test_table_warning_stays_with_affected_independent_prescription():
     first, second = build_obligations(req, fragments=fragments)
     assert not first.uncertain_scope and second.uncertain_scope
     assert first.local_source_risks[0]["source_ids"] == ["f1"]
+
+
+def test_standard_profile_can_opt_into_targeted_without_expert_matching():
+    from app.requirements.operation_profile import new_profile, profile_config
+    profile = new_profile("standard", use_targeted_tools=True)
+    assert profile["use_targeted_tools"] is True and profile["use_tools"] is False
+    assert profile_config(profile).deepseek_thinking == "disabled"
+    assert not new_profile("standard")["use_targeted_tools"]

@@ -539,7 +539,10 @@ class ZnPFirstAgent:
                 failed_ids.update(row["clause_id"] for row in batch)
                 continue
             answers.append((batch, reply))
-            checked_ids.update(row["clause_id"] for row in batch)
+            if self.use_targeted_tools:
+                checked_ids.update(aid for _, aid in self._targeted_pair_results(batch, reply))
+            else:
+                checked_ids.update(row["clause_id"] for row in batch)
 
         diagnostics.record(
             "targeted.adaptive.end",
