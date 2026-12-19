@@ -635,6 +635,29 @@ class ZnPFirstAgent:
                     rejection_counts["insufficient_obligation_evidence"] += 1
                 keep_for_review("insufficient_obligation_evidence")
                 return None
+        # A table warning on another source block cannot invalidate a
+        # separately mapped prose quotation. Require exact fragment offsets
+        # and clean governing context before removing the inherited warning.
+        fragment = (fragments_by_id or {}).get(source_field(znp_source, "fragment_id"))
+        def field(obj, name):
+            return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+        raw = field(fragment, "text")
+        source_text = source_field(znp_source, "text")
+        start = source_field(znp_source, "start_offset")
+        end = source_field(znp_source, "end_offset")
+        clean_prose = (
+            field(fragment, "block_type") == "paragraph"
+            and not str(field(fragment, "container_id") or "").startswith("table_structure_unverified")
+            and isinstance(raw, str) and type(start) is int and type(end) is int
+            and 0 <= start < end <= len(raw) and raw[start:end] == source_text
+            and _quote_in_text(source_text or "", znp_quote)
+            and "|" not in (source_text or "")
+            and all(not str(field((fragments_by_id or {}).get(c.get("fragment_id")), "container_id") or "")
+                    .startswith("table_structure_unverified") for c in atom.context_sources)
+        )
+        localized_znp_warnings = [w for w in atom.warnings if not (
+            clean_prose and w in {"table_structure_unverified", "mixed_table_prose_scope_requires_review"}
+        )]
         raw_confidence = proposal.get("confidence")
         model_confidence_available = False
         try:
@@ -649,7 +672,7 @@ class ZnPFirstAgent:
         # Whole-clause diagnostics cannot certify a particular proposed
         # contradiction. The mismatch must be present in its own quote pair.
         quote_params = tool_verify_engineering_params(tu_quote, znp_quote)
-        warnings = list(dict.fromkeys([*(getattr(atom, "warnings", ()) or ()),
+        warnings = list(dict.fromkeys([*localized_znp_warnings,
                                       *requirement.warnings]))
         if params["comparison_status"] == "unknown" and not params["supports_safe"]:
             warnings.append("engineering_params_unknown")
@@ -715,7 +738,7 @@ class ZnPFirstAgent:
             "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
             "tu_warnings": list(requirement.warnings),
-            "znp_warnings": list(atom.warnings),
+            "znp_warnings": list(localized_znp_warnings),
             **({"evidence_ranges": [public_range(entry) for entry in ranges]}
                if ranges else {}),
         }

@@ -971,3 +971,9 @@ def test_bare_numeric_gap_requires_local_proximity(same_page):
     apply_source_coverage_guard(response, ledger, fragments_by_id={"verified": source, "gap": gap})
     assert row.status == (RequirementStatus.needs_review if same_page else RequirementStatus.fulfilled)
     assert response.trace_info["source_coverage"]["complete"] is False
+
+
+def test_table_warning_is_not_removed_without_verified_span():
+    from app.requirements.coverage import blocking_coverage_warnings
+    assert "table_structure_unverified" in blocking_coverage_warnings(
+        {"warnings": ["table_structure_unverified"], "znp_warnings": ["table_structure_unverified"]})
