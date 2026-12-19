@@ -48,3 +48,17 @@ def storage_matching_stub(monkeypatch):
                     'evidence_ids': [e['link_id'] for e in p.get('evidence', [])]}
         return {'atoms': [], 'links': [], 'conflicts': [], 'uncertain_ids': []}
     monkeypatch.setattr('app.ai.deepseek.DeepSeekClient.complete_json', reply)
+    return reply
+
+@pytest.fixture(autouse=True)
+def grouped_model_contract(monkeypatch):
+    from model_contract import grouped_reply
+    original = monkeypatch.setattr
+    def setattr_with_contract(target, *args, **kwargs):
+        if target == "app.ai.deepseek.DeepSeekClient.complete_json" and args:
+            fn = args[0]
+            def wrapped(self, *a, **kw):
+                return grouped_reply(fn, self, a, kw)
+            args = (wrapped, *args[1:])
+        return original(target, *args, **kwargs)
+    monkeypatch.setattr = setattr_with_contract

@@ -13,6 +13,8 @@ import app.operations as operations
 
 @pytest.fixture
 def flow(client, monkeypatch):
+    from app.core.config import settings
+    monkeypatch.setattr(settings, "requirements_grouped_matching_enabled", False)
     # Reuse the API fixture's in-memory database in the worker. The synchronous
     # submit only changes scheduling; it calls the real worker and comparison.
     session_factory = next(app.dependency_overrides[get_db]()).bind
