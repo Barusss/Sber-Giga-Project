@@ -1003,16 +1003,21 @@ def assess_conflicts(
                              for oid in row.get("obligation_ids", [o.id for o in obligations])
                              if oid in {o.id for o in obligations}}
             by_pair = {}
+            invalid_pairs = set()
             malformed = not isinstance(decisions, list)
             for decision in decisions if isinstance(decisions, list) else []:
                 if not isinstance(decision, dict):
                     malformed = True
                     continue
                 pair = (decision.get("atom_id"), decision.get("obligation_id"))
-                if (not all(isinstance(v, str) for v in pair) or pair not in allowed_pairs
-                        or pair in by_pair or decision.get("status") not in {"cleared", "not_applicable", "uncertain", "confirmed"}
-                        or not isinstance(decision.get("reasoning"), str) or not decision["reasoning"].strip()):
+                if not all(isinstance(v, str) for v in pair) or pair not in allowed_pairs:
                     malformed = True
+                    continue
+                if (pair in by_pair or pair in invalid_pairs
+                        or decision.get("status") not in {"cleared", "not_applicable", "uncertain", "confirmed"}
+                        or not isinstance(decision.get("reasoning"), str) or not decision["reasoning"].strip()):
+                    invalid_pairs.add(pair)
+                    by_pair.pop(pair, None)
                     continue
                 if decision["status"] == "not_applicable":
                     obligation = next(o for o in obligations if o.id == pair[1])
@@ -1035,6 +1040,8 @@ def assess_conflicts(
                 uncertain.extend(by_id)
                 errors.extend({"atom_id": key, "reason": "Invalid audit pair dispositions"} for key in by_id)
                 continue
+            errors.extend({"atom_id": key, "reason": "Invalid audit pair disposition"}
+                          for key in sorted({p[0] for p in invalid_pairs}))
             for key, row in by_id.items():
                 pairs = [p for p in allowed_pairs if p[0] == key]
                 row["audit_pair_decisions"] = [by_pair.get(p, {"atom_id": p[0],

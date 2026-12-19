@@ -98,3 +98,19 @@ def test_explicit_missing_approval_cannot_satisfy_completed_approval_requirement
     result = validate_coverage_response(req, obligation, evidence, response)
     assert result["status"] == "needs_review"
     assert "approval_not_obtained" in result["blocking_reasons"]
+
+
+def test_duplicate_audit_pair_does_not_invalidate_other_candidate():
+    from app.requirements.coverage import assess_conflicts
+    req = requirement("Предусмотреть насос Н-1.")
+    obligation, = build_obligations(req)
+    candidates = [{"atom_id": aid, "text": req.text, "obligation_ids":[obligation.id]}
+                  for aid in ("a","b")]
+    class AI:
+        def complete_json(self, **kwargs):
+            def decision(aid):
+                return {"atom_id":aid,"obligation_id":obligation.id,"status":"cleared","reasoning":"checked"}
+            return {"conflicts":[], "uncertain_ids":[], "decisions":[decision("a"),decision("a"),decision("b")]}
+    _, uncertain, _, errors = assess_conflicts(req, candidates, AI())
+    assert uncertain == ["a"]
+    assert {row["atom_id"] for row in errors} == {"a"}
