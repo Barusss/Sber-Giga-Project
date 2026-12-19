@@ -113,13 +113,28 @@ def _sibling_source_risks(requirement, quote, items, fragments):
     return tuple(risks)
 
 
+_INDEPENDENT_ACTION = re.compile(
+    r"^(?:предусмотреть|установить|обеспечить|выполнить|применить)\s", re.I
+)
+
+
+def _independent_prescriptions(text):
+    """Split only complete repeated prescriptions; never split logical alternatives."""
+    if re.search(r"\b(?:если|либо|или|кроме|исключая|при условии|иначе|в случае)\b", text, re.I):
+        return []
+    parts = re.split(r"(?<=[.!?;])\s+(?=[А-ЯЁ])", text.strip())
+    if len(parts) < 2 or not all(_INDEPENDENT_ACTION.match(part) for part in parts):
+        return []
+    return parts
+
+
 def build_obligations(requirement: TURequirement, *, fragments=None) -> list[TUObligation]:
-    """Keep clauses intact unless the author explicitly enumerated obligations."""
+    """Keep clauses intact except for explicit lists or independent prescriptions."""
     source = requirement.text
     items = _list_items(source)
     valid_items = [item for item in items if _quote_in_text(source, item)]
     if len(valid_items) < 2 or len(valid_items) != len(items):
-        valid_items = [source]
+        valid_items = _independent_prescriptions(source) or [source]
 
     # The lead-in can contain an object, exception or condition applying to
     # the entire list. Never discard it when splitting explicit list items.
@@ -127,7 +142,7 @@ def build_obligations(requirement: TURequirement, *, fragments=None) -> list[TUO
     first = valid_items[0]
     if len(valid_items) > 1:
         position = source.casefold().find(first.casefold())
-        scope = source[:position].strip() if position > 0 else source
+        scope = source[:position].strip() if position > 0 else ("" if _independent_prescriptions(source) == valid_items else source)
     unresolved = unresolved_scope_warnings(requirement)
     obligations = []
     for index, quote in enumerate(valid_items, start=1):
