@@ -256,7 +256,7 @@ def test_invalid_evidence_retry_is_bounded():
             return {"covered": True, "object_consistent": True, "evidence_ids": ["foreign"]}
     ai = AI()
     result = retry_invalid_coverage(req, ob, [], {"evidence_ids": ["foreign"]}, ai)
-    assert ai.calls == 1 and not result["checked"]
+    assert ai.calls == 0 and not result["checked"]
 
 
 def test_grouped_payload_gives_each_condition_its_allowed_ids():

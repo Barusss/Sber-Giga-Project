@@ -263,19 +263,51 @@ def retry_invalid_coverage(requirement, obligation, supports, response, ai, *, m
     """Retry malformed IDs once using the same authorized evidence catalog."""
     result = validate_coverage_response(requirement, obligation, supports, response,
                                         max_evidence=max_evidence)
-    if "invalid_evidence_ids" not in result.get("blocking_reasons", []):
+    invalid = "invalid_evidence_ids" in result.get("blocking_reasons", [])
+    catalog = obligation_evidence(obligation, supports, max_evidence)
+    retry_supports = supports
+    if not invalid:
+        if (result["status"] == "fulfilled" or response.get("covered") is not True
+                or response.get("object_consistent") is not True
+                or not result.get("selected_blocking_warnings")
+                or result.get("obligation_scope_uncertain")):
+            return result
+        retry_supports = [entry for entry in catalog
+                          if not blocking_coverage_warnings(entry, obligation)
+                          and coverage_scope_allows(entry)]
+        if not retry_supports or len(retry_supports) == len(catalog):
+            return result
+        from app.requirements.tools import tool_verify_engineering_params
+        text = "\n".join(entry.get("quote", entry["atom_text"]) for entry in retry_supports)
+        if not tool_verify_engineering_params(obligation.text, text)["supports_safe"]:
+            return result
+        # A partial catalog must never bypass the universal requirement guard.
+        if len(supports) > max_evidence and re.search(r"\b(?:все[хм]?|кажд\w*|люб\w*)\b", obligation.context, re.I):
+            return result
+    if not catalog or getattr(ai, "exhausted", False) or (
+            hasattr(ai, "phase_exhausted") and ai.phase_exhausted("coverage")):
+        result["coverage_retry"] = "budget_deferred" if catalog else "empty_catalog"
         return result
-    payload = coverage_payload(requirement, obligation, supports, max_evidence=max_evidence)
-    payload["retry_reason"] = "Верни только ID из evidence данного условия"
+    payload = coverage_payload(requirement, obligation, retry_supports, max_evidence=max_evidence)
+    payload["retry_reason"] = ("Верни только ID из evidence данного условия" if invalid else
+                               "Заново проверь достаточность только проверенных доказательств")
     try:
         retry = ai.complete_json(system_prompt=COVERAGE_PROMPT,
                                  user_prompt=json.dumps(payload, ensure_ascii=False))
     except DeepSeekError:
+        result["coverage_retry"] = "retry_failed"
         return result
-    recovered = validate_coverage_response(requirement, obligation, supports, retry,
+    if (not isinstance(retry, dict) or not isinstance(retry.get("covered"), bool)
+            or not isinstance(retry.get("object_consistent"), bool)
+            or not isinstance(retry.get("reasoning"), str)):
+        result["coverage_retry"] = "retry_failed"
+        return result
+    recovered = validate_coverage_response(requirement, obligation, retry_supports, retry,
                                           max_evidence=max_evidence)
-    recovered["invalid_id_retry"] = True
+    recovered["invalid_id_retry"] = invalid
+    recovered["coverage_retry"] = "recovered" if recovered["status"] == "fulfilled" else "retry_failed"
     return recovered
+
 
 
 def assess_coverage(
