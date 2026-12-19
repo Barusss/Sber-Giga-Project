@@ -210,6 +210,37 @@ REVIEW_RANGE_PROMPT = """
 """
 
 
+def _claim_source_ranges(owner, document_id, fragments, quote):
+    """Project a unique literal span onto separate verified source slices."""
+    sources = _field(owner, "sources") or []
+    texts = [_field(source, "text") for source in sources]
+    if not quote or not all(isinstance(text, str) for text in texts):
+        return []
+    raw = "\n".join(texts)
+    if raw != _field(owner, "text"):
+        return []
+    start = raw.find(quote)
+    if start < 0 or raw.find(quote, start + 1) >= 0:
+        return []
+    end = start + len(quote)
+    cursor = 0
+    result = []
+    for source, text in zip(sources, texts):
+        left, right = max(start, cursor), min(end, cursor + len(text))
+        if left < right:
+            try:
+                base = _field(source, "start_offset")
+                entry = make_range(owner, "tu", document_id, fragments,
+                                   _field(source, "fragment_id"), base + left - cursor, base + right - cursor)
+            except (TypeError, ValueError):
+                return []
+            if entry.role != "evidence" or entry.text != raw[left:right]:
+                return []
+            result.append(entry)
+        cursor += len(text) + 1
+    return result if len(result) > 1 else []
+
+
 def add_review_catalog(payload, requirement, candidates, fragments, documents, *,
                        candidate_field, requirement_field, obligation_ranges=False):
     """Project the same verified ranges into Targeted or independent audit.
@@ -245,6 +276,12 @@ def add_review_catalog(payload, requirement, candidates, fragments, documents, *
                     entry = next(iter(matches.values()))
                     entries.append(entry)
                     row["range_ids"].append(entry.id)
+                elif not matches:
+                    slices = _claim_source_ranges(owner, documents[side], fragments, obligation.source_quote)
+                    entries.extend(slices)
+                    row["range_ids"].extend(entry.id for entry in slices)
+        # Multiple claims can share a literal slice. Give it one alias.
+        entries = list({entry.id: entry for entry in entries}.values())
         for entry in entries:
             parent = (entry.fragment_id, entry.parent_start, entry.parent_end)
             if parent not in text_ids:

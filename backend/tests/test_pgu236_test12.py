@@ -27,3 +27,23 @@ def test_reuse_confirmed_claim_only_if_selected_evidence_remains_valid():
                  "model_covered": True, "model_object_consistent": True}]
     assert set(retain_confirmed_coverage(req, claims, evidence, previous)) == {claims[0].id}
     assert retain_confirmed_coverage(req, claims, [], previous) == {}
+
+
+def test_multi_fragment_claim_exposes_each_literal_range_without_joining():
+    from types import SimpleNamespace
+    from app.requirements.evidence_ranges import add_review_catalog
+    req = requirement("Предусмотреть насос Н-1\nс приводом 150 кВт.")
+    req.sources = []
+    fragments = {}
+    for i, line in enumerate(req.text.splitlines()):
+        fid = f"tu-{i}"
+        req.sources.append({"fragment_id": fid, "page": i + 1, "start_offset": 0,
+                            "end_offset": len(line), "text": line})
+        fragments[fid] = SimpleNamespace(id=fid, document_id="tu", page=i+1,
+                                         text=line, block_type="paragraph")
+    obligation, = build_obligations(req)
+    payload = {"tu_requirement": {}, "znp_candidates": [], "obligations": [{"id": obligation.id}]}
+    catalog = add_review_catalog(payload, req, [], fragments, {"tu":"tu","znp":"znp"},
+                                 candidate_field="znp_candidates", requirement_field="tu_requirement",
+                                 obligation_ranges=True)
+    assert [catalog[k].text for k in payload["obligations"][0]["range_ids"]] == req.text.splitlines()
