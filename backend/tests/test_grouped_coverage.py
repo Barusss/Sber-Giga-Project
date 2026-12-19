@@ -257,3 +257,16 @@ def test_invalid_evidence_retry_is_bounded():
     ai = AI()
     result = retry_invalid_coverage(req, ob, [], {"evidence_ids": ["foreign"]}, ai)
     assert ai.calls == 1 and not result["checked"]
+
+
+def test_grouped_payload_gives_each_condition_its_allowed_ids():
+    req, obligations, evidence = case()
+    links = [{**evidence[0], 'link_id': 'a', 'tu_quote': obligations[0].text},
+             {**evidence[0], 'link_id': 'b', 'tu_quote': obligations[1].text}]
+    payload = grouped_coverage_payload(req, obligations, links, max_evidence=1)
+    assert {e['link_id'] for e in payload['evidence']} == {'a', 'b'}
+    assert [o['allowed_evidence_ids'] for o in payload['obligations']] == [['a'], ['b']]
+    from app.requirements.compact_payload import LocalIds
+    ids = LocalIds()
+    encoded = ids.encode(payload)
+    assert ids.decode(encoded) == payload

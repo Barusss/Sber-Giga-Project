@@ -7,7 +7,7 @@ from collections import Counter
 ID_FIELDS = frozenset({
     "id", "job_id", "atom_id", "requirement_id", "obligation_id", "link_id",
     "fragment_id", "document_id", "clause_id", "candidate_ids",
-    "context_candidate_ids", "evidence_ids", "uncertain_ids", "obligation_ids",
+    "context_candidate_ids", "evidence_ids", "uncertain_ids", "obligation_ids", "allowed_evidence_ids",
 })
 SHARED_FIELDS = frozenset({
     "tu_requirement", "requirement", "obligation", "evidence", "znp_candidates",

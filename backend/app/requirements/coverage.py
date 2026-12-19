@@ -328,7 +328,7 @@ obligation.id отдельно проверь объект, условия, ис
 этого задания. Отдельно оцени совпадение объекта и полноту покрытия.
 То же требование или допустимое более строгое решение для того же объекта
 подтверждай; частичное выполнение не является покрытием.
-Выбирай минимальный достаточный набор переданных link_id. Каждый ID относится к конкретному
+Выбирай минимальный достаточный набор только из allowed_evidence_ids данного условия. Каждый ID относится к конкретному
 znp_quote, а не ко всем фактам из znp_text. Используй полный текст только
 для понимания применимости. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
@@ -351,6 +351,7 @@ def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence
     rows = []
     for obligation in obligations:
         row = _semantic_obligation(obligation)
+        row["allowed_evidence_ids"] = [entry["link_id"] for entry in obligation_evidence(obligation, supports, max_evidence)]
         for key in ("context", "scope"):
             if row[key] == requirement.text:
                 row[key] = "tu_requirement.text"
