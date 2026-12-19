@@ -976,3 +976,16 @@ def test_audit_confirms_same_dc_supply_voltage_and_records_obligation():
     confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], Audit())
     assert len(confirmed) == 1 and not uncertain and not errors
     assert confirmed[0]["obligation_id"] == build_obligations(tu)[0].id
+
+
+def test_audit_clears_explicitly_disjoint_uncertainty():
+    from app.requirements.coverage import assess_conflicts
+    tu, zn = requirement("Выдача мощности 110 кВ."), atom(1, "СОПТ 110 В.")
+    candidate = dict(atom_id=zn.id, text=zn.text, clause_number=zn.clause_number,
+                     fragment_id=zn.fragment_id, page=zn.page, sources=zn.sources,
+                     context_sources=[], mismatches=[])
+    class Audit:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [], "uncertain_ids": [zn.id]}
+    confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], Audit())
+    assert not confirmed and not uncertain and not errors

@@ -849,6 +849,12 @@ def assess_conflicts(
             errors.extend({"atom_id": x["atom_id"], "reason": "Invalid DeepSeek audit response"} for x in batch)
             continue
         by_id = {x["atom_id"]: x for x in batch}
+        # Only explicit disjoint axes can clear an otherwise uncertain
+        # candidate. Preserve ambiguous and unreviewed same-object candidates.
+        disjoint_ids = {key for key, row in by_id.items()
+                        if parameter_scope_disjoint(requirement.text, row["text"])
+                        and not explicit_object_ids_disjoint(requirement.text, row["text"])
+                        and not re.search(r"генератор", requirement.text + row["text"], re.I)}
         # The legacy protocol permits two empty arrays to clear the batch.
         # A malformed or foreign reference is NOT a clean audit. Validate
         # the whole disposition envelope before interpreting omissions.
@@ -876,7 +882,7 @@ def assess_conflicts(
                 continue
             key = suggestion.get("atom_id")
             candidate = by_id.get(key)
-            if candidate is None or key in ambiguous:
+            if candidate is None or key in ambiguous or key in disjoint_ids:
                 continue
             tu_quote, znp_quote = suggestion.get("tu_quote"), suggestion.get("znp_quote")
             identity = (key, repr(tu_quote), repr(znp_quote),
@@ -970,7 +976,7 @@ def assess_conflicts(
                                 "comparison_status": quote_params["comparison_status"]},
             })
         for key in response["uncertain_ids"]:
-            if key in by_id:
+            if key in by_id and key not in disjoint_ids:
                 uncertain.append(key)
         # Explicit opposite modes must remain visible for review until an
         # actual contradiction is grounded. An omitted answer is insufficient
