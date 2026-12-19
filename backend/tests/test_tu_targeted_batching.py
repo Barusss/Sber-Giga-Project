@@ -245,3 +245,9 @@ def test_targeted_revisits_atom_for_another_obligation():
     details = result.checked_requirements[0].validation_details
     assert {m["tu_quote"] for m in details["matches"]} == {first.text, second.text}
     assert [row["status"] for row in details["obligation_coverage"]] == ["fulfilled", "fulfilled"]
+
+
+def test_targeted_payload_contains_only_planned_pairs():
+    from app.requirements.retrieval import diversify_gap_candidates
+    rankings = [[{"clause_id": str(i)} for i in range(12)] for _ in range(22)]
+    assert len(diversify_gap_candidates(rankings, 12)) == 12

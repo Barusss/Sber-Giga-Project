@@ -1216,12 +1216,34 @@ class ZnPFirstAgent:
                         candidate_by_id[aid] = suggestion
             from app.requirements.retrieval import diversify_gap_candidates
             selected = diversify_gap_candidates(rankings, max(8, self.batch_size * 2))
-            return [
+            planned = [
                 {**candidate_by_id[row["clause_id"]],
                  "obligation_ids": [gap.id for gap, ranking in zip(gaps, rankings)
                                     if any(r["clause_id"] == row["clause_id"] for r in ranking)]}
                 for row in selected
-            ], len(candidate_by_id)
+            ]
+            # Bound the number of requested links as well as source atoms.
+            # Allocate one pair per obligation before adding more pairs.
+            if self.batch_stages:
+                from app.core.config import settings
+                limit = max(1, (settings.grouped_output_target - 200) // 180)
+                permitted = set()
+                for gap in gaps:
+                    for row in planned:
+                        if gap.id in row["obligation_ids"]:
+                            permitted.add((gap.id, row["clause_id"]))
+                            break
+                    if len(permitted) >= limit:
+                        break
+                for row in planned:
+                    for gap_id in row["obligation_ids"]:
+                        if len(permitted) < limit:
+                            permitted.add((gap_id, row["clause_id"]))
+                for row in planned:
+                    row["obligation_ids"] = [gid for gid in row["obligation_ids"]
+                                             if (gid, row["clause_id"]) in permitted]
+                planned = [row for row in planned if row["obligation_ids"]]
+            return planned, len(candidate_by_id)
 
         def batched_coverage(rows):
             jobs = []
