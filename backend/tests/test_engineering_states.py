@@ -132,3 +132,44 @@ def test_data_retention_years_are_not_unknown_lifetime():
                  "хранение данных — не менее 3,5 лет")["supports_safe"]
     assert not check("хранение данных — не менее 3,5 лет",
                      "срок службы — не менее 3,5 лет")["supports_safe"]
+
+
+@pytest.mark.parametrize("stated,expected", [
+    ("В состав блока входят ГТ 174,4 МВт, ПТ 65 МВт.", "match"),
+    ("В состав блока входят ГТ 150 МВт, ПТ 174,4 МВт.", "mismatch"),
+    ("Паровая турбина 174,4 МВт.", "unknown"),
+    ("ГТ 174,4 МВт; ГТ 150 МВт.", "mismatch"),
+])
+def test_power_is_bound_to_turbine(stated, expected):
+    result = tool_verify_engineering_params("Газовая турбина 174,4 МВт", stated)
+    assert result["comparison_status"] == expected
+    assert result["supports_safe"] is (expected == "match")
+
+
+@pytest.mark.parametrize("stated,expected", [
+    ("СОПТ 110 В.", "unknown"),
+    ("Токопровод генератора 10,5 кВ.", "unknown"),
+    ("Выдача мощности 110000 В.", "match"),
+    ("Выдача мощности 220 кВ.", "mismatch"),
+])
+def test_voltage_axis_and_units(stated, expected):
+    result = tool_verify_engineering_params("Выдача мощности 110 кВ", stated)
+    assert result["comparison_status"] == expected
+
+
+@pytest.mark.parametrize("stated,expected", [
+    ("ГТ-2 174,4 МВт.", "unknown"),
+    ("ГТ 174,4 МВт.", "unknown"),
+    ("ГТ-1 174,4 МВт; ГТ-2 160 МВт.", "match"),
+    ("ГТ-1 160 МВт; ГТ-2 174,4 МВт.", "mismatch"),
+])
+def test_scoped_scalar_keeps_turbine_identity(stated, expected):
+    assert tool_verify_engineering_params("ГТ-1 174,4 МВт", stated)["comparison_status"] == expected
+
+
+@pytest.mark.parametrize("required,stated", [
+    ("ГТ 174,4 МВт", "ГТ 174,4 МВт\nГТ | 150 МВт"),
+    ("СОПТ 220 В", "СОПТ 220 В\nСОПТ | 110 В"),
+])
+def test_scoped_scalar_does_not_ignore_unparsed_table_conflict(required, stated):
+    assert not tool_verify_engineering_params(required, stated)["supports_safe"]

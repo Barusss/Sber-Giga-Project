@@ -1668,6 +1668,82 @@ def _project_equipment_rows(required, stated):
     return lines[labels.index(target)]
 
 
+# Only explicit local labels establish scope. Do not infer identity from a
+# matching number, nor carry a label over a sentence or a new list item.
+_SCALAR_SCOPE = re.compile(
+    r"(?P<gas_turbine>\bгазов\w*\s+турбин\w*|\bГТ\b)"
+    r"|(?P<steam_turbine>\bпаров\w*\s+турбин\w*|\bПТ\b)"
+    r"|(?P<delivery>\bвыдач\w*\s+мощност\w*)"
+    r"|(?P<dc_supply>\bСОПТ\b|\bсистем\w*\s+оперативн\w*\s+постоянн\w*\s+ток\w*)"
+    r"|(?P<busduct>\bтокопровод\w*)"
+    r"|(?P<diesel>\bДЭС\b|\bдизель[- ]генератор\w*)"
+    r"|(?P<boiler>\bкот[её]л[- ]утилизатор\w*)",
+    re.I,
+)
+_SCALAR_UNITS = {"мвт": ("active_power", 1000000), "квт": ("active_power", 1000),
+                 "мва": ("apparent_power", 1000000), "ква": ("apparent_power", 1000),
+                 "кв": ("voltage", 1000), "в": ("voltage", 1)}
+
+
+def scoped_scalar_parameters(text):
+    """Extract explicit local ratings, retaining the exact local value span."""
+    result = []
+    for line in text.splitlines():
+        if "|" in line:
+            continue
+        for match in _VERIFICATION_QUANTITY_RE.finditer(line):
+            unit = _canonical_unit(match.group("unit"))
+            if unit not in _SCALAR_UNITS:
+                continue
+            prefix = line[:match.start()]
+            # A decimal separator is not a sentence boundary.
+            local = re.split(r";|[.!?]\s+|,\s+(?=[а-яёa-z])", prefix, flags=re.I)[-1]
+            labels = list(_SCALAR_SCOPE.finditer(local))
+            scope = labels[-1].lastgroup if labels else None
+            identifier = None
+            if labels:
+                tail = local[labels[-1].end():]
+                identity = re.match(r"\s*(?:№\s*|[-–]\s*)([\w]+(?:[./-]\w+)*)", tail)
+                if identity:
+                    identifier = identity.group(1).casefold()
+                # Another named equipment between the scoped label and the
+                # value is not part of that label.
+                if scope not in {"busduct", "delivery"} and re.search(r"\b(?:генератор|трансформатор|насос|компрессор|двигател)\w*", tail, re.I):
+                    scope = None
+            family, factor = _SCALAR_UNITS[unit]
+            result.append({"object": scope, "object_id": identifier, "parameter": family, "unit": unit,
+                           "value": _normalize_number(match.group("value")),
+                           "normalized": Decimal(_normalize_number(match.group("value"))) * factor,
+                           "quote": match.group(), "context": local.strip()})
+    return result
+
+
+def _compare_scoped_scalars(required, stated, families):
+    left = [r for r in required if r["parameter"] in families]
+    right = [r for r in stated if r["parameter"] in families]
+    if not left or not all(r["object"] for r in left):
+        return None
+    results = []
+    for row in left:
+        same = [r for r in right if r["parameter"] == row["parameter"]
+                and r["object"] == row["object"] and r["object_id"] == row["object_id"]]
+        unknown = [r for r in right if r["parameter"] == row["parameter"]
+                   and (not r["object"] or (r["object"] == row["object"]
+                        and (not r["object_id"] or not row["object_id"])))
+                   and r not in same]
+        if not same:
+            status = "object_scope_unknown" if right else "missing"
+        elif any(r["normalized"] != row["normalized"] for r in same):
+            status = "mismatch"
+        elif unknown:
+            status = "object_scope_unknown"
+        else:
+            status = "match"
+        results.append({"object": row["object"], "object_id": row["object_id"], "parameter": row["parameter"],
+                        "value": row["value"], "unit": row["unit"], "status": status})
+    return results
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     znp_text = _project_equipment_rows(tu_text, znp_text)
@@ -1722,10 +1798,45 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     tu_scalar_text = _mask_intervals(tu_text)
     znp_scalar_text = _mask_intervals(znp_text)
 
+    left_scalars = scoped_scalar_parameters(tu_scalar_text)
+    right_scalars = scoped_scalar_parameters(znp_scalar_text)
+    scalar_checks = []
+    scoped_families = set()
+
+    def compare_family(families, legacy_values, stated_values):
+        # Shared-unit ranges and ambiguous table rows still use the legacy
+        # conservative checks; never discard an unparsed required value.
+        rows = [r for r in left_scalars if r["parameter"] in families]
+        if {(r["value"], r["unit"]) for r in rows} != legacy_values:
+            return False
+        checks = _compare_scoped_scalars(left_scalars, right_scalars, families)
+        if checks is None:
+            return False
+        right_rows = [r for r in right_scalars if r["parameter"] in families]
+        if ({(r["value"], r["unit"]) for r in right_rows} != stated_values
+                or any("|" in line and any(_SCALAR_UNITS.get(_canonical_unit(m.group("unit")), (None,))[0] in families
+                                           for m in _VERIFICATION_QUANTITY_RE.finditer(line))
+                       for line in znp_scalar_text.splitlines())):
+            # Do not silently drop scalar values in unbound table cells or
+            # shared-unit lists just because a clean prose citation matched.
+            for check in checks:
+                if check["status"] == "match":
+                    check["status"] = "object_scope_unknown"
+        scalar_checks.extend(checks)
+        scoped_families.update(families)
+        for check in checks:
+            if check["status"] != "match":
+                mismatches.append("Параметр объекта не подтверждён: " + check["object"]
+                                  + " / " + check["parameter"])
+                mismatch_types.append(check["status"])
+        return True
+
     # 1. Мощность (кВт, МВт, кВА, МВА)
     tu_power = _verification_power(tu_scalar_text)
     znp_power = _verification_power(znp_scalar_text)
-    if tu_power and znp_power and tu_power != znp_power:
+    if compare_family({"active_power", "apparent_power"}, tu_power, znp_power):
+        pass
+    elif tu_power and znp_power and tu_power != znp_power:
         mismatches.append(f"Несовпадение мощности: ТУ={tu_power}, ЗнП={znp_power}")
         power_range = any(r["unit"] in {"квт", "мвт", "ква", "мва"} for r in tu_ranges)
         mismatch_types.append("range_scope_unknown" if power_range else "mismatch")
@@ -1736,7 +1847,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     # 2. Класс напряжения: кВ регистронезависимо, а одиночная 'В' — только заглавная (не предлог 'в')
     tu_volt = _verification_voltage(tu_scalar_text)
     znp_volt = _verification_voltage(znp_scalar_text)
-    if tu_volt and not znp_volt:
+    if compare_family({"voltage"}, tu_volt, znp_volt):
+        pass
+    elif tu_volt and not znp_volt:
         mismatches.append(f"В ЗнП не указано значение напряжения из ТУ ({tu_volt})")
         mismatch_types.append("missing")
     elif tu_volt and znp_volt and tu_volt != znp_volt:
@@ -1837,10 +1950,13 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         # same engineering claim. Retain both bounds for expert review.
         mismatches.append("Границы диапазона различаются или не подтверждены; требуется проверка смысла ограничения")
         mismatch_types.append("range_scope_unknown")
-    object_uncertain = explicit_equipment_scope_conflict(tu_text, znp_text)
-    if tu_power and znp_power and not ({u for _, u in tu_power} & {u for _, u in znp_power}):
+    object_uncertain = (explicit_equipment_scope_conflict(tu_text, znp_text)
+                        or "object_scope_unknown" in mismatch_types)
+    if "active_power" not in scoped_families and tu_power and znp_power and not ({u for _, u in tu_power} & {u for _, u in znp_power}):
         object_uncertain = True  # Active and apparent power are not comparable.
     for required in tu_quantities:
+        if _SCALAR_UNITS.get(required["unit"], (None,))[0] in scoped_families:
+            continue
         candidates = [q for q in znp_quantities if q["unit"] == required["unit"]]
         if required["unit"] in _CONTEXT_REQUIRED_UNITS and candidates:
             scoped = [q for q in candidates if _same_parameter_context(required, q)]
@@ -1931,6 +2047,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         ),
         "mismatches": mismatches,
         "mismatch_types": mismatch_types,
+        "scoped_scalar_checks": scalar_checks,
         "extracted": {
             "tu": {
                 "protection_codes": sorted(tu_ip),
