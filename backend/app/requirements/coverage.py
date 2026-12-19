@@ -886,11 +886,33 @@ def scoped_numeric_signal(required: str, stated: str) -> bool:
             or _operating_modes(required) != _operating_modes(stated)):
         return False
     left, right = scoped_scalar_parameters(required), scoped_scalar_parameters(stated)
+    # Compare named local objects even when the scalar parser has no dedicated
+    # equipment category (for example a numbered cable line). Require one
+    # explicit identity on each side, with no competing object in the clause.
+    # Bounds and alternatives need semantic interpretation, not a scalar alert.
+    ambiguous = re.compile(r"\b(?:не\s+(?:менее|более|ниже|выше)|"
+                           r"минимум|максимум|либо|или|допуска\w*)\b|[<>≤≥]", re.I)
+    if ambiguous.search(required) or ambiguous.search(stated):
+        return False
+
+    def identity(row, whole):
+        ids = _object_ids(row["context"])
+        whole_ids = _object_ids(whole)
+        if ids or whole_ids:
+            if len(ids) != 1 or ids != whole_ids:
+                return None
+            return ("explicit", next(iter(ids)))
+        if row["object"]:
+            return (row["object"], row["object_id"])
+        return None
+
     for a in left:
-        if not a["object"]:
+        a_id = identity(a, required)
+        if a_id is None:
             continue
         for b in right:
-            if (a["object"] == b["object"] and a["object_id"] == b["object_id"]
+            if (a_id == identity(b, stated)
+                    and (not a["object"] or not b["object"] or a["object"] == b["object"])
                     and a["characteristic"] == b["characteristic"]
                     and a["parameter"] == b["parameter"]
                     and a["normalized"] != b["normalized"]):

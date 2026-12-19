@@ -87,9 +87,14 @@ def test_no_links_model_response_does_not_trigger_extra_candidate_pages():
 
 
 def test_uncovered_tu_does_not_create_mass_unchecked_conflicts():
-    result = compare(
-        [requirement()], [znp(1, 180), znp(2, 200)], MatchModel(empty=True)
-    )
+    # Different objects must not be sent to independent audit just because
+    # their scalar values differ. Explicit same-object mismatches are audited.
+    atoms = [znp(1, 180), znp(2, 200)]
+    for index, atom in enumerate(atoms, 2):
+        atom.text = atom.text.replace("КЛ-1", f"КЛ-{index}")
+        atom.fragment_text = atom.text
+        atom.sources[0]["text"] = atom.text
+    result = compare([requirement()], atoms, MatchModel(empty=True))
     item = result.checked_requirements[0]
     audit = item.validation_details["contradiction_audit"]
     assert item.status.value == "needs_review"
