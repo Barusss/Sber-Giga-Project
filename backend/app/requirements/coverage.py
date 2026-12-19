@@ -839,10 +839,13 @@ CONFLICT_PROMPT = """Независимая проверка возможных 
 Разные объекты, разные условия, исключения и альтернативы нельзя смешивать.
 Выдели только реальные противоречия. При сомнении верни ID в uncertain_ids.
 Цитаты должны быть точными подстроками соответствующих документов.
+Для каждого кандидата и каждого применимого obligation_id верни decisions:
+{"atom_id":"...","obligation_id":"...","status":"cleared|uncertain|confirmed","reasoning":"..."}.
+Не отмечай cleared, если предмет или смысл сравнения не определён.
 Цитируй конкретное обязательное условие из obligations, не целый список.
 Верни JSON:
 {"conflicts":[{"atom_id":"...","tu_quote":"...","znp_quote":"...","reasoning":"..."}],
- "uncertain_ids":[]}
+ "uncertain_ids":[], "decisions":[]}
 """
 
 
@@ -905,6 +908,35 @@ def assess_conflicts(
                         if parameter_scope_disjoint(requirement.text, row["text"])
                         and not explicit_object_ids_disjoint(requirement.text, row["text"])
                         and not re.search(r"генератор", requirement.text + row["text"], re.I)}
+        decisions = response.get("decisions")
+        if decisions is not None:
+            allowed_pairs = {(key, oid) for key, row in by_id.items()
+                             for oid in row.get("obligation_ids", [o.id for o in obligations])}
+            by_pair = {}
+            malformed = not isinstance(decisions, list)
+            for decision in decisions if isinstance(decisions, list) else []:
+                if not isinstance(decision, dict):
+                    malformed = True
+                    continue
+                pair = (decision.get("atom_id"), decision.get("obligation_id"))
+                if (not all(isinstance(v, str) for v in pair) or pair not in allowed_pairs
+                        or pair in by_pair or decision.get("status") not in {"cleared", "uncertain", "confirmed"}
+                        or not isinstance(decision.get("reasoning"), str) or not decision["reasoning"].strip()):
+                    malformed = True
+                    continue
+                by_pair[pair] = decision
+            if malformed:
+                uncertain.extend(by_id)
+                errors.extend({"atom_id": key, "reason": "Invalid audit pair dispositions"} for key in by_id)
+                continue
+            for key, row in by_id.items():
+                pairs = [p for p in allowed_pairs if p[0] == key]
+                row["audit_pair_decisions"] = [by_pair.get(p, {"atom_id": p[0],
+                    "obligation_id": p[1], "status": "unreviewed"}) for p in sorted(pairs)]
+                if any(p not in by_pair or by_pair[p]["status"] == "uncertain" for p in pairs):
+                    uncertain.append(key)
+        for key in disjoint_ids:
+            by_id[key]["audit_disjoint"] = True
         # The legacy protocol permits two empty arrays to clear the batch.
         # A malformed or foreign reference is NOT a clean audit. Validate
         # the whole disposition envelope before interpreting omissions.
@@ -1028,6 +1060,21 @@ def assess_conflicts(
         for key in response["uncertain_ids"]:
             if key in by_id and key not in disjoint_ids:
                 uncertain.append(key)
+        for key, row in by_id.items():
+            decisions_for_atom = row.get("audit_pair_decisions", [])
+            conflicts_for_atom = [c for c in confirmed if c["atom_id"] == key]
+            if any(d["status"] == "confirmed" and not any(
+                    c["obligation_id"] == d["obligation_id"] for c in conflicts_for_atom)
+                   for d in decisions_for_atom):
+                uncertain.append(key)
+            if (decisions_for_atom and all(d["status"] == "cleared" for d in decisions_for_atom)
+                    and key not in uncertain and not conflicts_for_atom):
+                if any("mismatch" in tool_verify_engineering_params(
+                        o.text, row["text"])["mismatch_types"] for o in obligations
+                        if o.id in {d["obligation_id"] for d in decisions_for_atom}):
+                    uncertain.append(key)
+                else:
+                    row["audit_explicitly_cleared"] = True
         # Explicit opposite modes must remain visible for review until an
         # actual contradiction is grounded. An omitted answer is insufficient
         # to clear this local signal (the object still requires verification).

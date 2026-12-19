@@ -1017,3 +1017,20 @@ def test_missing_context_cannot_clear_table_source_warning():
         'covered': True, 'object_consistent': True,
         'evidence_ids': [link['link_id']], 'reasoning': 'Совпадает'})
     assert result['status'] != 'fulfilled'
+
+
+def test_explicit_audit_pair_decision_cannot_clear_numeric_conflict():
+    from app.requirements.coverage import assess_conflicts, build_obligations
+    req = requirement("СОПТ 220 В.")
+    zn = atom(1, "СОПТ 110 В.")
+    oid = build_obligations(req)[0].id
+    candidate = dict(atom_id=zn.id, text=zn.text, clause_number=zn.clause_number,
+                     fragment_id=zn.fragment_id, page=zn.page, sources=zn.sources,
+                     context_sources=[], mismatches=[], obligation_ids=[oid])
+    class Audit:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [], "uncertain_ids": [], "decisions": [
+                {"atom_id": zn.id, "obligation_id": oid, "status": "cleared",
+                 "reasoning": "Совпадает"}]}
+    assess_conflicts(req, [candidate], Audit())
+    assert not candidate.get("audit_explicitly_cleared")

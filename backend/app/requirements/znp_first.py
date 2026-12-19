@@ -1810,6 +1810,10 @@ class ZnPFirstAgent:
                     trace["steps"].append({"tool": "audit_uncertain"})
                     if trace["outcome"] in {"no_links", "nontechnical_reviewed"}:
                         trace["outcome"] = "audit_uncertain"
+            cleared_signals = {item["atom_id"] for item in candidates
+                               if item["atom_id"] in checked_ids and item["atom_id"] not in uncertain
+                               and (item.get("audit_disjoint") or item.get("audit_explicitly_cleared"))
+                               and not any(c["atom_id"] == item["atom_id"] for c in confirmed)}
             remaining_ids = {item["atom_id"] for item in candidates} - checked_ids
             pending_count = len(remaining_ids)
             diagnostics.record(
@@ -1819,6 +1823,8 @@ class ZnPFirstAgent:
                 uncertain=len(uncertain),
             )
             audits[requirement.id] = {
+                "cleared_signal_atom_ids": sorted(cleared_signals),
+                "pair_decisions": [d for item in candidates for d in item.get("audit_pair_decisions", [])],
                 "candidate_count": len(candidates),
                 "candidates_checked": len(checked_ids),
                 "checked_atom_ids": sorted(checked_ids),
@@ -1946,6 +1952,9 @@ class ZnPFirstAgent:
             local_pending = [atom.id for atom in pending_atoms
                              if atom.id in linked_ids
                              or scope_overlap(requirement.text, atom.text)]
+            cleared_signals = set(audit["cleared_signal_atom_ids"])
+            unresolved_manual = [entry for entry in manual_evidence[requirement.id]
+                                 if entry["atom_id"] not in cleared_signals]
             complete = (
                 all_obligations_covered(obligation_checks)
                 and bool(supported or partial)
@@ -1956,7 +1965,7 @@ class ZnPFirstAgent:
                 # Rechecking the concatenated text of different objects as one
                 # parameter set incorrectly rejects valid compound requirements.
                 and not conflicts
-                and not manual_evidence[requirement.id]
+                and not unresolved_manual
                 and audit["complete"]
                 and all(row.get("checked", False) for row in obligation_checks)
                 # Only selected evidence can establish coverage. Warnings on
@@ -1966,11 +1975,13 @@ class ZnPFirstAgent:
                 and not any(blocking_coverage_warnings(entry)
                             for entry in matches
                             if entry["link_id"] in approved_evidence_ids
-                            or entry.get("proposed_relation") == "conflicts")
+                            or (entry.get("proposed_relation") == "conflicts"
+                                and entry["atom_id"] not in cleared_signals))
                 # A demoted contradiction is not proof of absence of a
                 # contradiction. Leave semantically plausible opposition
                 # for explicit review rather than silently accepting it.
                 and not any(entry.get("proposed_relation") == "conflicts"
+                            and entry["atom_id"] not in cleared_signals
                             and (self.grouped_matching or entry.get("scope_consistent", True))
                             for entry in matches)
             )
@@ -1980,7 +1991,7 @@ class ZnPFirstAgent:
             elif audit["uncertain_atom_ids"] or audit["unreviewed_count"]:
                 remaining_audit = len(audit["uncertain_atom_ids"]) + audit["unreviewed_count"]
                 reason = f"Контроль противоречий не завершён ({remaining_audit} кандидатов)."
-            elif manual_evidence[requirement.id]:
+            elif unresolved_manual:
                 reason = "Есть дословные цитаты, смысл которых автоматическая проверка не подтвердила; требуется решение инженера."
             elif requirement.id in review_pending_requirements:
                 reason = "Модель не завершила проверку всех частей связанного положения ЗнП; требуется решение инженера."
