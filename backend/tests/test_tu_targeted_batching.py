@@ -207,3 +207,41 @@ def test_gap_ranking_reserves_space_for_later_obligations():
                 [{"clause_id": "later"}, {"clause_id": "0"}]]
     result = diversify_gap_candidates(rankings, 3)
     assert [row["clause_id"] for row in result] == ["0", "later", "1"]
+
+
+def test_targeted_revisits_atom_for_another_obligation():
+    from app.requirements.coverage import build_obligations
+    text = "Для установки предусмотреть:\n- мощность 150 кВт;\n- напряжение 10 кВ."
+    tu = TURequirement(id="tu1", clause_number="1", category=RequirementCategory.power,
+                       text=text, fragment_id="t1", fragment_text=text,
+                       sources=[{"fragment_id": "t1", "text": text, "page": 1}])
+    zntext = "Мощность 150 кВт. Напряжение 10 кВ."
+    zn = ZNPClause(id="a1", clause_number="2", text=zntext,
+                   fragment_id="z1", fragment_text=zntext,
+                   sources=[{"fragment_id": "z1", "text": zntext, "page": 2}])
+    first, second = build_obligations(tu)
+    class SplitAI:
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            if "znp_candidates" in payload:
+                assert payload["obligations"] == [{"id": second.id, "text": second.text, "scope": second.scope}]
+                assert payload["znp_candidates"][0]["obligation_ids"] == [second.id]
+                return {"links": [{"atom_id": zn.id, "obligation_id": second.id,
+                                   "tu_quote": second.text, "znp_quote": "Напряжение 10 кВ.",
+                                   "relation": "supports", "confidence": .95}]}
+            if "obligation" in payload:
+                ob = payload["obligation"]
+                evidence = [e["link_id"] for e in payload["evidence"]
+                            if e["tu_quote"] == ob["text"]]
+                return {"covered": bool(evidence), "object_consistent": True,
+                        "evidence_ids": evidence, "reasoning": "Проверено"}
+            if "candidates" in payload:
+                return {"conflicts": [], "uncertain_ids": []}
+            return {"links": [{"requirement_id": tu.id, "tu_quote": first.text,
+                               "znp_quote": "Мощность 150 кВт.", "relation": "supports",
+                               "confidence": .95}], "search_more": False}
+    result = ZnPFirstAgent(ai_client=SplitAI(), embedder=EmbeddingService(enabled=False),
+                           review_conditions=False).verify_all([tu], [zn])
+    details = result.checked_requirements[0].validation_details
+    assert {m["tu_quote"] for m in details["matches"]} == {first.text, second.text}
+    assert [row["status"] for row in details["obligation_coverage"]] == ["fulfilled", "fulfilled"]

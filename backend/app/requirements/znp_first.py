@@ -43,7 +43,7 @@ from app.requirements.coverage import (
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
-    explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow,
+    explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -117,14 +117,15 @@ znp_atom.source_fragments[].text. Аналогично tu_quote должен н�
 
 TARGETED_PROMPT = """Ты проверяешь одно требование ТУ по нескольким кандидатам ЗнП.
 Кандидаты найдены Python и не являются доказательствами без смысловой проверки.
-Для каждого кандидата верни не более одной доказуемой связи: atom_id,
+Для каждой переданной пары (obligation_id, atom_id) верни не более одной доказуемой связи: atom_id, obligation_id,
 relation (supports|partial|conflicts), короткие, но достаточные непрерывные
 цитаты из исходных фрагментов ТУ и ЗнП (включая существенные параметры)
 и reasoning не длиннее 120 символов. Не пересказывай документы.
+Используй только obligation_ids, разрешённые для этого atom_id. Цитируй именно условие obligations[].text.
 Не придумывай идентификаторы и цитаты, не смешивай объекты,
 исключения, альтернативы и параметры.
 Если подтверждений нет, верни {"links":[]}. Строгий компактный JSON:
-{"links":[{"atom_id":"...","relation":"supports","tu_quote":"...",
+{"links":[{"atom_id":"...","obligation_id":"...","relation":"supports","tu_quote":"...",
 "znp_quote":"...","confidence":0.0,"reasoning":"..."}]}
 """
 
@@ -360,6 +361,13 @@ class ZnPFirstAgent:
                 ],
             } for item in candidates],
         }
+        gap_ids = {oid for item in candidates for oid in item.get("obligation_ids", [])}
+        if gap_ids:
+            payload["obligations"] = [{"id": o.id, "text": o.text, "scope": o.scope}
+                                      for o in build_obligations(requirement)
+                                      if o.id in gap_ids]
+            for item, candidate in zip(payload["znp_candidates"], candidates):
+                item["obligation_ids"] = candidate.get("obligation_ids", [])
         if self._range_documents():
             add_review_catalog(payload, requirement,
                                [znp_by_id[row["clause_id"]] for row in candidates],
@@ -1175,38 +1183,45 @@ class ZnPFirstAgent:
                     for obligation in obligations[requirement.id]]
 
         def gaps_for(requirement, initial):
-            return ([obligation.text for obligation, result in
-                     zip(obligations[requirement.id], initial)
-                     if result["status"] != "fulfilled"]
-                    if initial else [obligation.text for obligation in obligations[requirement.id]])
+            by_id = {row["obligation_id"]: row for row in initial}
+            return [obligation for obligation in obligations[requirement.id]
+                    if by_id.get(obligation.id, {}).get("status") != "fulfilled"]
 
-        def select_targeted(requirement, gap_queries):
+        def select_targeted(requirement, gaps):
             candidate_by_id: dict[str, dict[str, Any]] = {}
-            # Gather gaps into one bounded candidate batch per TU.
-            # This avoids an individual DeepSeek call for each pair.
             rankings = []
-            for query in dict.fromkeys(gap_queries):
-                query_vector = (
-                    self.embedder.embed_query(query) if znp_vectors is not None else None
-                )
-                suggestions = tool_search_znp_clauses(
-                    query, search_clauses,
-                    top_k=len(search_clauses),
-                    query_embedding=query_vector,
-                    clause_embeddings=znp_vectors if self.embedder.enabled else None,
-                )
-                eligible = [row for row in suggestions
-                            if (row["clause_id"], requirement.id) not in seen]
+            compound = len(obligations[requirement.id]) > 1
+            query_cache = {}
+            for obligation in gaps:
+                query = obligation.text
+                if query not in query_cache:
+                    query_vector = (
+                        self.embedder.embed_query(query) if znp_vectors is not None else None
+                    )
+                    query_cache[query] = tool_search_znp_clauses(
+                        query, search_clauses,
+                        top_k=len(search_clauses),
+                        query_embedding=query_vector,
+                        clause_embeddings=znp_vectors if self.embedder.enabled else None,
+                    )
+                # A primary link to a sibling obligation is not a judgment
+                # of this gap. The exact link is still deduplicated below.
+                eligible = [row for row in query_cache[query]
+                            if compound or (row["clause_id"], requirement.id) not in seen]
                 rankings.append(eligible[:max(8, self.batch_size * 2)])
                 for suggestion in eligible:
                     aid = suggestion["clause_id"]
                     previous = candidate_by_id.get(aid)
-                    if (previous is None or
-                            suggestion["similarity_score"] > previous["similarity_score"]):
+                    if previous is None or suggestion["similarity_score"] > previous["similarity_score"]:
                         candidate_by_id[aid] = suggestion
             from app.requirements.retrieval import diversify_gap_candidates
             selected = diversify_gap_candidates(rankings, max(8, self.batch_size * 2))
-            return selected, len(candidate_by_id)
+            return [
+                {**candidate_by_id[row["clause_id"]],
+                 "obligation_ids": [gap.id for gap, ranking in zip(gaps, rankings)
+                                    if any(r["clause_id"] == row["clause_id"] for r in ranking)]}
+                for row in selected
+            ], len(candidate_by_id)
 
         def batched_coverage(rows):
             jobs = []
@@ -1257,7 +1272,7 @@ class ZnPFirstAgent:
                     if target[0]:
                         jobs.append(StageJob(requirement.id, requirement,
                                              self._targeted_payload(requirement, target[0], znp_by_id),
-                                             100 + 180 * len(target[0])))
+                                             100 + 180 * sum(len(r["obligation_ids"]) for r in target[0])))
                 prepared.append((requirement, initial, target))
             replies = run_stage_jobs("targeted", jobs, points, self._targeted_prompt(),
                                      self.ai, self.parallelism, compact_format=self.compact_format)
@@ -1444,9 +1459,32 @@ class ZnPFirstAgent:
                                         rejected["unknown_candidate"] += 1
                                         continue
                                     self._remember_conflict_signal(requirement.id, aid, proposal)
-                                    proposal_id = _proposal_id(requirement.id, aid, proposal, distinct_evidence)
-                                    duplicate = (proposal_id in seen_evidence if distinct_evidence
+                                    allowed_ids = set(suggestion.get("obligation_ids", []))
+                                    quote = proposal.get("tu_quote")
+                                    owners = [o.id for o in obligations[requirement.id]
+                                              if o.id in allowed_ids and isinstance(quote, str)
+                                              and quote.strip() and _quote_in_text(o.source_quote, quote)]
+                                    supplied = proposal.get("obligation_id")
+                                    # Legacy single-condition replies may omit the ID.
+                                    # Never silently reinterpret a foreign ID.
+                                    if (len(owners) != 1 and supplied is None
+                                            or "obligation_id" in proposal and supplied not in owners
+                                            or not owners):
+                                        rejected["invalid_targeted_obligation"] += 1
+                                        incomplete_targeted_requirements.add(requirement.id)
+                                        continue
+                                    obligation_id = supplied if supplied is not None else owners[0]
+                                    link_distinct = distinct_evidence or len(obligations[requirement.id]) > 1
+                                    proposal_id = _proposal_id(requirement.id, aid, proposal, link_distinct)
+                                    duplicate = (proposal_id in seen_evidence if link_distinct
                                                  else (aid, requirement.id) in seen)
+                                    if link_distinct and not distinct_evidence:
+                                        duplicate = duplicate or any(
+                                            e["atom_id"] == aid
+                                            and e["tu_quote"] == quote
+                                            and e["quote"] == proposal.get("znp_quote")
+                                            and e["proposed_relation"] == proposal.get("relation")
+                                            for e in entries)
                                     if duplicate:
                                         continue
                                     atom = znp_by_id[aid]
@@ -1458,6 +1496,7 @@ class ZnPFirstAgent:
                                         suggestion["similarity_score"], rejected,
                                         fragments_by_id=self._fragments_by_id,
                                         znp_document_id=self._znp_document_id,
+                                        distinct_evidence=link_distinct,
                                     )
                                     for reason, count in rejected.items():
                                         if count > rejection_before[reason]:
@@ -1468,6 +1507,7 @@ class ZnPFirstAgent:
                                     if entry is None:
                                         continue
                                     entry["source_phase"] = "targeted"
+                                    entry["obligation_id"] = obligation_id
                                     entries.append(entry)
                                     seen.add((aid, requirement.id))
                                     seen_evidence.add(entry["link_id"])
@@ -1475,7 +1515,7 @@ class ZnPFirstAgent:
                                     traces_by_atom[atom.id]["validated_links"] += 1
                                     targeted_links_total += 1
                                     targeted.append({
-                                        "atom_id": aid, "result": entry["relation"],
+                                        "atom_id": aid, "obligation_id": obligation_id, "result": entry["relation"],
                                     })
             elif self.targeted_enabled and not model_available:
                 targeted_skipped_reason = "model_unavailable"
