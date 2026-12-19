@@ -270,3 +270,24 @@ def test_grouped_payload_gives_each_condition_its_allowed_ids():
     ids = LocalIds()
     encoded = ids.encode(payload)
     assert ids.decode(encoded) == payload
+
+
+def test_clean_subset_requires_new_positive_decision():
+    from app.requirements.coverage import retry_invalid_coverage
+    req, obligations, evidence = case()
+    good = evidence[0]
+    bad = {**good, "link_id": "bad", "warnings": ["table_structure_unverified"]}
+    class Model:
+        calls = 0
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.calls += 1
+            payload = json.loads(user_prompt)
+            assert [e["link_id"] for e in payload["evidence"]] == [good["link_id"]]
+            return {"covered": True, "object_consistent": True, "reasoning": "Проверено",
+                    "evidence_ids": [good["link_id"]]}
+    model = Model()
+    result = retry_invalid_coverage(req, obligations[0], [good, bad],
+        {"covered": True, "object_consistent": True, "reasoning": "Проверено",
+         "evidence_ids": [good["link_id"], "bad"]}, model)
+    assert model.calls == 1
+    assert result["status"] == "fulfilled"

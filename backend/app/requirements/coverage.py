@@ -853,7 +853,7 @@ def conflict_payload(requirement, batch, *, fragments=None, range_documents=None
     payload = {
         "requirement": {"id": requirement.id, "text": requirement.text,
                         "context_sources": requirement.context_sources},
-        "candidates": [dict(row) for row in batch],
+        "candidates": [{**row, "obligation_ids": row.get("obligation_ids", [o.id for o in build_obligations(requirement)])} for row in batch],
         "obligations": [{"id": o.id, "text": o.text, "scope": o.scope}
                         for o in build_obligations(requirement)],
     }
