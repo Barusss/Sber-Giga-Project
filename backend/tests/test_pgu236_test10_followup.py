@@ -19,3 +19,23 @@ def test_approval_party_is_not_interchangeable_with_assignment_party():
     o = build_obligations(req)[0]
     assert validate_coverage_response(req, o, [evidence(tu, zn)], positive("link"))["status"] == "needs_review"
     assert validate_coverage_response(req, o, [evidence(tu, tu)], positive("link"))["status"] == "fulfilled"
+
+
+def test_targeted_catalog_has_exact_ranges_for_each_condition():
+    from types import SimpleNamespace
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_evidence_ranges import comparison_fixture
+    tu, zn, fragments = comparison_fixture()
+    tu.text = "Предусмотреть:\n- Заземление;\n- Молниезащита."
+    tu.sources[0].update(text=tu.text, end_offset=len(tu.text))
+    fragments[tu.fragment_id].text = tu.text
+    agent = ZnPFirstAgent(evidence_version=2)
+    agent.bind_source_document("znp", fragments, tu_document_id="tu")
+    obs = build_obligations(tu)
+    payload = agent._targeted_payload(tu, [{"clause_id": zn.id, "obligation_ids": [o.id for o in obs]}], {zn.id: zn})
+    for o, row in zip(obs, payload["obligations"]):
+        assert row["range_ids"]
+        for key in row["range_ids"]:
+            sid, start, end = payload["evidence_ranges"][key]
+            assert payload["range_sources"][sid][start:end] == o.source_quote
+    assert not payload["tu_requirement"]["range_ids"]

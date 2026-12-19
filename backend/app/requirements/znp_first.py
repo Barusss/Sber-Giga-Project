@@ -373,11 +373,12 @@ class ZnPFirstAgent:
             add_review_catalog(payload, requirement,
                                [znp_by_id[row["clause_id"]] for row in candidates],
                                self._fragments_by_id, self._range_documents(),
-                               candidate_field="znp_candidates", requirement_field="tu_requirement")
+                               candidate_field="znp_candidates", requirement_field="tu_requirement",
+                               obligation_ranges=True)
         return payload
 
     def _targeted_prompt(self):
-        return TARGETED_PROMPT + (REVIEW_RANGE_PROMPT if self._range_documents() else "")
+        return TARGETED_PROMPT + (REVIEW_RANGE_PROMPT + "\nВ Targeted выбирай tu_range_id только из range_ids соответствующего obligation_id; родительский пункт — контекст." if self._range_documents() else "")
 
     def _resolve_targeted_ranges(self, requirement, candidates, znp_by_id, reply):
         if not self._range_documents():
@@ -386,7 +387,8 @@ class ZnPFirstAgent:
         owners = [znp_by_id[row["clause_id"]] for row in candidates]
         catalog = add_review_catalog(payload, requirement, owners,
                                      self._fragments_by_id, self._range_documents(),
-                                     candidate_field="znp_candidates", requirement_field="tu_requirement")
+                                     candidate_field="znp_candidates", requirement_field="tu_requirement",
+                               obligation_ranges=True)
         return resolve_review_proposals(reply, "links", requirement, owners, catalog)
 
     def _judge_targeted(self, requirement, candidates, znp_by_id):

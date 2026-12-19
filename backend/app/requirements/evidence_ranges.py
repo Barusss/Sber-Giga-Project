@@ -211,7 +211,7 @@ REVIEW_RANGE_PROMPT = """
 
 
 def add_review_catalog(payload, requirement, candidates, fragments, documents, *,
-                       candidate_field, requirement_field):
+                       candidate_field, requirement_field, obligation_ranges=False):
     """Project the same verified ranges into Targeted or independent audit.
 
     IDs are local to one task (not to a batch of stage_jobs). Keep full
@@ -224,7 +224,28 @@ def add_review_catalog(payload, requirement, candidates, fragments, documents, *
                   for row in payload[candidate_field] if row["atom_id"] in by_id)
     for side, owner, projected in owners:
         projected["range_ids"] = []
-        for entry in source_candidates(owner, side, documents[side], fragments):
+        entries = source_candidates(owner, side, documents[side], fragments)
+        if side == "tu" and obligation_ranges and payload.get("obligations"):
+            # Keep original requirement as provenance owner, but only expose
+            # literal unique condition slices as selectable evidence.
+            entries = []
+            from app.requirements.coverage import build_obligations
+            obligations = {o.id: o for o in build_obligations(requirement)}
+            for row in payload["obligations"]:
+                row["range_ids"] = []
+                obligation = obligations.get(row["id"])
+                if obligation is None:
+                    continue
+                matches = {}
+                for parent in source_candidates(owner, side, documents[side], fragments):
+                    narrowed = narrow_range(parent, obligation.source_quote)
+                    if narrowed is not None:
+                        matches[narrowed.id] = narrowed
+                if len(matches) == 1:
+                    entry = next(iter(matches.values()))
+                    entries.append(entry)
+                    row["range_ids"].append(entry.id)
+        for entry in entries:
             parent = (entry.fragment_id, entry.parent_start, entry.parent_end)
             if parent not in text_ids:
                 sid = f"s{len(texts) + 1}"
@@ -235,7 +256,11 @@ def add_review_catalog(payload, requirement, candidates, fragments, documents, *
             ranges[key] = [text_ids[parent], entry.start_offset - entry.parent_start,
                            entry.end_offset - entry.parent_start]
             catalog[key] = entry
-            projected["range_ids"].append(key)
+            if side == "tu" and obligation_ranges and payload.get("obligations"):
+                for row in payload["obligations"]:
+                    row["range_ids"] = [key if rid == entry.id else rid for rid in row["range_ids"]]
+            else:
+                projected["range_ids"].append(key)
     payload.update(evidence_version=2, evidence_ranges=ranges, range_sources=texts)
     return catalog
 
