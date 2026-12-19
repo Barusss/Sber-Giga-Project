@@ -56,3 +56,34 @@ def test_consistent_scalar_gate_in_comparison_modes(grouped,batch,compact,parall
                           promote_points=batch).verify_all(
                               [requirement("СОПТ 220 В.")], [atom(1,stated)])
     assert result.checked_requirements[0].status.value == expected
+
+
+@pytest.mark.parametrize("limit,expected", [(20, 22), (1, 12)])
+def test_twenty_two_conditions_get_targeted_decisions_with_real_search(limit, expected):
+    from app.requirements.coverage import build_obligations
+    from app.requirements.llm_tracking import TrackedRequirementsLLM
+    names = ["молниезащита", "заземление", "вентиляция", "водоотведение", "освещение",
+             "телеметрия", "сигнализация", "изоляция", "теплозащита", "автоматика",
+             "дренаж", "резервирование", "фильтрация", "охлаждение", "обогрев",
+             "гидроизоляция", "видеонаблюдение", "ограждение", "шумоизоляция",
+             "громоотвод", "маркировка", "диспетчеризация"]
+    req = requirement("Предусмотреть:\n" + "\n".join(f"- {name};" for name in names))
+    obligations = build_obligations(req)
+    assert len(obligations) == 22
+    class NoEvidence:
+        def complete_json(self, *, system_prompt, user_prompt):
+            p = json.loads(user_prompt)
+            if "znp_candidates" in p:
+                return {"links": [], "no_links": [
+                    {"atom_id": c["atom_id"], "obligation_id": oid}
+                    for c in p["znp_candidates"] for oid in c.get("obligation_ids", [])]}
+            return {"links": [], "search_more": False}
+    ledger = TrackedRequirementsLLM(NoEvidence(), max_calls=100, targeted_limit=limit)
+    result = ZnPFirstAgent(ai_client=ledger, embedder=EmbeddingService(enabled=False),
+                           batch_size=6, max_batches=1).verify_all(
+                               [req], [atom(i+1, name) for i,name in enumerate(names)])
+    diagnostics = result.checked_requirements[0].validation_details["targeted_diagnostics"]
+    judged = {row["obligation_id"] for row in diagnostics["pairs"] if row["status"] == "judged"}
+    assert len(judged) == expected
+    assert set(diagnostics["deferred_obligation_ids"]) == {o.id for o in obligations} - judged
+    assert ledger.attempted["targeted"] <= limit
