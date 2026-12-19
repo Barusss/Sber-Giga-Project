@@ -96,3 +96,12 @@ def test_audit_distinguishes_explicit_unrelated_subject_from_uncertainty():
     confirmed, uncertain, _, errors = assess_conflicts(req, [row], Model())
     assert not confirmed and not uncertain and not errors
     assert row["audit_explicitly_cleared"]
+
+
+def test_boiler_parameters_in_parentheses_remain_bound_to_boiler():
+    from app.requirements.tools import tool_verify_engineering_params
+    tu = "котёл-утилизатор (КУ) паропроизводительностью 280 т/ч (с параметрами пара 12,5\n МПа, 540 °С)"
+    zn = "котёл-утилизатор (КУ) паропроизводительностью 280 т/ч (12,5 МПа, 540 °С)"
+    assert tool_verify_engineering_params(tu, zn)["supports_safe"]
+    assert not tool_verify_engineering_params(tu, zn.replace("540", "530"))["supports_safe"]
+    assert not tool_verify_engineering_params(tu, zn.replace("котёл-утилизатор (КУ)", "газовая турбина"))["supports_safe"]

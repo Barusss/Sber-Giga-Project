@@ -1334,6 +1334,15 @@ def _verification_quantities(text: str) -> list[dict[str, str | None]]:
     found = []
     text = _ORDER_DATE_RE.sub(" ", _NORMATIVE_CODE_RE.sub(" ", _normalize_typography(text)))
     text = _TOLERANCE_RE.sub(lambda m: " " * len(m.group()), text)
+    # Explicit steam-output list: the parenthetical pressure/temperature
+    # describe the same boiler's steam, not an independent pressure vessel.
+    # Allow PDF line wrapping, but never cross another equipment label.
+    steam_groups = list(re.finditer(
+        r"(?P<label>кот[её]л[-– ]утилизатор\s*(?:\(КУ\))?\s*паропроизводительност\w*)"
+        r"\s*\d+(?:[,.]\d+)?\s*т/ч\s*"
+        r"\(\s*(?:с\s+параметрами\s+пара\s+)?"
+        r"\d+(?:[,.]\d+)?\s*МПа\s*,\s*\d+(?:[,.]\d+)?\s*°\s*С\s*\)",
+        text, re.I))
     for match in _VERIFICATION_QUANTITY_RE.finditer(text):
         context, _ = _constraint_context(text, match.start())
         objects = list(_PARAMETER_OBJECT_RE.finditer(context))
@@ -1348,6 +1357,11 @@ def _verification_quantities(text: str) -> list[dict[str, str | None]]:
         unit = _canonical_unit(match.group("unit"))
         item = dict(value=_normalize_number(match.group("value")), unit=unit, object=owner)
         if unit in _CONTEXT_REQUIRED_UNITS:
+            group = next((g for g in steam_groups if g.start() <= match.start() < g.end()), None)
+            if group is not None:
+                # Preserve the actual equipment description, not the values
+                # of the preceding sibling parameter as its identity.
+                context = group.group("label") + " параметры пара"
             item["context"] = context
         found.append(item)
     # An address number is an explicit identifier, not an unparsed physical
