@@ -3,6 +3,13 @@ import fitz
 import pytesseract
 
 from app.documents.parser import extract_blocks
+from app.core.config import settings
+import pytest
+
+@pytest.fixture(autouse=True)
+def tesseract_backend(monkeypatch):
+    monkeypatch.setattr(settings, "ocr_backend", "tesseract")
+
 
 
 def test_scanned_pdf_uses_russian_english_lstm(monkeypatch):
@@ -52,3 +59,18 @@ def test_text_pdf_does_not_run_ocr(monkeypatch):
 
     assert blocks
     assert all(block.extraction_method == "text" for block in blocks)
+
+
+def test_paddle_recognition_preserves_page_coordinates(monkeypatch):
+    from PIL import Image
+    from app.documents.ocr import paddle_lines
+
+    monkeypatch.setattr("app.documents.ocr._recognize", lambda image: [{
+        "rec_texts": ["First line", "Second line"],
+        "rec_boxes": [[10, 20, 90, 40], [10, 50, 100, 70]],
+    }])
+    with fitz.open() as pdf:
+        page = pdf.new_page(width=100, height=100)
+        lines = paddle_lines(page, Image.new("RGB", (200, 200)), 3)
+    assert lines[0][:2] == ("First line", [5.0, 10.0, 45.0, 20.0])
+    assert lines[1][2][0] == 3

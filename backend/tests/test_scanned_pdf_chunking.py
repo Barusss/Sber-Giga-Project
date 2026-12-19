@@ -11,6 +11,13 @@ from PIL import Image
 
 from app.documents.chunking import build_chunks
 from app.documents.parser import extract_blocks
+from app.core.config import settings
+import pytest
+
+@pytest.fixture(autouse=True)
+def tesseract_backend(monkeypatch):
+    monkeypatch.setattr(settings, "ocr_backend", "tesseract")
+
 from app.requirements.extraction import extract_clauses
 
 
