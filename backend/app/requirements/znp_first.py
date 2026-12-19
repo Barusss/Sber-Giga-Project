@@ -124,9 +124,10 @@ relation (supports|partial|conflicts), короткие, но достаточн
 Используй только obligation_ids, разрешённые для этого atom_id. Цитируй именно условие obligations[].text.
 Не придумывай идентификаторы и цитаты, не смешивай объекты,
 исключения, альтернативы и параметры.
-Если подтверждений нет, верни {"links":[]}. Строгий компактный JSON:
+Для каждой пары без доказуемой связи верни atom_id и obligation_id в no_links.
+Строгий компактный JSON:
 {"links":[{"atom_id":"...","obligation_id":"...","relation":"supports","tu_quote":"...",
-"znp_quote":"...","confidence":0.0,"reasoning":"..."}]}
+"znp_quote":"...","confidence":0.0,"reasoning":"..."}], "no_links":[]}
 """
 
 
@@ -394,6 +395,24 @@ class ZnPFirstAgent:
             user_prompt=json.dumps(self._targeted_payload(requirement, candidates, znp_by_id), ensure_ascii=False),
         )
         return self._resolve_targeted_ranges(requirement, candidates, znp_by_id, reply)
+
+    @staticmethod
+    def _targeted_pair_results(batch, answer):
+        allowed = {(oid, row["clause_id"]) for row in batch
+                   for oid in row.get("obligation_ids", [])}
+        if "no_links" not in answer:
+            # Legacy single-condition replies have an exhaustive links array.
+            # A compound request cannot infer a decision for omitted pairs.
+            if len({oid for oid, _ in allowed}) <= 1:
+                return allowed
+        counts = Counter()
+        for row in [*answer["links"], *(answer.get("no_links") or [])] if isinstance(answer.get("no_links", []), list) else []:
+            if not isinstance(row, dict):
+                continue
+            oid, aid = row.get("obligation_id"), row.get("atom_id")
+            if isinstance(oid, str) and isinstance(aid, str) and (oid, aid) in allowed:
+                counts[(oid, aid)] += 1
+        return {pair for pair, count in counts.items() if count == 1}
 
     def _targeted_batches(self, candidates):
         from app.core.config import settings
@@ -668,16 +687,31 @@ class ZnPFirstAgent:
         source_text = source_field(znp_source, "text")
         start = source_field(znp_source, "start_offset")
         end = source_field(znp_source, "end_offset")
+        def verified_context(context):
+            item = (fragments_by_id or {}).get(context.get("fragment_id"))
+            text = field(item, "text")
+            begin, finish = context.get("start_offset"), context.get("end_offset")
+            return (item is not None and field(item, "block_type") in {"paragraph", "heading"}
+                    and not str(field(item, "container_id") or "").startswith("table")
+                    and (not znp_document_id or field(item, "document_id") == znp_document_id)
+                    and field(item, "page") is not None and field(item, "page") == context.get("page")
+                    and isinstance(text, str) and type(begin) is int and type(finish) is int
+                    and 0 <= begin < finish <= len(text) and text[begin:finish] == context.get("text")
+                    and "|" not in text)
         clean_prose = (
             field(fragment, "block_type") == "paragraph"
             and not str(field(fragment, "container_id") or "").startswith("table_structure_unverified")
+            and (not znp_document_id or field(fragment, "document_id") == znp_document_id)
+            and field(fragment, "page") is not None
+            and field(fragment, "page") == source_field(znp_source, "page")
             and isinstance(raw, str) and type(start) is int and type(end) is int
             and 0 <= start < end <= len(raw) and raw[start:end] == source_text
             and _quote_in_text(source_text or "", znp_quote)
+            and (ranges is not None or raw.count(znp_quote) == 1)
             and "|" not in (source_text or "")
             # A context that has not been independently grounded cannot be
             # treated as proof that the quotation is independent of a table.
-            and not atom.context_sources
+            and all(verified_context(context) for context in atom.context_sources)
         )
         localized_znp_warnings = [w for w in atom.warnings if not (
             clean_prose and w in {"table_structure_unverified", "mixed_table_prose_scope_requires_review"}
@@ -1503,9 +1537,8 @@ class ZnPFirstAgent:
                                     if not trace["validated_links"]:
                                         trace["outcome"] = outcome
                             for batch, answer in batch_result["answers"]:
-                                for row in batch:
-                                    for oid in row.get("obligation_ids", []):
-                                        pair_states[(oid, row["clause_id"])] = "judged"
+                                for pair in self._targeted_pair_results(batch, answer):
+                                    pair_states[pair] = "judged"
                                 selected_by_id = {
                                     row["clause_id"]: row for row in batch
                                 }
@@ -1582,6 +1615,8 @@ class ZnPFirstAgent:
                 targeted_skipped_reason = "model_unavailable"
                 if gap_queries:
                     incomplete_targeted_requirements.add(requirement.id)
+            if any(state == "pending" for state in pair_states.values()):
+                targeted_model_checked = False
             targeted_diagnostics[requirement.id] = {
                 "candidates": targeted_candidates_count,
                 "candidates_total": targeted_candidates_total,

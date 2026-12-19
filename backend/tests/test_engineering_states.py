@@ -180,3 +180,9 @@ def test_scoped_power_with_unknown_second_object_does_not_fall_back_to_sets():
     required = 'ГТ 174,4 МВт; агрегат 65 МВт'
     stated = 'ГТ 65 МВт; агрегат 174,4 МВт'
     assert not tool_verify_engineering_params(required, stated)['supports_safe']
+
+
+def test_nominal_rating_is_not_maximum_rating():
+    from app.requirements.tools import tool_verify_engineering_params
+    assert not tool_verify_engineering_params("ГТ номинальная мощность 150 МВт",
+                                              "ГТ максимальная мощность 150 МВт")["supports_safe"]

@@ -259,3 +259,10 @@ def test_twenty_two_distinct_top_candidates_are_scheduled():
     batches = plan_targeted_batches(rankings, 12, 30)
     assert [len(batch) for batch in batches] == [12, 10]
     assert {oid for batch in batches for row in batch for oid in row["obligation_ids"]} == set(rankings)
+
+
+def test_compound_targeted_missing_pair_is_unreviewed():
+    batch = [{"clause_id": "a", "obligation_ids": ["one", "two"]}]
+    assert ZnPFirstAgent._targeted_pair_results(batch, {"links": [], "no_links": [
+        {"atom_id": "a", "obligation_id": "one"}]}) == {("one", "a")}
+    assert not ZnPFirstAgent._targeted_pair_results(batch, {"links": []})

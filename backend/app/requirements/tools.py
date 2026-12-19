@@ -1690,7 +1690,11 @@ _SCALAR_UNITS = {"мвт": ("active_power", 1000000), "квт": ("active_power",
 def scoped_scalar_parameters(text):
     """Extract explicit local ratings, retaining the exact local value span."""
     result = []
-    for line in text.splitlines():
+    offset = 0
+    for raw_line in text.splitlines(keepends=True):
+        line = raw_line.rstrip("\r\n")
+        line_offset = offset
+        offset += len(raw_line)
         if "|" in line:
             continue
         for match in _VERIFICATION_QUANTITY_RE.finditer(line):
@@ -1713,10 +1717,16 @@ def scoped_scalar_parameters(text):
                 if scope not in {"busduct", "delivery"} and re.search(r"\b(?:генератор|трансформатор|насос|компрессор|двигател)\w*", tail, re.I):
                     scope = None
             family, factor = _SCALAR_UNITS[unit]
+            characteristic = next((name for pattern, name in [
+                (r"номинальн\w*", "nominal"), (r"максимальн\w*", "maximum"),
+                (r"установленн\w*", "installed"), (r"фактическ\w*", "actual"),
+                (r"минимальн\w*", "minimum")] if re.search(pattern, local, re.I)), None)
             result.append({"object": scope, "object_id": identifier, "parameter": family, "unit": unit,
                            "value": _normalize_number(match.group("value")),
                            "normalized": Decimal(_normalize_number(match.group("value"))) * factor,
-                           "quote": match.group(), "context": local.strip()})
+                           "quote": match.group(), "context": local.strip(),
+                           "start": line_offset + match.start(), "end": line_offset + match.end(),
+                           "characteristic": characteristic})
     return result
 
 
@@ -1732,10 +1742,14 @@ def _compare_scoped_scalars(required, stated, families):
                             "value": row["value"], "unit": row["unit"], "status": "object_scope_unknown"})
             continue
         same = [r for r in right if r["parameter"] == row["parameter"]
-                and r["object"] == row["object"] and r["object_id"] == row["object_id"]]
+                and r["object"] == row["object"] and r["object_id"] == row["object_id"]
+                and r.get("characteristic") == row.get("characteristic")]
         unknown = [r for r in right if r["parameter"] == row["parameter"]
                    and (not r["object"] or (r["object"] == row["object"]
-                        and (not r["object_id"] or not row["object_id"])))
+                        and (r["object_id"] == row["object_id"]
+                             or not r["object_id"] or not row["object_id"])
+                        and (r.get("characteristic") == row.get("characteristic")
+                             or not r.get("characteristic") or not row.get("characteristic"))))
                    and r not in same]
         if not same:
             status = "object_scope_unknown" if right else "missing"

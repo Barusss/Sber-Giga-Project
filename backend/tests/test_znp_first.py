@@ -1007,7 +1007,7 @@ def test_missing_context_cannot_clear_table_source_warning():
                    'start_offset': 0, 'end_offset': len(zn.text)}]
     zn.context_sources = [{'fragment_id': 'missing', 'text': 'Условие', 'page': 1}]
     zn.warnings = ['table_structure_unverified']
-    fragments = {'znp-1': {'text': zn.text, 'block_type': 'paragraph'}}
+    fragments = {'znp-1': {'text': zn.text, 'block_type': 'paragraph', 'page': 1}}
     proposal = {'relation': 'supports', 'confidence': 1,
                 'tu_quote': req.text, 'znp_quote': zn.text}
     link = ZnPFirstAgent._validated_link(zn, req, proposal, 1, fragments_by_id=fragments)
