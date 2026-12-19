@@ -207,3 +207,41 @@ def test_malformed_native_selection_is_reported_without_aborting_other_batches()
     assert result["invalid_response"] is True
     assert result["checked_ids"] == set()
     assert result["failed_ids"] == set(atoms)
+
+
+def test_malformed_native_selection_preserves_successful_next_batch():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_znp_first import atom
+
+    req = requirement("Предусмотреть насос Н-1.")
+    obligation, = build_obligations(req)
+    atoms = {a.id: a for a in [atom(i) for i in range(2)]}
+    rows = [{"clause_id": key, "obligation_ids": [obligation.id]} for key in atoms]
+
+    class AI:
+        calls = 0
+
+        def complete_tool_selection(self, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {"content": "not JSON"}
+            return {"content": json.dumps({"links": [], "no_links": [
+                {"atom_id": rows[1]["clause_id"], "obligation_id": obligation.id}
+            ]})}
+
+    ai = AI()
+    agent = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                          use_targeted_tools=True)
+    # Force independent batches to isolate recovery from batch sizing.
+    agent._targeted_batches = lambda candidates: [[row] for row in candidates]
+    result = agent._judge_targeted_adaptive(req, rows, atoms)
+    assert ai.calls == result["requests"] == 2
+    assert result["invalid_response"] is True
+    assert result["failed_ids"] == {rows[0]["clause_id"]}
+    assert result["checked_ids"] == {rows[1]["clause_id"]}
+    assert len(result["answers"]) == 1
+    batch, answer = result["answers"][0]
+    assert agent._targeted_pair_results(batch, answer) == {
+        (obligation.id, rows[1]["clause_id"])}
