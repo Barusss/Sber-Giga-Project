@@ -41,7 +41,10 @@ class CoverageAI:
             return {"obligation_id": o["id"], "covered": True, "object_consistent": True,
                     "evidence_ids": ["e1"], "reasoning": "Проверено"}
         if "obligation" in payload:
-            return result(payload["obligation"])
+            row = result(payload["obligation"])
+            if self.mode == "foreign":
+                row["evidence_ids"] = ["foreign"]
+            return row
         rows = [result(o) for o in payload["obligations"]]
         if self.mode == "missing":
             rows = rows[:1]
@@ -80,7 +83,7 @@ def test_missing_duplicate_and_foreign_results_are_not_accepted(monkeypatch):
         assert [r["obligation_id"] for r in results] == [o.id for o in obligations]
         assert results[affected]["status"] == "needs_review"
         assert results[affected]["checked"] is False
-        assert len(ai.calls) == 1
+        assert len(ai.calls) == (2 if mode == "foreign" else 1)
 
 
 def test_no_evidence_means_no_paid_coverage_call():
@@ -239,3 +242,18 @@ def test_obligation_evidence_prioritizes_own_quote():
     links = [{"link_id": "other", "tu_quote": "Напряжение 10 кВ", "search_score": 1},
              {"link_id": "own", "tu_quote": "Мощность 150 кВт.", "search_score": 0}]
     assert obligation_evidence(obligation, links, 1)[0]["link_id"] == "own"
+
+
+def test_invalid_evidence_retry_is_bounded():
+    from app.requirements.coverage import retry_invalid_coverage, build_obligations
+    from types import SimpleNamespace
+    req = SimpleNamespace(id="t", text="Мощность 150 кВт.", sources=[], warnings=[], context_sources=[])
+    ob = build_obligations(req)[0]
+    class AI:
+        calls = 0
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            return {"covered": True, "object_consistent": True, "evidence_ids": ["foreign"]}
+    ai = AI()
+    result = retry_invalid_coverage(req, ob, [], {"evidence_ids": ["foreign"]}, ai)
+    assert ai.calls == 1 and not result["checked"]

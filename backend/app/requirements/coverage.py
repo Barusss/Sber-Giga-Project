@@ -259,6 +259,25 @@ def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     }
 
 
+def retry_invalid_coverage(requirement, obligation, supports, response, ai, *, max_evidence=35):
+    """Retry malformed IDs once using the same authorized evidence catalog."""
+    result = validate_coverage_response(requirement, obligation, supports, response,
+                                        max_evidence=max_evidence)
+    if "invalid_evidence_ids" not in result.get("blocking_reasons", []):
+        return result
+    payload = coverage_payload(requirement, obligation, supports, max_evidence=max_evidence)
+    payload["retry_reason"] = "Верни только ID из evidence данного условия"
+    try:
+        retry = ai.complete_json(system_prompt=COVERAGE_PROMPT,
+                                 user_prompt=json.dumps(payload, ensure_ascii=False))
+    except DeepSeekError:
+        return result
+    recovered = validate_coverage_response(requirement, obligation, supports, retry,
+                                          max_evidence=max_evidence)
+    recovered["invalid_id_retry"] = True
+    return recovered
+
+
 def assess_coverage(
     requirement: TURequirement,
     obligation: TUObligation,
@@ -292,9 +311,7 @@ def assess_coverage(
             "reasoning": "Проверка покрытия не завершилась: " + str(exc)[:150],
             "checked": False,
         }
-    return validate_coverage_response(
-        requirement, obligation, supports, response, max_evidence=max_evidence,
-    )
+    return retry_invalid_coverage(requirement, obligation, supports, response, ai, max_evidence=max_evidence)
 
 
 
@@ -398,8 +415,8 @@ def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evide
                     or not isinstance(row.get("reasoning"), str)):
                 results.append(unreviewed(obligation, "Модель не вернула однозначный результат по условию."))
             else:
-                results.append(validate_coverage_response(requirement, obligation, supports, row,
-                                                          max_evidence=max_evidence))
+                results.append(retry_invalid_coverage(requirement, obligation, supports, row, ai,
+                                                      max_evidence=max_evidence))
         return results
 
     results = []

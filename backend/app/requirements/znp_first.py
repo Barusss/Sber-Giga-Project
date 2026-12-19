@@ -43,7 +43,7 @@ from app.requirements.coverage import (
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
-    explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text,
+    explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -1295,7 +1295,7 @@ class ZnPFirstAgent:
                                        "reasoning": "Модель не завершила проверку этого условия.",
                                        "checked": False})
                     else:
-                        checks.append(validate_coverage_response(requirement, obligation, evidence, reply))
+                        checks.append(retry_invalid_coverage(requirement, obligation, evidence, reply, self.ai))
                 result[requirement.id] = checks
             return result
 
