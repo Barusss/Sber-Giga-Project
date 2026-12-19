@@ -203,6 +203,9 @@ COVERAGE_PROMPT = """Ты проверяешь ПОКРЫТИЕ одного о�
 Если ЗнП содержит то же требование либо допустимое более строгое решение
 для того же объекта, covered=true, object_consistent=true.
 Если доказана только часть условия, covered=false.
+Различай полученное согласование, намерение получить его и описание процедуры.
+Проектное обязательство может подтверждать требование к проектному решению,
+но обещание выполнить действие не доказывает требуемый завершенный результат.
 Отсутствие подтверждения значения или иной характеристики само по себе
 не означает, что объект различается: оцени object_consistent отдельно.
 При реальном различии объектов или неприменимости условия не подтверждай.
@@ -515,6 +518,16 @@ def approval_party_mismatch(required, stated):
     return bool(left and right and not left.issubset(right))
 
 
+def approval_not_obtained(required, stated):
+    """Explicit negative approval status cannot certify a required completed approval."""
+    expects_result = re.search(
+        r"\b(?:согласовани[ея]\b[^.!?;\n]{0,80}?(?:должн\w*\s+быть\s+получен\w*|получен\w*)|"
+        r"получить\s+согласование)\b", required, re.I)
+    reports_missing = re.search(
+        r"\bсогласовани[ея]\b[^.!?;\n]{0,80}?\bне\s+получен\w*\b", stated, re.I)
+    return bool(expects_result and reports_missing)
+
+
 def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
     """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
@@ -564,6 +577,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
 
     scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
     party_mismatch = approval_party_mismatch(obligation.text, selected_text)
+    missing_approval = approval_not_obtained(obligation.text, selected_text)
     reasons = []
     if not chosen:
         reasons.append("evidence_incomplete")
@@ -582,7 +596,9 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         reasons.append("scope_unresolved")
     if party_mismatch:
         reasons.append("approval_party_mismatch")
-    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not party_mismatch
+    if missing_approval:
+        reasons.append("approval_not_obtained")
+    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not party_mismatch and not missing_approval
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True

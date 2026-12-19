@@ -85,3 +85,16 @@ def test_native_targeted_finalization_only_discloses_requested_candidates():
             return {"links":[],"no_links":[]}
     reply, selected = complete_targeted(AI(), "prompt", packet, rows, atoms, {"claim":"requirement"})
     assert len(selected) == 5 and reply["links"] == []
+
+
+def test_explicit_missing_approval_cannot_satisfy_completed_approval_requirement():
+    from app.requirements.coverage import validate_coverage_response
+    req = requirement("Согласование проекта должно быть получено.")
+    obligation, = build_obligations(req)
+    text = "Согласование проекта не получено."
+    evidence = [{"link_id":"e1", "clause_number":"1", "tu_quote":req.text,
+                 "quote":text, "atom_text":text, "warnings":[], "scope_consistent":True}]
+    response = {"covered":True, "object_consistent":True, "evidence_ids":["e1"], "reasoning":"yes"}
+    result = validate_coverage_response(req, obligation, evidence, response)
+    assert result["status"] == "needs_review"
+    assert "approval_not_obtained" in result["blocking_reasons"]
