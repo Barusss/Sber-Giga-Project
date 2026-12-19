@@ -79,3 +79,20 @@ def test_invalid_targeted_quote_is_not_reported_as_judged():
                            batch_size=6).verify_all([req], [atom(1, "Заземление и молниезащита.")])
     pairs = result.checked_requirements[0].validation_details["targeted_diagnostics"]["pairs"]
     assert pairs and all(row["status"] == "invalid_response" for row in pairs)
+
+
+def test_audit_distinguishes_explicit_unrelated_subject_from_uncertainty():
+    from app.requirements.coverage import assess_conflicts
+    req = requirement("Предусмотреть электромагнитную совместимость вторичного оборудования.")
+    zn = atom(1, "Структура АСУ ТП: серверы и рабочие станции.")
+    o = build_obligations(req)[0]
+    row = dict(atom_id=zn.id, obligation_ids=[o.id], text=zn.text, clause_number="13.2",
+               sources=[], fragment_id=zn.fragment_id, page=zn.page)
+    class Model:
+        def complete_json(self, **kwargs):
+            return {"conflicts": [], "uncertain_ids": [], "decisions": [
+                {"atom_id": zn.id, "obligation_id": o.id, "status": "not_applicable",
+                 "reasoning": "Разные предметы", "tu_quote": req.text, "znp_quote": zn.text}]}
+    confirmed, uncertain, _, errors = assess_conflicts(req, [row], Model())
+    assert not confirmed and not uncertain and not errors
+    assert row["audit_explicitly_cleared"]

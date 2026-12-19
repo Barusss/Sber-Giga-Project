@@ -879,7 +879,9 @@ CONFLICT_PROMPT = """Независимая проверка возможных 
 Выдели только реальные противоречия. При сомнении верни ID в uncertain_ids.
 Цитаты должны быть точными подстроками соответствующих документов.
 Для каждого кандидата и каждого применимого obligation_id верни decisions:
-{"atom_id":"...","obligation_id":"...","status":"cleared|uncertain|confirmed","reasoning":"..."}.
+{"atom_id":"...","obligation_id":"...","status":"cleared|not_applicable|uncertain|confirmed","reasoning":"..."}.
+Если предметы явно различны, верни not_applicable с точными tu_quote и znp_quote,
+показывающими разные предметы. Не путай отсутствие доказательства с противоречием.
 Не отмечай cleared, если предмет или смысл сравнения не определён.
 Цитируй конкретное обязательное условие из obligations, не целый список.
 Верни JSON:
@@ -950,7 +952,8 @@ def assess_conflicts(
         decisions = response.get("decisions")
         if decisions is not None:
             allowed_pairs = {(key, oid) for key, row in by_id.items()
-                             for oid in row.get("obligation_ids", [o.id for o in obligations])}
+                             for oid in row.get("obligation_ids", [o.id for o in obligations])
+                             if oid in {o.id for o in obligations}}
             by_pair = {}
             malformed = not isinstance(decisions, list)
             for decision in decisions if isinstance(decisions, list) else []:
@@ -959,10 +962,26 @@ def assess_conflicts(
                     continue
                 pair = (decision.get("atom_id"), decision.get("obligation_id"))
                 if (not all(isinstance(v, str) for v in pair) or pair not in allowed_pairs
-                        or pair in by_pair or decision.get("status") not in {"cleared", "uncertain", "confirmed"}
+                        or pair in by_pair or decision.get("status") not in {"cleared", "not_applicable", "uncertain", "confirmed"}
                         or not isinstance(decision.get("reasoning"), str) or not decision["reasoning"].strip()):
                     malformed = True
                     continue
+                if decision["status"] == "not_applicable":
+                    obligation = next(o for o in obligations if o.id == pair[1])
+                    candidate = by_id[pair[0]]
+                    left, right = decision.get("tu_quote"), decision.get("znp_quote")
+                    # An unsupported assertion of different subjects cannot
+                    # suppress a real conflict. Check the full candidate too.
+                    verified = (isinstance(left, str) and left.strip()
+                                and isinstance(right, str) and right.strip()
+                                and _quote_in_text(obligation.text, left)
+                                and _quote_in_text(candidate["text"], right)
+                                and not scope_overlap(obligation.text, candidate["text"])
+                                and not excitation_mode_opposition(obligation.text, candidate["text"])
+                                and "mismatch" not in tool_verify_engineering_params(
+                                    obligation.text, candidate["text"])["mismatch_types"])
+                    if not verified:
+                        decision = {**decision, "status": "uncertain"}
                 by_pair[pair] = decision
             if malformed:
                 uncertain.extend(by_id)
@@ -1106,7 +1125,7 @@ def assess_conflicts(
                     c["obligation_id"] == d["obligation_id"] for c in conflicts_for_atom)
                    for d in decisions_for_atom):
                 uncertain.append(key)
-            if (decisions_for_atom and all(d["status"] == "cleared" for d in decisions_for_atom)
+            if (decisions_for_atom and all(d["status"] in {"cleared", "not_applicable"} for d in decisions_for_atom)
                     and key not in uncertain and not conflicts_for_atom):
                 if any("mismatch" in tool_verify_engineering_params(
                         o.text, row["text"])["mismatch_types"] for o in obligations
