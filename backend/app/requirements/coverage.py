@@ -238,7 +238,26 @@ def obligation_evidence(obligation, supports, max_evidence=35):
         direct = bool(quote and _quote_in_text(obligation.text, quote))
         contains = bool(quote and _quote_in_text(quote, obligation.text))
         return (direct, contains, entry.get("search_score", 0))
-    return sorted(supports, key=rank, reverse=True)[:max_evidence]
+    from app.requirements.tools import _extract_normative_codes
+    required_codes = _extract_normative_codes(obligation.text)
+    normative_item = bool(re.match(r"\s*(?:ГОСТ|СТО|РД|СО|СП|СНиП|Федеральный закон|приказ)\b",
+                                   obligation.text, re.I))
+    def applicable(entry):
+        if entry.get("obligation_id") and entry["obligation_id"] != obligation.id:
+            return False
+        quote = entry.get("tu_quote", "")
+        if (quote and obligation.context != obligation.text
+                and _quote_in_text(obligation.context, quote)
+                and not _quote_in_text(obligation.text, quote)
+                and not _quote_in_text(quote, obligation.text)
+                and not _quote_in_text(obligation.scope, quote)):
+            return False
+        if normative_item and required_codes:
+            stated = _extract_normative_codes(entry.get("quote", entry.get("atom_text", "")))
+            if not (required_codes & stated):
+                return False
+        return True
+    return sorted((entry for entry in supports if applicable(entry)), key=rank, reverse=True)[:max_evidence]
 
 
 def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
@@ -323,7 +342,7 @@ def assess_coverage(
     Deliberately never converts a model-unavailable/incomplete check into a
     positive verdict. The source-grounded evidence remains visible for review.
     """
-    if not supports:
+    if not obligation_evidence(obligation, supports, max_evidence):
         return {
             "obligation_id": obligation.id, "text": obligation.text,
             "status": "uncovered", "evidence_ids": [],

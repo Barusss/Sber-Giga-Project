@@ -48,3 +48,14 @@ def test_normative_retrieval_prioritizes_exact_document_identifier():
     right = atom(2, "Проектирование по ГОСТ Р 21.101-2020")
     result = tool_search_znp_clauses(query, [wrong, right], top_k=1)
     assert result[0]["clause_id"] == right.id
+
+
+def test_coverage_excludes_foreign_condition_and_wrong_normative_document():
+    from app.requirements.coverage import obligation_evidence
+    req = requirement("Требования:\n- ГОСТ Р 21.101-2020;\n- ГОСТ Р 8.563-2009.")
+    first, second = build_obligations(req)
+    foreign = evidence(second.text, second.text, "foreign", obligation_id=second.id)
+    wrong = evidence(req.text, "Водоподготовка по ГОСТ Р 8.563-2009", "wrong")
+    correct = evidence(first.text, first.text, "correct")
+    assert [r["link_id"] for r in obligation_evidence(first, [foreign, wrong, correct])] == ["correct"]
+    assert validate_coverage_response(req, first, [foreign, wrong, correct], positive("foreign"))["status"] == "needs_review"
