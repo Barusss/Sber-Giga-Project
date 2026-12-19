@@ -229,3 +229,13 @@ def test_coverage_reports_model_and_parameter_rejections():
     })
     assert result["status"] == "needs_review"
     assert "model_rejected" in result["blocking_reasons"]
+
+
+def test_obligation_evidence_prioritizes_own_quote():
+    from app.requirements.coverage import obligation_evidence, build_obligations
+    from types import SimpleNamespace
+    req = SimpleNamespace(id="t", text="Мощность 150 кВт.", sources=[], warnings=[], context_sources=[])
+    obligation = build_obligations(req)[0]
+    links = [{"link_id": "other", "tu_quote": "Напряжение 10 кВ", "search_score": 1},
+             {"link_id": "own", "tu_quote": "Мощность 150 кВт.", "search_score": 0}]
+    assert obligation_evidence(obligation, links, 1)[0]["link_id"] == "own"

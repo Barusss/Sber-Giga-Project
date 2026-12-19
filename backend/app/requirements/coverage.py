@@ -196,7 +196,7 @@ context_sources помогают понять объект и ограничен
 дополнительными доказательствами. Если нужное значение есть только в
 соседнем тексте, не выбирай ID чужой цитаты. Если данных недостаточно,
 covered=false. Если поддержка состоит из нескольких
-отрывков, укажи все использованные link_id. Старайся не полагаться на
+отрывков, укажи минимальный достаточный набор использованных link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
 Возвращай только JSON:
 {"covered":false,"evidence_ids":[],"object_consistent":false,"reasoning":"..."}
@@ -231,6 +231,16 @@ def _semantic_obligation(obligation):
     return row
 
 
+def obligation_evidence(obligation, supports, max_evidence=35):
+    """Prioritize links whose quoted TU span belongs to this obligation."""
+    def rank(entry):
+        quote = entry.get("tu_quote", "")
+        direct = bool(quote and _quote_in_text(obligation.text, quote))
+        contains = bool(quote and _quote_in_text(quote, obligation.text))
+        return (direct, contains, entry.get("search_score", 0))
+    return sorted(supports, key=rank, reverse=True)[:max_evidence]
+
+
 def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     return {
         "tu_requirement": {"id": requirement.id, "text": requirement.text,
@@ -245,7 +255,7 @@ def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
             "znp_quote": entry["quote"],
             "znp_text": entry["atom_text"],
             "context_sources": entry.get("context_sources", []),
-        } for entry in supports[:max_evidence]],
+        } for entry in obligation_evidence(obligation, supports, max_evidence)],
     }
 
 
@@ -301,7 +311,7 @@ obligation.id отдельно проверь объект, условия, ис
 этого задания. Отдельно оцени совпадение объекта и полноту покрытия.
 То же требование или допустимое более строгое решение для того же объекта
 подтверждай; частичное выполнение не является покрытием.
-Используй только переданные link_id. Каждый ID относится к конкретному
+Выбирай минимальный достаточный набор переданных link_id. Каждый ID относится к конкретному
 znp_quote, а не ко всем фактам из znp_text. Используй полный текст только
 для понимания применимости. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
@@ -316,6 +326,11 @@ def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence
     """Reuse the exact evidence and parent requirement of the old per-condition calls."""
     payload = coverage_payload(requirement, obligations[0], supports, max_evidence=max_evidence)
     payload.pop("obligation")
+    catalog = {}
+    for obligation in obligations:
+        for entry in coverage_payload(requirement, obligation, supports, max_evidence=max_evidence)["evidence"]:
+            catalog[entry["link_id"]] = entry
+    payload["evidence"] = list(catalog.values())
     rows = []
     for obligation in obligations:
         row = _semantic_obligation(obligation)
@@ -401,7 +416,7 @@ def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evide
 
 def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
     """Pure local gate; also used for exact checkpoint diagnostics."""
-    allowed = {entry["link_id"]: entry for entry in supports[:max_evidence]}
+    allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
     selected = response.get("evidence_ids") if isinstance(response, dict) else None
     if not isinstance(selected, list) or not all(
         isinstance(key, str) and key in allowed for key in selected
