@@ -989,3 +989,11 @@ def test_audit_clears_explicitly_disjoint_uncertainty():
             return {"conflicts": [], "uncertain_ids": [zn.id]}
     confirmed, uncertain, _, errors = assess_conflicts(tu, [candidate], Audit())
     assert not confirmed and not uncertain and not errors
+
+
+def test_audit_does_not_discard_shared_generator_with_different_turbines():
+    from app.requirements.coverage import conflict_candidates, parameter_scope_disjoint
+    tu = requirement('Установка: газовая турбина 174,4 МВт, генератор 236 МВт.')
+    zn = atom(1, 'Установка: паровая турбина 65 МВт, генератор 220 МВт.')
+    assert not parameter_scope_disjoint(tu.text, zn.text)
+    assert conflict_candidates(tu, [zn])

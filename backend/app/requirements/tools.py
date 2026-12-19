@@ -1677,7 +1677,9 @@ _SCALAR_SCOPE = re.compile(
     r"|(?P<dc_supply>\bСОПТ\b|\bсистем\w*\s+оперативн\w*\s+постоянн\w*\s+ток\w*)"
     r"|(?P<busduct>\bтокопровод\w*)"
     r"|(?P<diesel>\bДЭС\b|\bдизель[- ]генератор\w*)"
-    r"|(?P<boiler>\bкот[её]л[- ]утилизатор\w*)",
+    r"|(?P<boiler>\bкот[её]л[- ]утилизатор\w*)"
+    r"|(?P<generator>\bгенератор\w*)"
+    r"|(?P<pump>\bнасос\w*)",
     re.I,
 )
 _SCALAR_UNITS = {"мвт": ("active_power", 1000000), "квт": ("active_power", 1000),
