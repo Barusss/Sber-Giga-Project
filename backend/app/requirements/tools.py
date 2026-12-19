@@ -912,7 +912,10 @@ def _verified_quote_source(quote, sources, fragments_by_id, document_id):
 
 
 def _split_explicit_list_items(text: str) -> list[str]:
-    matches = list(_LIST_MARKER_RE.finditer(text))
+    matches = [match for match in _LIST_MARKER_RE.finditer(text)
+               # A line-wrap dash inside a quoted equipment/line name is
+               # punctuation, not a new independent list obligation.
+               if text[:match.start()].count("«") == text[:match.start()].count("»")]
     if len(matches) < 2:
         return []
 

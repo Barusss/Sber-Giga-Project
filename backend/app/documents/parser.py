@@ -691,10 +691,15 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                 # text and drawings use vertical overlap of the actual block.
                 # This also catches separated columns on the same row.
                 def local_ambiguity(box):
-                    if page.get_images() or any(rect.height <= 1 or rect.width <= 1
-                                                for rect in drawings):
-                        # Unclosed rules have no proven enclosed table region.
+                    if page.get_images():
                         return True
+                    if drawings and any(rect.height <= 1 or rect.width <= 1 for rect in drawings):
+                        # Keep uncertainty inside the full vertical envelope
+                        # of rules, including nearby labels. Distant prose
+                        # outside that envelope does not belong to this grid.
+                        if (min(rect.y0 for rect in drawings) - 80 <= box[3]
+                                and max(rect.y1 for rect in drawings) + 80 >= box[1]):
+                            return True
                     if any(other != box and min(box[3], other[3]) >
                            max(box[1], other[1]) + 1 for other in boxes):
                         return True

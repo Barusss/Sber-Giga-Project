@@ -105,3 +105,22 @@ def test_boiler_parameters_in_parentheses_remain_bound_to_boiler():
     assert tool_verify_engineering_params(tu, zn)["supports_safe"]
     assert not tool_verify_engineering_params(tu, zn.replace("540", "530"))["supports_safe"]
     assert not tool_verify_engineering_params(tu, zn.replace("котёл-утилизатор (КУ)", "газовая турбина"))["supports_safe"]
+
+
+def test_wrapped_line_name_is_not_split_into_unmarked_list_item():
+    req = requirement("Мероприятия:\n1. Реконструкция ВЛ «Уруссу — Азнакаево» и «Уруссу\n   — Бавлы» с заменой провода;\n2. Установка панелей РЗА.")
+    obs = build_obligations(req)
+    assert len(obs) == 2
+    assert "Бавлы" in obs[0].text
+
+
+def test_unrelated_native_table_rule_does_not_mark_prose():
+    import fitz
+    from app.documents.parser import extract_blocks
+    pdf = fitz.open()
+    page = pdf.new_page()
+    page.insert_text((40, 50), "1.1. Install protective equipment.")
+    page.insert_text((40, 400), "Device          Power")
+    page.draw_line((40, 390), (260, 390))
+    blocks = extract_blocks(pdf.tobytes(), ".pdf")
+    assert next(b for b in blocks if "protective equipment" in b.text).container_id is None
