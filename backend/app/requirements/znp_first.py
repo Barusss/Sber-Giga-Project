@@ -1810,8 +1810,13 @@ class ZnPFirstAgent:
                 # even if Coverage selected no safe supporting evidence.
                 opposite = [atom for atom in search_clauses
                             if excitation_mode_opposition(requirement.text, atom.text)]
-                candidates = [row for row in conflict_candidates(requirement, opposite)
-                              if row.get("qualitative_opposition")]
+                from app.requirements.coverage import scoped_numeric_signal
+                numeric = [atom for atom in search_clauses
+                           if scoped_numeric_signal(requirement.text, atom.text)]
+                pool = {atom.id: atom for atom in [*opposite, *numeric]}
+                candidates = [row for row in conflict_candidates(requirement, list(pool.values()))
+                              if row.get("qualitative_opposition")
+                              or scoped_numeric_signal(requirement.text, row["text"])]
             signaled = {aid for rid, aid in self._conflict_signals if rid == requirement.id}
             existing = {row["atom_id"]: row for row in candidates}
             # Audit even a rejected proposal if its pair was authorized.

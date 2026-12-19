@@ -877,6 +877,27 @@ def scope_overlap(tu_text: str, znp_text: str) -> bool:
     return len(shared) >= 1
 
 
+def scoped_numeric_signal(required: str, stated: str) -> bool:
+    """A routing hint only, for unequal explicit ratings on the same axis."""
+    from app.requirements.tools import scoped_scalar_parameters
+
+    if (parameter_scope_disjoint(required, stated)
+            or operating_mode_conflict(required, stated)
+            or _operating_modes(required) != _operating_modes(stated)):
+        return False
+    left, right = scoped_scalar_parameters(required), scoped_scalar_parameters(stated)
+    for a in left:
+        if not a["object"]:
+            continue
+        for b in right:
+            if (a["object"] == b["object"] and a["object_id"] == b["object_id"]
+                    and a["characteristic"] == b["characteristic"]
+                    and a["parameter"] == b["parameter"]
+                    and a["normalized"] != b["normalized"]):
+                return True
+    return False
+
+
 def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[dict[str, Any]]:
     """Identify plausible contradictions, never equate broad word overlap with conflict.
 
