@@ -395,6 +395,7 @@ def _clause_from_atom(atom) -> Clause:
         fragment_ids=[source.fragment_id for source in atom.sources],
         section_path=atom.section_path,
         fragment_text=first.text,
+        warnings=atom.warnings,
     )
 
 

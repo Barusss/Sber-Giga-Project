@@ -383,6 +383,61 @@ def _container_boundary(previous: Fragment, current: Fragment) -> bool:
                 and previous.container_id == current.container_id)
 
 
+# Require a complete preceding sentence and a new explicit prescription;
+# a bare list item, exception, or continuation is not an independent clause.
+_STRUCTURAL_DIRECTIVE = re.compile(
+    r"^(?:предусмотреть|обеспечить|выполнить|установить|применить|"
+    r"разработать|согласовать|представить|организовать|не допускать)\s+", re.I,
+)
+_SCOPE_CONNECTOR = re.compile(
+    r"\b(?:если|либо|или|кроме|исключая|при условии|в случае|только)\b", re.I,
+)
+
+
+def prescription_heading(fragment: Fragment) -> bool:
+    """A PDF heading can actually be the opening line of a numbered clause."""
+    if fragment.block_type != "heading" or not fragment.bbox:
+        return False
+    text = fragment.text.strip()
+    number = _start_clause_number(text)
+    if not number or not number[0].isdigit():
+        return False
+    body = _NUMBER_PREFIX_RE.sub("", text, count=1)
+    if _STRUCTURAL_DIRECTIVE.match(body) or re.search(
+            r"\b(?:долж\w*|необходимо|требуется|предусмотреть|обеспечить|выполнить|установить)\b",
+            body, re.I):
+        return True
+    # OCR may turn a prescription into an unreadable pseudo-heading.
+    # Preserve the numbered line rather than discarding it; OCR warnings
+    # remain hard blockers. Nominal headings in reliable text are unchanged.
+    return fragment.extraction_method == "ocr" and len(body.split()) >= 8
+
+
+def _independent_pdf_boundary(previous, current, previous_text, text):
+    return bool(previous.bbox and current.bbox
+                and previous.block_type == current.block_type == "paragraph"
+                and previous_text.rstrip().endswith((".", "!", "?"))
+                and _STRUCTURAL_DIRECTIVE.match(text)
+                and not _SCOPE_CONNECTOR.search(previous_text)
+                and not _SCOPE_CONNECTOR.search(text)
+                and not previous_text.rstrip().endswith(("т.д.", "т.п.", "г.", "им.")))
+
+
+def _structural_parts(draft):
+    """Split only between traceable blocks; do not sever lists or conditions."""
+    groups = []
+    sections = []
+    for fragment, text in draft.sections:
+        if sections and _independent_pdf_boundary(
+                sections[-1][0], fragment, sections[-1][1], text):
+            groups.append(sections)
+            sections = []
+        sections.append((fragment, text))
+    if sections:
+        groups.append(sections)
+    return groups
+
+
 def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False,
                     merge_numbered_children: bool = True) -> list[Clause]:
     """Group ordered fragments into atomic, deduplicated clauses.
@@ -418,7 +473,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
             continue
         if is_noise(text):
             continue
-        block_type = fragment.block_type or "paragraph"
+        block_type = ("paragraph" if prescription_heading(fragment) else fragment.block_type or "paragraph")
         if ((block_type == "table_row" and is_table_header(text))
                 or (block_type == "paragraph" and (is_table_description(text) or is_table_caption(text)))):
             current = None
@@ -520,7 +575,7 @@ def extract_clauses(fragments: Sequence[Fragment], *, conservative: bool = False
 
         clause_number = _start_clause_number(text)
         if fragment.bbox and not clause_number:
-            compact_number = re.match(r"^(\d{1,2})\.(?=[А-ЯЁ][а-яё])", text)
+            compact_number = re.match(r"^(\d{1,3}(?:\.\d{1,3}){0,5})\.(?=[А-ЯЁ][а-яё])", text)
             if compact_number:
                 clause_number = compact_number.group(1)
         if (not clause_number and skip_section
@@ -787,6 +842,22 @@ def _keep_preamble(draft: _Draft) -> bool:
 
 
 def _draft_to_clauses(draft: _Draft, *, conservative: bool = False) -> list[Clause]:
+    groups = _structural_parts(draft)
+    if len(groups) > 1:
+        clauses = []
+        for index, sections in enumerate(groups, 1):
+            # The first block keeps its original number. Later independent
+            # prescriptions get stable suffixes and an explicit scope warning.
+            number = (draft.clause_number if index == 1 else
+                      _with_suffix(draft.clause_number, f" (ч. {index})"))
+            warnings = draft.warnings
+            if index > 1:
+                warnings = tuple(dict.fromkeys((*warnings, "context_scope_requires_review")))
+            first, first_text = sections[0]
+            clauses.append(Clause(number, "\n".join(t for _, t in sections),
+                                  first.page, first.id, _fragment_ids(sections),
+                                  first.section_path or draft.section_path, first_text, warnings))
+        return clauses
     text = draft.text
     if conservative or len(text) <= MAX_CLAUSE_CHARS:
         first_fragment, first_text = draft.sections[0]

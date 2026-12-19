@@ -64,3 +64,31 @@ def test_original_koktal_tu_recovers_actual_station_parameter():
     if pool.is_file():
         old = json.loads(pool.read_text())["pdf"]["tu"]
         assert {t["id"] for t in old} <= {a.id for a in atoms}
+
+
+def test_pdf_numbered_prescription_mislabeled_heading_retains_opening_line():
+    a = fragment(1, "18. Предусмотреть отвод воды")
+    a.block_type = "heading"
+    a.section_path = a.text
+    b = fragment(2, "в ливневую канализацию.")
+    b.section_path = a.section_path
+    c = fragment(3, "19. Установить запорную арматуру.")
+    atoms = atomize_fragments("tu", [a, b, c], merge_numbered_children=False)
+    assert len(atoms) == 2
+    assert atoms[0].text == a.text + "\n" + b.text
+    assert [s.fragment_id for s in atoms[0].sources] == ["f1", "f2"]
+
+
+def test_independent_pdf_blocks_split_but_condition_remains_attached():
+    fragments = [fragment(1, "1. Выполнить расчёт прочности."),
+                 fragment(2, "Установить запорную арматуру."),
+                 fragment(3, "Обеспечить доступ для ремонта."),
+                 fragment(4, "При условии отключения основного ввода.")]
+    atoms = atomize_fragments("tu", fragments, merge_numbered_children=False)
+    assert len(atoms) == 3
+    assert [s.fragment_id for s in atoms[-1].sources] == ["f3", "f4"]
+    for atom in atoms:
+        assert "\n".join(s.text for s in atom.sources) == atom.text
+        for source in atom.sources:
+            original = next(f for f in fragments if f.id == source.fragment_id)
+            assert original.text[source.start_offset:source.end_offset] == source.text

@@ -9,7 +9,7 @@ from uuid import NAMESPACE_URL, uuid5
 from app.core.models import Fragment
 from app.documents.parser import (TABLE_REVIEW, requires_pdf_layout_review,
                                   has_local_pdf_layout_markers, OCR_OPERATOR_REVIEW, ocr_operator_requires_review)
-from app.requirements.extraction import extract_clauses, is_table_header, is_table_description, is_table_caption
+from app.requirements.extraction import extract_clauses, is_table_header, is_table_description, is_table_caption, prescription_heading
 from app.requirements.schemas import AtomSource
 
 
@@ -160,6 +160,7 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
     seen_numbers: set[str] = set()
     seen_nonordinal_numbers: set[str] = set()
     preamble_sources = ()
+    split_parent = None
     fragment_cursor = 0
     for clause in extract_clauses(fragments, conservative=True,
                                   merge_numbered_children=merge_numbered_children):
@@ -168,7 +169,7 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
             fragment = ordered[fragment_cursor]
             if (fragment.page, fragment.position) > (first.page, first.position):
                 break
-            if fragment.block_type == "heading":
+            if fragment.block_type == "heading" and not prescription_heading(fragment):
                 if fragment.section_path:
                     headings[fragment.section_path] = fragment
                     unscoped_headings = []
@@ -183,6 +184,9 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
         context += tuple(source for source in table_context.get(first.container_id, ())
                          if source.fragment_id not in clause.fragment_ids)
         warnings = clause.warnings
+        if re.search(r" \(ч\. \d+\)$", clause.clause_number) and split_parent is not None:
+            context += tuple(source for source in split_parent.sources
+                             if source.fragment_id not in {s.fragment_id for s in context})
         if clause.section_path and clause.section_path not in headings:
             warnings += ("section_context_unresolved",)
         # Title labels remain traceable, but do not impose engineering scope.
@@ -275,6 +279,8 @@ def atomize_fragments(document_id: str, fragments: Sequence[Fragment], *, pdf_da
                                [asdict(source) for source in context]], ensure_ascii=False, sort_keys=True)
         atoms.append(DocumentAtom(str(uuid5(NAMESPACE_URL, identity)), document_id, clause.clause_number,
                                   clause.text, clause.section_path, tuple(sources), context, warnings))
+        if not re.search(r" \(ч\. \d+\)$", clause.clause_number):
+            split_parent = atoms[-1]
         base_number = clause.clause_number.split("#", 1)[0]
         heading = headings.get(clause.section_path)
         scope = _scope_key(
