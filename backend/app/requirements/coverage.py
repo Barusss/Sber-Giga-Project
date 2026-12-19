@@ -464,6 +464,23 @@ def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evide
     return results
 
 
+# Only explicit named parties of the same action are compared. A party
+# occurring in another sentence or as an issuer of a normative act is not
+# evidence of who approves the engineering decision.
+_APPROVAL_PARTY = re.compile(
+    r"\b(?:согласовыва\w*|согласован\w*|согласование)\s+с\s*"
+    r'(ростехнадзор\w*|(?:ао|пао|ооо|фгбу)\s*[«"]([^»"]+)[»"])', re.I)
+
+
+def approval_party_mismatch(required, stated):
+    def parties(text):
+        return {("ростехнадзор" if m.group(1).casefold().startswith("ростехнадзор")
+                 else " ".join(m.group(2).casefold().split()))
+                for m in _APPROVAL_PARTY.finditer(text)}
+    left, right = parties(required), parties(stated)
+    return bool(left and right and not left.issubset(right))
+
+
 def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
     """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
@@ -512,6 +529,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         return semantic_scope_conflict(required_scope, stated_scope)
 
     scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
+    party_mismatch = approval_party_mismatch(obligation.text, selected_text)
     reasons = []
     if not chosen:
         reasons.append("evidence_incomplete")
@@ -528,7 +546,9 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
                        (obligation_params["mismatch_types"] or ["unparsed"]))
     if obligation.uncertain_scope:
         reasons.append("scope_unresolved")
-    safe = safe and obligation_params["supports_safe"] and not scope_conflict
+    if party_mismatch:
+        reasons.append("approval_party_mismatch")
+    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not party_mismatch
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
