@@ -114,3 +114,22 @@ def test_duplicate_audit_pair_does_not_invalidate_other_candidate():
     _, uncertain, _, errors = assess_conflicts(req, candidates, AI())
     assert uncertain == ["a"]
     assert {row["atom_id"] for row in errors} == {"a"}
+
+
+def test_table_warning_stays_with_affected_independent_prescription():
+    from types import SimpleNamespace
+    from app.documents.parser import TABLE_REVIEW
+    lines = ["Предусмотреть насос Н-1.", "Предусмотреть датчик Д-1."]
+    req = requirement("\n".join(lines))
+    req.warnings = [TABLE_REVIEW]
+    req.sources = []
+    fragments = {}
+    for i, line in enumerate(lines):
+        fid = f"f{i}"
+        fragments[fid] = SimpleNamespace(id=fid, document_id="tu", page=i+1,
+            text=line, block_type="paragraph", extraction_method="text",
+            container_id=TABLE_REVIEW + ":2" if i else None)
+        req.sources.append({"fragment_id":fid,"page":i+1,"start_offset":0,"end_offset":len(line),"text":line})
+    first, second = build_obligations(req, fragments=fragments)
+    assert not first.uncertain_scope and second.uncertain_scope
+    assert first.local_source_risks[0]["source_ids"] == ["f1"]

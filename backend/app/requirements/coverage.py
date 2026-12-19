@@ -103,6 +103,8 @@ def _sibling_source_risks(requirement, quote, items, fragments):
                 source["text"], re.I | re.S,
             )
             body = match.group(1).rstrip(";").strip() if match else ""
+            if not match and _independent_prescriptions(requirement.text) == items:
+                body = source["text"].rstrip(";").strip()
             if (fragment.block_type != "paragraph" or body == quote.rstrip(";").strip()
                     or sum(item.rstrip(";").strip() == body for item in items) != 1):
                 break
