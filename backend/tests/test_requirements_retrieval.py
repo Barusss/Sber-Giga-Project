@@ -143,3 +143,13 @@ def test_large_section_truncation_is_explicit():
     search = RequirementRetriever(items, EmbeddingService(enabled=False), neighbor_window=0, max_section_size=3)
     result = search.context_details(["3"], include_section=True)
     assert result["sections_skipped"] == [{"section_path": "section", "size": 7, "limit": 3}]
+
+
+def test_scoped_query_and_ranked_union_preserve_original_candidates():
+    from app.requirements.retrieval import scoped_query, merge_rankings
+    assert scoped_query("Установить насос.", "Насосная станция НС-1") == (
+        "Установить насос.\nНасосная станция НС-1")
+    assert scoped_query("Установить насос.", "Установить насос.") == "Установить насос."
+    primary = [{"clause_id": "a"}, {"clause_id": "b"}]
+    contextual = [{"clause_id": "c"}, {"clause_id": "a"}]
+    assert [r["clause_id"] for r in merge_rankings(primary, contextual)] == ["a", "c", "b"]

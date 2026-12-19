@@ -33,7 +33,7 @@ from app.requirements.grouped_matching import (
     validate_part_checks, build_payload, resolve_source_quotes,
 )
 from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
-from app.requirements.extraction import is_table_metadata
+from app.requirements.extraction import is_table_metadata, prescription_heading
 from app.requirements.tools import (
     _EQUIPMENT_DESIGNATION_RE, equipment_type_field, equipment_type_comparison, excitation_mode_opposition,
 )
@@ -45,6 +45,7 @@ from app.requirements.coverage import (
     conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
+    protective_target_mismatch,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -645,7 +646,9 @@ class ZnPFirstAgent:
             fragment = (fragments_by_id or {}).get(source_field(source, "fragment_id"))
             block_type = (fragment.get("block_type") if isinstance(fragment, dict)
                           else getattr(fragment, "block_type", None))
-            if block_type in {"heading", "toc", "page_furniture"}:
+            if block_type in {"heading", "toc", "page_furniture"} and not (
+                    block_type == "heading" and not isinstance(fragment, dict)
+                    and prescription_heading(fragment)):
                 if rejection_counts is not None:
                     rejection_counts["structural_context_not_evidence"] += 1
                 return None
@@ -778,6 +781,10 @@ class ZnPFirstAgent:
             or explicit_object_ids_disjoint(tu_quote, znp_quote)
             or explicit_object_ids_disjoint(tu_scope, znp_scope)
         )
+        action_mismatch = protective_target_mismatch(tu_quote, znp_quote)
+        if relation in {"supports", "partial"} and action_mismatch:
+            coverage_scope_consistent = False
+            warnings.append("technical_action_target_mismatch")
         if relation == "supports":
             if (not params["supports_safe"] or confidence < 0.7 or warnings
                     or "object_scope_unknown" in quote_params["mismatch_types"]
@@ -1313,6 +1320,7 @@ class ZnPFirstAgent:
             rankings = []
             compound = len(obligations[requirement.id]) > 1
             query_cache = {}
+            from app.requirements.retrieval import scoped_query, merge_rankings
             for obligation in gaps:
                 query = obligation.text
                 if query not in query_cache:
@@ -1327,7 +1335,14 @@ class ZnPFirstAgent:
                     )
                 # A primary link to a sibling obligation is not a judgment
                 # of this gap. The exact link is still deduplicated below.
-                eligible = [row for row in query_cache[query]
+                ranked = query_cache[query]
+                scoped = scoped_query(query, obligation.scope)
+                if scoped != query:
+                    if scoped not in query_cache:
+                        query_cache[scoped] = tool_search_znp_clauses(
+                            scoped, search_clauses, top_k=len(search_clauses))
+                    ranked = merge_rankings(ranked, query_cache[scoped])
+                eligible = [row for row in ranked
                             if compound or (row["clause_id"], requirement.id) not in seen]
                 rankings.append(eligible[:max(8, self.batch_size * 2)])
                 for suggestion in eligible:

@@ -10,6 +10,30 @@ from app.ai.embeddings import EmbeddingService
 from app.requirements.tools import tool_search_znp_clauses
 
 
+def scoped_query(text, scope):
+    """Use literal governing scope, not the entire parent requirement."""
+    scope = (scope or "").strip()
+    if not scope or scope in text or text in scope or len(scope) > 600:
+        return text
+    return text + "\n" + scope
+
+
+def merge_rankings(primary, contextual):
+    """Interleave two rankings without deleting candidates or changing IDs."""
+    result = []
+    seen = set()
+    for i in range(max(len(primary), len(contextual))):
+        for ranking in (primary, contextual):
+            if i >= len(ranking):
+                continue
+            row = ranking[i]
+            key = row["clause_id"]
+            if key not in seen:
+                result.append(row)
+                seen.add(key)
+    return result
+
+
 class RequirementRetriever:
     def __init__(self, requirements, embedder: EmbeddingService, *, batch_size=10,
                  neighbor_window=2, semantic_weight=0.6, max_section_size=20):
@@ -93,6 +117,16 @@ class RequirementRetriever:
                     )
                     channels = ["unranked_source_fallback"]
                     degradation_reason = "no searchable terms; bounded fallback candidates"
+            if ranked and query is None:
+                scoped = scoped_query(actual_query, getattr(atom, "section_path", None))
+                if scoped != actual_query:
+                    contextual = tool_search_znp_clauses(
+                        scoped, self.requirements, top_k=len(self.requirements),
+                        semantic_weight=self.semantic_weight,
+                    )
+                    if contextual:
+                        ranked = merge_rankings(ranked, contextual)
+                        channels.append("lexical_section_context")
             self._last_ranking = (ranking_key, ranked, status, degradation_reason, channels)
         candidates = []
         for item in ranked[offset:offset + self.batch_size]:

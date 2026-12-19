@@ -116,7 +116,7 @@ def _sibling_source_risks(requirement, quote, items, fragments):
 
 
 _INDEPENDENT_ACTION = re.compile(
-    r"^(?:предусмотреть|установить|обеспечить|выполнить|применить)\s", re.I
+    r"^(?:предусмотреть|установить|обеспечить|выполнить|применить|разработать|согласовать|представить|организовать)\s", re.I
 )
 
 
@@ -124,9 +124,14 @@ def _independent_prescriptions(text):
     """Split only complete repeated prescriptions; never split logical alternatives."""
     if re.search(r"\b(?:если|либо|или|кроме|исключая|при условии|иначе|в случае)\b", text, re.I):
         return []
-    parts = re.split(r"(?<=[.!?;])\s+(?=[А-ЯЁ])", text.strip())
+    literal = text.strip()
+    prefix = re.match(r"^\d+(?:\.\d+)*[.)]?\s+", literal)
+    start = prefix.end() if prefix else 0
+    parts = re.split(r"(?<=[.!?;])\s+(?=[А-ЯЁ])", literal[start:])
     if len(parts) < 2 or not all(_INDEPENDENT_ACTION.match(part) for part in parts):
         return []
+    if prefix:
+        parts[0] = literal[:start] + parts[0]
     return parts
 
 
@@ -578,6 +583,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         return semantic_scope_conflict(required_scope, stated_scope)
 
     scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
+    action_mismatch = protective_target_mismatch(obligation.text, selected_text)
     party_mismatch = approval_party_mismatch(obligation.text, selected_text)
     missing_approval = approval_not_obtained(obligation.text, selected_text)
     reasons = []
@@ -596,11 +602,13 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
                        (obligation_params["mismatch_types"] or ["unparsed"]))
     if obligation.uncertain_scope:
         reasons.append("scope_unresolved")
+    if action_mismatch:
+        reasons.append("technical_action_target_mismatch")
     if party_mismatch:
         reasons.append("approval_party_mismatch")
     if missing_approval:
         reasons.append("approval_not_obtained")
-    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not party_mismatch and not missing_approval
+    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not action_mismatch and not party_mismatch and not missing_approval
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
@@ -822,6 +830,28 @@ def parameter_scope_disjoint(tu_text: str, znp_text: str) -> bool:
 def explicit_object_ids_disjoint(tu_text: str, znp_text: str) -> bool:
     left, right = _object_ids(tu_text), _object_ids(znp_text)
     return bool(left and right and left.isdisjoint(right))
+
+
+_PROTECTION_TARGET = re.compile(
+    r"\bзащит\w*\s+от\s+([а-яё][а-яё -]{2,100})(?=[,;.!?\n]|$)", re.I,
+)
+
+
+def protective_target_mismatch(required, stated):
+    """A shared protection action does not establish a different hazard.
+
+    Only explicit, single target phrases are comparable. This is a review
+    gate, not proof of noncompliance; synonyms need semantic review.
+    """
+    from app.requirements.tools import _content_tokens
+    left, right = _PROTECTION_TARGET.findall(required), _PROTECTION_TARGET.findall(stated)
+    if len(left) != 1 or len(right) != 1:
+        return False
+    if any(re.search(r"\b(?:и|или|либо|при|кроме)\b", phrase, re.I)
+           for phrase in (left[0], right[0])):
+        return False
+    a, b = _content_tokens(left[0]), _content_tokens(right[0])
+    return bool(a and b and a.isdisjoint(b))
 
 
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:
