@@ -47,3 +47,41 @@ def test_multi_fragment_claim_exposes_each_literal_range_without_joining():
                                  candidate_field="znp_candidates", requirement_field="tu_requirement",
                                  obligation_ranges=True)
     assert [catalog[k].text for k in payload["obligations"][0]["range_ids"]] == req.text.splitlines()
+
+
+def test_targeted_tools_return_only_new_candidates_for_requested_claim():
+    import json
+    from types import SimpleNamespace
+    from app.requirements.matching_tools import TargetedTools
+    rows = [{"clause_id": str(i), "obligation_ids": ["c1" if i != 5 else "c2"]}
+            for i in range(6)]
+    atoms = {str(i): SimpleNamespace(text=f"evidence {i}") for i in range(6)}
+    tools = TargetedTools(rows, atoms, {"c1":"first", "c2":"second"}, [rows[0]])
+    result = tools.execute("search_claim_evidence", json.dumps({"claim_id":"c1"}))
+    assert [r["atom_id"] for r in result["candidates"]] == ["1","2","3"]
+    assert tools.execute("search_claim_evidence", '{"claim_id":"c1"}') == {"error":"duplicate_call"}
+    assert tools.execute("search_claim_evidence", '{"claim_id":"foreign"}') == {"error":"unknown_claim"}
+    assert "5" not in {row["clause_id"] for row in tools.selected_rows()}
+
+
+def test_native_targeted_finalization_only_discloses_requested_candidates():
+    import json
+    from types import SimpleNamespace
+    from app.requirements.matching_tools import complete_targeted
+    rows = [{"clause_id": str(i), "obligation_ids": ["claim"]} for i in range(8)]
+    atoms = {str(i): SimpleNamespace(text=f"evidence {i}") for i in range(8)}
+    def packet(selected):
+        return {"phase": "targeted", "znp_candidates": selected}
+    class AI:
+        def complete_tool_selection(self, *, system_prompt, user_prompt, tools):
+            assert [r["clause_id"] for r in json.loads(user_prompt)["znp_candidates"]] == ["0","1"]
+            return {"tool_calls":[{"id":"call1", "type":"function", "function":{
+                "name":"search_claim_evidence", "arguments":'{"claim_id":"claim"}'}}]}
+        def complete_json(self, *, system_prompt, user_prompt):
+            payload = json.loads(user_prompt)
+            assert [r["clause_id"] for r in payload["znp_candidates"]] == ["0","1","2","3","4"]
+            assert payload["tool_results"][0]["result"]["candidates"] == [
+                {"atom_id": "2"}, {"atom_id": "3"}, {"atom_id": "4"}]
+            return {"links":[],"no_links":[]}
+    reply, selected = complete_targeted(AI(), "prompt", packet, rows, atoms, {"claim":"requirement"})
+    assert len(selected) == 5 and reply["links"] == []

@@ -246,3 +246,124 @@ def complete_matching(ai, prompt, encoded):
     if estimate_reservation(final_prompt, final, config=config) > config.requirements_grouped_context_tokens:
         raise DeepSeekResponseError("Matching finalization exceeds context budget.")
     return ai.complete_json(system_prompt=final_prompt, user_prompt=final)
+
+
+def _claim_tool(name, description, *, atom=False):
+    properties = {"claim_id": {"type": "string"}}
+    if atom:
+        properties["atom_id"] = {"type": "string"}
+    return {"type": "function", "function": {"name": name, "description": description,
+        "parameters": {"type": "object", "properties": properties,
+                       "required": list(properties), "additionalProperties": False}}}
+
+
+TARGETED_TOOLS = [
+    _claim_tool("search_claim_evidence", "Получить до трех следующих кандидатов для неподтвержденного условия."),
+    _claim_tool("get_candidate_context", "Прочитать контекст уже переданного кандидата.", atom=True),
+    _claim_tool("verify_params", "Проверить числовые параметры условия и переданного кандидата.", atom=True),
+]
+
+
+class TargetedTools:
+    """Scoped traversal of the existing server-ranked candidate pool."""
+    def __init__(self, ranked, atoms, claims, initial):
+        self.ranked, self.atoms, self.claims = ranked, atoms, claims
+        self.selected = {(oid, row["clause_id"]) for row in initial for oid in row["obligation_ids"]}
+        self.initial = self.selected.copy()
+        self.calls = set()
+
+    def selected_rows(self):
+        return [{**row, "obligation_ids": ids} for row in self.ranked
+                if (ids := [oid for oid in row["obligation_ids"]
+                            if (oid, row["clause_id"]) in self.selected])]
+
+    def execute(self, name, arguments):
+        try:
+            args = json.loads(arguments)
+            required = {"claim_id"} if name == "search_claim_evidence" else {"claim_id", "atom_id"}
+            if (not isinstance(args, dict) or set(args) != required
+                    or not all(isinstance(value, str) for value in args.values())):
+                return {"error": "invalid_arguments"}
+            oid = args["claim_id"]
+            if oid not in self.claims:
+                return {"error": "unknown_claim"}
+            aid = args.get("atom_id")
+            if aid is not None and (oid, aid) not in self.initial:
+                return {"error": "candidate_outside_claim_scope"}
+            key = (name, oid, aid)
+            if key in self.calls:
+                return {"error": "duplicate_call"}
+            self.calls.add(key)
+            if name == "search_claim_evidence":
+                found = []
+                for row in self.ranked:
+                    aid = row["clause_id"]
+                    if oid not in row["obligation_ids"] or (oid, aid) in self.selected:
+                        continue
+                    self.selected.add((oid, aid))
+                    found.append({"atom_id": aid, "text": self.atoms[aid].text[:600]})
+                    if len(found) == 3:
+                        break
+                return {"claim_id": oid, "candidates": found}
+            if name == "get_candidate_context":
+                return {"claim_id": oid, "atom_id": aid, "text": self.atoms[aid].text,
+                        "context_sources": self.atoms[aid].context_sources}
+            if name == "verify_params":
+                return {"claim_id": oid, "atom_id": aid, "analysis":
+                        tool_verify_engineering_params(self.claims[oid], self.atoms[aid].text)}
+            return {"error": "unknown_tool"}
+        except (ValueError, KeyError, TypeError):
+            return {"error": "invalid_arguments"}
+
+
+def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
+    """Use one selection round, then finalize only the disclosed candidates."""
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.core.config import settings
+    from app.requirements.checkpoints import estimate_reservation
+    from app.ai import diagnostics
+
+    counts = {}
+    initial = []
+    for row in ranked:
+        ids = []
+        for oid in row["obligation_ids"]:
+            if counts.get(oid, 0) < 2:
+                counts[oid] = counts.get(oid, 0) + 1
+                ids.append(oid)
+        if ids:
+            initial.append({**row, "obligation_ids": ids})
+    dispatcher = TargetedTools(ranked, atoms, claims, initial)
+    config = getattr(ai, "config", settings)
+    base = json.dumps(build_packet(initial), ensure_ascii=False)
+    selection = prompt + SELECTION_PROMPT + (
+        "\\nЕсли для любого условия недостаточно доказательств, вызови search_claim_evidence для его claim_id "
+        "(это obligation_id). Положения вне первоначального набора доступны только через инструмент. "
+        "Не возвращай непроверенные пары.")
+    if (len(dispatcher.selected) == sum(len(r["obligation_ids"]) for r in ranked)
+            or estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS)
+            > config.requirements_grouped_context_tokens):
+        return ai.complete_json(system_prompt=prompt,
+                                user_prompt=json.dumps(build_packet(ranked), ensure_ascii=False)), ranked
+    first = validate_selection(ai.complete_tool_selection(
+        system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS))
+    if "tool_calls" not in first:
+        return json.loads(first["content"]), initial
+    outputs = []
+    for call in first["tool_calls"]:
+        function = call["function"]
+        output = dispatcher.execute(function["name"], function["arguments"])
+        outputs.append({"name": function["name"], "result": output})
+    selected = dispatcher.selected_rows()
+    # Full literal sources for selected rows are in the server-built final packet.
+    # Do not repeat their texts in the tool results.
+    summary = [{"name": output["name"], "result": {
+        k: ([{"atom_id": c["atom_id"]} for c in v] if k == "candidates" else v)
+        for k, v in output["result"].items() if k not in ("text", "context_sources")
+    }} for output in outputs]
+    final = json.dumps({**build_packet(selected), "tool_results": summary}, ensure_ascii=False)
+    if (len(json.dumps(summary, ensure_ascii=False).encode()) > MAX_TOOL_BYTES
+            or estimate_reservation(prompt, final, config=config) > config.requirements_grouped_context_tokens):
+        raise DeepSeekResponseError("Targeted finalization exceeds context budget (truncated).")
+    diagnostics.record("targeted.tools", calls=len(outputs), selected_pairs=len(dispatcher.selected))
+    return ai.complete_json(system_prompt=prompt, user_prompt=final), selected

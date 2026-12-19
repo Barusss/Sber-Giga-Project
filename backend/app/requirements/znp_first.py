@@ -166,6 +166,7 @@ class ZnPFirstAgent:
         conflict_first: bool = False,
         use_matching_tools: bool = False,
         evidence_version: int = 1,
+        use_targeted_tools: bool = False,
     ) -> None:
         if batch_size < 1 or max_batches < 1:
             raise ValueError("Search limits must be positive")
@@ -184,6 +185,7 @@ class ZnPFirstAgent:
         self.review_conditions = review_conditions
         self.conflict_first = conflict_first
         self.use_matching_tools = use_matching_tools
+        self.use_targeted_tools = use_targeted_tools
         self.evidence_version = evidence_version
         self._tu_document_id = None
         self._fragments_by_id = None
@@ -393,6 +395,23 @@ class ZnPFirstAgent:
         return resolve_review_proposals(reply, "links", requirement, owners, catalog)
 
     def _judge_targeted(self, requirement, candidates, znp_by_id):
+        if self.use_targeted_tools and all(row.get("obligation_ids") for row in candidates):
+            from app.requirements.matching_tools import complete_targeted
+            claims = {o.id: o.text for o in build_obligations(requirement)}
+            reply, selected = complete_targeted(
+                self.ai, self._targeted_prompt(),
+                lambda rows: self._targeted_payload(requirement, rows, znp_by_id),
+                candidates, znp_by_id, claims)
+            if isinstance(reply, dict):
+                allowed = {(oid, row["clause_id"]) for row in selected for oid in row["obligation_ids"]}
+                for field in ("links", "no_links"):
+                    if isinstance(reply.get(field), list):
+                        reply[field] = [row for row in reply[field] if isinstance(row, dict)
+                                        and isinstance(row.get("obligation_id"), str)
+                                        and isinstance(row.get("atom_id"), str)
+                                        and (row["obligation_id"], row["atom_id"]) in allowed]
+                reply.setdefault("no_links", [])
+            return self._resolve_targeted_ranges(requirement, selected, znp_by_id, reply)
         reply = self.ai.complete_json(
             system_prompt=self._targeted_prompt(),
             user_prompt=json.dumps(self._targeted_payload(requirement, candidates, znp_by_id), ensure_ascii=False),
@@ -1367,7 +1386,7 @@ class ZnPFirstAgent:
                         and not getattr(self.ai, "exhausted", False)
                         and not (hasattr(self.ai, "phase_exhausted") and self.ai.phase_exhausted("targeted"))):
                     target = select_targeted(requirement, gaps_for(requirement, initial))
-                    if target[0]:
+                    if target[0] and not self.use_targeted_tools:
                         for index, group in enumerate(self._targeted_batches(target[0])):
                             jobs.append(StageJob(f"{requirement.id}:targeted:{index}", requirement,
                                                  self._targeted_payload(requirement, group, znp_by_id),
@@ -1377,7 +1396,10 @@ class ZnPFirstAgent:
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, initial, target in prepared:
                 future = None
-                if target and target[0]:
+                if target and target[0] and self.use_targeted_tools:
+                    future = Future()
+                    future.set_result(self._judge_targeted_adaptive(requirement, target[0], znp_by_id))
+                elif target and target[0]:
                     answers, checked, failed = [], set(), set()
                     groups = self._targeted_batches(target[0])
                     for index, selected in enumerate(groups):
