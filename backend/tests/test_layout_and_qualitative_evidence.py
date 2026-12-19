@@ -99,5 +99,6 @@ def test_local_source_recovery_does_not_inherit_other_fragments_table_warning():
     assert TABLE_REVIEW not in candidates[0].atom.warnings and candidates[0].payload is not None
     assert TABLE_REVIEW in candidates[1].atom.warnings and candidates[1].payload is None
     legacy = source_candidates([plain, table], ledger, side="tu", layout_unverified=True)
-    assert all(TABLE_REVIEW in candidate.atom.warnings and candidate.payload is None
-               for candidate in legacy)
+    assert all(TABLE_REVIEW in candidate.atom.warnings for candidate in legacy)
+    assert legacy[0].payload is not None
+    assert legacy[1].payload is None  # Numeric-only fragment has no readable role text

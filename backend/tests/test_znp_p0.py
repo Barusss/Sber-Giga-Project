@@ -135,7 +135,9 @@ def test_independent_contradiction_is_found_outside_primary_matches():
     assert audit["candidates_checked"] >= 1
     assert audit["confirmed"]
     assert audit["confirmed"][0]["atom_id"] == "z-2"
-    assert audit["confirmed"][0]["fragment_id"] == "z-frag-2"
+    # The fixture has no verified source spans or document IDs.
+    assert audit["confirmed"][0]["fragment_id"] is None
+    assert audit["confirmed"][0]["provenance_warning"] == "audit_quote_source_unverified"
 
 
 def test_different_objects_not_mixed_in_independent_scan():

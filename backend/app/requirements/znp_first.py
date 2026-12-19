@@ -782,6 +782,9 @@ class ZnPFirstAgent:
             or explicit_object_ids_disjoint(tu_scope, znp_scope)
         )
         action_mismatch = protective_target_mismatch(tu_quote, znp_quote)
+        if relation == "partial" and explicit_object_ids_disjoint(tu_quote, znp_quote):
+            warnings.append("different_object_scope")
+            coverage_scope_consistent = False
         if relation in {"supports", "partial"} and action_mismatch:
             coverage_scope_consistent = False
             warnings.append("technical_action_target_mismatch")
@@ -1890,7 +1893,8 @@ class ZnPFirstAgent:
                             future = pool.submit(copy_context().run, assess_conflicts,
                                                  requirement, candidates, self.ai,
                                                  fragments=self._fragments_by_id,
-                                                 range_documents=self._range_documents())
+                                                 range_documents=self._range_documents(),
+                                                 source_documents={"tu": self._tu_document_id, "znp": self._znp_document_id})
                         wave.append((requirement, candidates, future))
                     wait([entry[2] for entry in wave if entry[2] is not None])
                     yield from wave

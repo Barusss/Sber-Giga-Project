@@ -1445,13 +1445,23 @@ def _same_parameter_context(left, right):
     return bool(a[0]) and a == b
 
 
+def _interval_context_matches(left, right):
+    if _same_parameter_context(left, right):
+        return True
+    # Equal explicit ranges can be compared as values when neither supplies
+    # context. This does not establish object identity or evidence support.
+    return (not left.get("context", "").strip() and not right.get("context", "").strip()
+            and left["unit"] == right["unit"]
+            and left["unit"] not in _CONTEXT_REQUIRED_UNITS)
+
+
 def _comparable_intervals(required, candidates):
     return [item for item in candidates
-            if item['unit'] == required['unit'] and _same_parameter_context(required, item)]
+            if item['unit'] == required['unit'] and _interval_context_matches(required, item)]
 
 
 def _same_interval(left, right):
-    return (_same_parameter_context(left, right)
+    return (_interval_context_matches(left, right)
             and all(left[k] == right[k] for k in ('unit', 'lower', 'upper')))
 
 
@@ -1709,6 +1719,8 @@ _SCALAR_UNITS = {"мвт": ("active_power", 1000000), "квт": ("active_power",
 
 def scoped_scalar_parameters(text):
     """Extract explicit local ratings, retaining the exact local value span."""
+    # Intervals describe bounds, and their endpoints are not scalar ratings.
+    text = _mask_intervals(text)
     result = []
     offset = 0
     for raw_line in text.splitlines(keepends=True):
