@@ -395,6 +395,29 @@ class ZnPFirstAgent:
         )
         return self._resolve_targeted_ranges(requirement, candidates, znp_by_id, reply)
 
+    def _targeted_batches(self, candidates):
+        from app.core.config import settings
+        config = getattr(self.ai, "config", settings)
+        atom_limit = max(8, self.batch_size * 2)
+        pair_limit = max(1, (config.grouped_output_target - 200) // 180)
+        batches = []
+        current = []
+        pairs = 0
+        for row in candidates:
+            ids = row.get("obligation_ids") or []
+            chunks = [ids[i:i + pair_limit] for i in range(0, len(ids), pair_limit)] or [[]]
+            for chunk in chunks:
+                n = max(1, len(chunk))
+                if current and (len(current) >= atom_limit or pairs + n > pair_limit
+                                or any(r["clause_id"] == row["clause_id"] for r in current)):
+                    batches.append(current)
+                    current, pairs = [], 0
+                current.append({**row, "obligation_ids": chunk} if ids else row)
+                pairs += n
+        if current:
+            batches.append(current)
+        return batches
+
     def _judge_targeted_adaptive(
         self, requirement: TURequirement, candidates: list[dict[str, Any]],
         znp_by_id: dict[str, ZNPClause],
@@ -404,7 +427,7 @@ class ZnPFirstAgent:
         A single candidate that still truncates remains unverified; other batches
         can finish normally. Request caps are respected by the tracked LLM.
         """
-        pending = [candidates]
+        pending = self._targeted_batches(candidates)
         diagnostics.record(
             "targeted.adaptive.begin",
             requirement_sha=diagnostics.sha(requirement.id),
@@ -1238,35 +1261,13 @@ class ZnPFirstAgent:
                     previous = candidate_by_id.get(aid)
                     if previous is None or suggestion["similarity_score"] > previous["similarity_score"]:
                         candidate_by_id[aid] = suggestion
-            from app.requirements.retrieval import diversify_gap_candidates
-            selected = diversify_gap_candidates(rankings, max(8, self.batch_size * 2))
-            planned = [
-                {**candidate_by_id[row["clause_id"]],
-                 "obligation_ids": [gap.id for gap, ranking in zip(gaps, rankings)
-                                    if any(r["clause_id"] == row["clause_id"] for r in ranking)]}
-                for row in selected
-            ]
-            # Bound the number of requested links as well as source atoms.
-            # Allocate one pair per obligation before adding more pairs.
-            if self.batch_stages:
-                from app.core.config import settings
-                limit = max(1, (settings.grouped_output_target - 200) // 180)
-                permitted = set()
-                for gap in gaps:
-                    for row in planned:
-                        if gap.id in row["obligation_ids"]:
-                            permitted.add((gap.id, row["clause_id"]))
-                            break
-                    if len(permitted) >= limit:
-                        break
-                for row in planned:
-                    for gap_id in row["obligation_ids"]:
-                        if len(permitted) < limit:
-                            permitted.add((gap_id, row["clause_id"]))
-                for row in planned:
-                    row["obligation_ids"] = [gid for gid in row["obligation_ids"]
-                                             if (gid, row["clause_id"]) in permitted]
-                planned = [row for row in planned if row["obligation_ids"]]
+            from app.requirements.retrieval import plan_targeted_batches
+            from app.core.config import settings
+            config = getattr(self.ai, "config", settings)
+            limit = max(8, self.batch_size * 2)
+            pair_limit = max(1, (config.grouped_output_target - 200) // 180)
+            groups = plan_targeted_batches(dict(zip((g.id for g in gaps), rankings)), limit, pair_limit)
+            planned = [row for group in groups for row in group]
             return planned, len(candidate_by_id)
 
         def batched_coverage(rows):
@@ -1316,27 +1317,35 @@ class ZnPFirstAgent:
                         and not (hasattr(self.ai, "phase_exhausted") and self.ai.phase_exhausted("targeted"))):
                     target = select_targeted(requirement, gaps_for(requirement, initial))
                     if target[0]:
-                        jobs.append(StageJob(requirement.id, requirement,
-                                             self._targeted_payload(requirement, target[0], znp_by_id),
-                                             100 + 180 * sum(len(r["obligation_ids"]) for r in target[0])))
+                        for index, group in enumerate(self._targeted_batches(target[0])):
+                            jobs.append(StageJob(f"{requirement.id}:targeted:{index}", requirement,
+                                                 self._targeted_payload(requirement, group, znp_by_id),
+                                                 100 + 180 * sum(len(r["obligation_ids"]) for r in group)))
                 prepared.append((requirement, initial, target))
             replies = run_stage_jobs("targeted", jobs, points, self._targeted_prompt(),
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, initial, target in prepared:
                 future = None
                 if target and target[0]:
-                    selected = target[0]
-                    ids = {row["clause_id"] for row in selected}
-                    reply = self._resolve_targeted_ranges(requirement, selected, znp_by_id,
-                                                           replies.get(requirement.id))
-                    valid = isinstance(reply, dict) and isinstance(reply.get("links"), list)
+                    answers, checked, failed = [], set(), set()
+                    groups = self._targeted_batches(target[0])
+                    for index, selected in enumerate(groups):
+                        ids = {row["clause_id"] for row in selected}
+                        reply = self._resolve_targeted_ranges(
+                            requirement, selected, znp_by_id,
+                            replies.get(f"{requirement.id}:targeted:{index}"))
+                        if isinstance(reply, dict) and isinstance(reply.get("links"), list):
+                            answers.append((selected, reply))
+                            checked.update(ids)
+                        else:
+                            failed.update(ids)
                     future = Future()
                     future.set_result({
-                        "answers": [(selected, reply)] if valid else [],
-                        "checked_ids": ids if valid else set(),
-                        "failed_ids": set() if valid else ids,
-                        "requests": 1, "truncated": 0,
-                        "invalid_response": not valid, "limit_reached": False,
+                        "answers": answers, "checked_ids": checked, "failed_ids": failed,
+                        "requests": len(groups), "truncated": 0,
+                        "invalid_response": bool(failed), "limit_reached": bool(failed) and
+                        bool(getattr(self.ai, "exhausted", False) or
+                             (hasattr(self.ai, "phase_exhausted") and self.ai.phase_exhausted("targeted"))),
                     })
                 yield requirement, initial, target, future
 
@@ -1409,6 +1418,7 @@ class ZnPFirstAgent:
             targeted_truncated_for_requirement = 0
             targeted_checked_count = 0
             targeted_failed_count = 0
+            pair_states = {}
             if self.targeted_enabled and (model_available or prepared_target is not None) and gap_queries:
                 if (prepared_target is None and hasattr(self.ai, "phase_exhausted")
                         and self.ai.phase_exhausted("targeted")):
@@ -1421,6 +1431,8 @@ class ZnPFirstAgent:
                     else:
                         selected, targeted_candidates_total = select_targeted(requirement, gap_queries)
                     targeted_candidates_count = len(selected)
+                    pair_states = {(oid, row["clause_id"]): "pending" for row in selected
+                                   for oid in row.get("obligation_ids", [])}
                     for candidate in selected:
                         remember_candidate(requirement.id, candidate["clause_id"],
                                            candidate["similarity_score"])
@@ -1491,6 +1503,9 @@ class ZnPFirstAgent:
                                     if not trace["validated_links"]:
                                         trace["outcome"] = outcome
                             for batch, answer in batch_result["answers"]:
+                                for row in batch:
+                                    for oid in row.get("obligation_ids", []):
+                                        pair_states[(oid, row["clause_id"])] = "judged"
                                 selected_by_id = {
                                     row["clause_id"]: row for row in batch
                                 }
@@ -1575,6 +1590,12 @@ class ZnPFirstAgent:
                 "checked_candidates": targeted_checked_count,
                 "unchecked_candidates": targeted_failed_count,
                 "truncated_responses": targeted_truncated_for_requirement,
+                "pairs": [{"obligation_id": oid, "atom_id": aid,
+                           "status": state if state != "pending" else
+                           ("budget_deferred" if targeted_skipped_reason == "limit" else "failed")}
+                          for (oid, aid), state in pair_states.items()],
+                "deferred_obligation_ids": [gap.id for gap in gap_queries
+                    if not any(oid == gap.id and state == "judged" for (oid, _), state in pair_states.items())],
             }
             targeted_results[requirement.id] = targeted
             diagnostics.record(

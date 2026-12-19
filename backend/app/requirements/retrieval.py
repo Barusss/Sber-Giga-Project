@@ -202,3 +202,29 @@ def diversify_gap_candidates(rankings, limit):
             if len(result) >= limit:
                 return result
     return result
+
+
+def plan_targeted_batches(rankings_by_obligation, atom_limit, pair_limit):
+    """First candidates for every condition, then a bounded round of extras."""
+    batches = []
+    current = {}
+    count = 0
+    extras = 0
+    for rank in range(max((len(rows) for rows in rankings_by_obligation.values()), default=0)):
+        for oid, rows in rankings_by_obligation.items():
+            if rank >= len(rows) or (rank and extras >= atom_limit):
+                continue
+            row = rows[rank]
+            aid = row["clause_id"]
+            if count >= pair_limit or (aid not in current and len(current) >= atom_limit):
+                batches.append(list(current.values()))
+                current = {}
+                count = 0
+            entry = current.setdefault(aid, {**row, "obligation_ids": []})
+            if oid not in entry["obligation_ids"]:
+                entry["obligation_ids"].append(oid)
+                count += 1
+                extras += bool(rank)
+    if current:
+        batches.append(list(current.values()))
+    return batches

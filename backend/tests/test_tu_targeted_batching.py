@@ -251,3 +251,11 @@ def test_targeted_payload_contains_only_planned_pairs():
     from app.requirements.retrieval import diversify_gap_candidates
     rankings = [[{"clause_id": str(i)} for i in range(12)] for _ in range(22)]
     assert len(diversify_gap_candidates(rankings, 12)) == 12
+
+
+def test_twenty_two_distinct_top_candidates_are_scheduled():
+    from app.requirements.retrieval import plan_targeted_batches
+    rankings = {str(i): [{"clause_id": str(i), "similarity_score": 1.0}] for i in range(22)}
+    batches = plan_targeted_batches(rankings, 12, 30)
+    assert [len(batch) for batch in batches] == [12, 10]
+    assert {oid for batch in batches for row in batch for oid in row["obligation_ids"]} == set(rankings)
