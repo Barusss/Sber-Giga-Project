@@ -1865,7 +1865,8 @@ class ZnPFirstAgent:
                     future = Future()
                     future.set_result(assess_conflicts(requirement, candidates, saved,
                                                      fragments=self._fragments_by_id,
-                                                     range_documents=self._range_documents()))
+                                                     range_documents=self._range_documents(),
+                                                     source_documents={"tu": self._tu_document_id, "znp": self._znp_document_id}))
                 yield requirement, candidates, future
 
         def audit_inputs():
@@ -1911,7 +1912,8 @@ class ZnPFirstAgent:
                     audit_future.result() if audit_future is not None
                     else assess_conflicts(requirement, selected, self.ai,
                                           fragments=self._fragments_by_id,
-                                          range_documents=self._range_documents())
+                                          range_documents=self._range_documents(),
+                                          source_documents={"tu": self._tu_document_id, "znp": self._znp_document_id})
                 )
                 failed_ids = {failure["atom_id"] for failure in audit_failures}
                 audit_failed = audit_failed or bool(audit_failures)

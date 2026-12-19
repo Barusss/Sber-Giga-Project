@@ -278,3 +278,16 @@ def test_sibling_warning_localized_only_with_exact_source_and_retained_on_siblin
     assert blocking_coverage_warnings({**entry, "znp_warnings": [TABLE_REVIEW]}, first) == [TABLE_REVIEW]
     tu.context_sources = [tu.sources[2]]
     assert build_obligations(tu, fragments=fragments)[0].uncertain_scope
+
+
+def test_legacy_quote_provenance_requires_unique_owned_exact_source():
+    from app.requirements.evidence_ranges import unique_quote_range
+    owner, fragments, raw = fixture()
+    quote = "Не допускается отключение."
+    entry = unique_quote_range(owner, "tu", "d", fragments, quote)
+    assert entry.fragment_id == "f" and raw[entry.start_offset:entry.end_offset] == quote
+    assert unique_quote_range(owner, "tu", "other", fragments, quote) is None
+    assert unique_quote_range({**owner, "sources": []}, "tu", "d", fragments, quote) is None
+    fragments["f"]["text"] = quote + " " + quote
+    owner["sources"][0].update(text=fragments["f"]["text"], end_offset=len(fragments["f"]["text"]))
+    assert unique_quote_range(owner, "tu", "d", fragments, quote) is None

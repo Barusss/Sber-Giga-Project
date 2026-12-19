@@ -73,6 +73,31 @@ def make_range(owner, side, document_id, fragments, fragment_id, start, end):
     )
 
 
+def unique_quote_range(owner, side, document_id, fragments, quote):
+    """Resolve a legacy quote only when it occurs once in direct source text."""
+    if not document_id or not isinstance(quote, str) or not quote.strip():
+        return None
+    matches = {}
+    for source in _field(owner, "sources") or ():
+        text = _field(source, "text")
+        start = _field(source, "start_offset")
+        fid = _field(source, "fragment_id")
+        if not isinstance(text, str) or type(start) is not int:
+            continue
+        offset = text.find(quote)
+        while offset >= 0:
+            try:
+                entry = make_range(owner, side, document_id, fragments, fid,
+                                   start + offset, start + offset + len(quote))
+            except ValueError:
+                return None
+            if entry.role != "evidence" or entry.text != quote:
+                return None
+            matches[(fid, entry.start_offset, entry.end_offset)] = entry
+            offset = text.find(quote, offset + 1)
+    return next(iter(matches.values())) if len(matches) == 1 else None
+
+
 def resolve_selection(ids, catalog, owner, side, document_id, fragments):
     """Resolve only registered ranges of the requested side and owner.
 

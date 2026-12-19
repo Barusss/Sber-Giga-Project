@@ -1011,7 +1011,7 @@ def conflict_payload(requirement, batch, *, fragments=None, range_documents=None
 def assess_conflicts(
     requirement: TURequirement, candidates: list[dict[str, Any]], ai: Any,
     *,
-    batch_size: int = 8, fragments=None, range_documents=None,
+    batch_size: int = 8, fragments=None, range_documents=None, source_documents=None,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
     from app.requirements.tools import tool_verify_engineering_params, excitation_mode_opposition
@@ -1211,11 +1211,29 @@ def assess_conflicts(
                         and not excitation_mode_opposition(tu_quote, znp_quote))):
                 uncertain.append(key)
                 continue
+            provenance = {}
+            if not ranges and source_documents:
+                from app.requirements.evidence_ranges import unique_quote_range
+                tu_entry = unique_quote_range(requirement, "tu", source_documents.get("tu"),
+                                              fragments or {}, tu_quote)
+                znp_entry = unique_quote_range(candidate, "znp", source_documents.get("znp"),
+                                               fragments or {}, znp_quote)
+                if tu_entry:
+                    provenance.update(tu_fragment_id=tu_entry.fragment_id, tu_page=tu_entry.page)
+                if znp_entry:
+                    fragment_id, page = znp_entry.fragment_id, znp_entry.page
+                else:
+                    fragment_id, page = None, None
+                if tu_entry and znp_entry:
+                    provenance["evidence_ranges"] = [public_range(tu_entry), public_range(znp_entry)]
+                else:
+                    provenance["provenance_warning"] = "audit_quote_source_unverified"
             confirmed.append({
                 "atom_id": key, "obligation_id": owner.id, "clause_number": candidate["clause_number"],
                 "fragment_id": fragment_id, "page": page,
                 "tu_quote": tu_quote, "quote": znp_quote,
                 "relation": "conflicts",
+                **provenance,
                 **({"evidence_ranges": [public_range(entry) for entry in ranges],
                     "tu_fragment_id": ranges[0].fragment_id, "tu_page": ranges[0].page}
                    if ranges else {}),
