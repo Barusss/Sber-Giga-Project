@@ -150,3 +150,21 @@ fixture/scorer consistency, never model accuracy. `numeric_verifier_diagnostics`
 reports disagreement between the actual verifier and expected numerical
 relation; such disagreement is not a successful numerical check even if the
 call syntax and scope were correct. Production verification is unchanged.
+
+### Scoped physical-unit verification
+
+The numerical verifier now compares compatible dimensions (voltage, active
+and apparent power separately, pressure, length, time, frequency, mass flow,
+Celsius/Fahrenheit) using exact rational conversion of parsed values. Scope
+and explicit equipment identifiers must agree before cross-unit comparisons
+are credited. Explicitly restricted operating ranges that cannot cover a
+required range are mismatches; a different range without clear semantics
+remains unknown. Scalar bounds and supported intervals use converted units.
+Mixed-unit interval endpoints, ambiguous table structures, and conditions
+that cannot be resolved remain conservative. Numeric agreement alone is not
+proof that the engineering obligation is satisfied.
+
+The expanded reference run must produce 24/24 numerical verification
+agreements (8 matches, 8 mismatches, 8 unknowns). The JSON gold corpus is
+unchanged. This is a deterministic regression target, not a live model
+accuracy estimate or independent validation of engineering documents.

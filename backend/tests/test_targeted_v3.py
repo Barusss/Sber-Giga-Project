@@ -29,7 +29,10 @@ def test_complete_corpus_and_split_balance():
     assert result["tool_calling"]["correct_percent"] == 100
     assert result["tool_calling"]["expected_calls"] == 132
     assert result["latency"]["count"] == 200
-    assert result["numeric_verifier_diagnostics"]["checked"] == 24
+    numeric = result["numeric_verifier_diagnostics"]
+    assert numeric["checked"] == numeric["agreed"] == 24
+    assert numeric["status_counts"] == {"match": 8, "mismatch": 8, "unknown": 8}
+    assert not numeric["disagreements"]
     assert sum(c["total"] for c in result["breakdowns"]["category"].values()) == 200
 
 
