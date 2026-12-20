@@ -544,7 +544,12 @@ def targeted_recovery_calls(packet, dispatcher, outputs, remaining):
 
 
 def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
-    """Use one selection round, then finalize only the disclosed candidates."""
+    system, packet, selected = prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims)
+    return ai.complete_json(system_prompt=system, user_prompt=json.dumps(packet, ensure_ascii=False)), selected
+
+
+def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims):
+    """Select evidence in the scope of one requirement before any shared finalization."""
     from app.ai.deepseek import DeepSeekResponseError
     from app.core.config import settings
     from app.requirements.checkpoints import estimate_reservation
@@ -572,11 +577,12 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     elif estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS) > config.requirements_grouped_context_tokens:
         skip_reason = "context_budget"
     if skip_reason:
-        full = json.dumps(build_packet(ranked), ensure_ascii=False)
+        packet = build_packet(ranked)
+        full = json.dumps(packet, ensure_ascii=False)
         if estimate_reservation(prompt, full, config=config) > config.requirements_grouped_context_tokens:
             raise DeepSeekResponseError("Targeted direct finalization exceeds context budget (truncated).")
         diagnostics.record("targeted.tools.skipped", reason=skip_reason)
-        return ai.complete_json(system_prompt=prompt, user_prompt=full), ranked
+        return prompt, packet, ranked
     first = validate_targeted_selection(ai.complete_tool_selection(
         system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS))
     outputs = []
@@ -597,7 +603,8 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
         k: ([{"atom_id": c["atom_id"]} for c in v] if k == "candidates" else v)
         for k, v in output["result"].items() if k not in ("text", "context_sources")
     }} for output in outputs if not output.get("skipped")]
-    final = json.dumps({**build_packet(selected), "tool_results": summary}, ensure_ascii=False)
+    packet = {**build_packet(selected), "tool_results": summary}
+    final = json.dumps(packet, ensure_ascii=False)
     final_prompt = prompt + TARGETED_FINAL_PROMPT
     if (len(json.dumps(summary, ensure_ascii=False).encode()) > MAX_TOOL_BYTES
             or estimate_reservation(final_prompt, final, config=config) > config.requirements_grouped_context_tokens):
@@ -614,4 +621,4 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
             "search_claim_evidence", "get_candidate_context", "verify_params"} else "unknown",
             origin=output["origin"], reason=output.get("reason"),
             skipped=bool(output.get("skipped")), success="error" not in result, error=result.get("error"))
-    return ai.complete_json(system_prompt=final_prompt, user_prompt=final), selected
+    return final_prompt, packet, selected

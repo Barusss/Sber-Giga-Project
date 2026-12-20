@@ -403,21 +403,90 @@ class ZnPFirstAgent:
                 self.ai, self._targeted_prompt(),
                 lambda rows: self._targeted_payload(requirement, rows, znp_by_id),
                 candidates, znp_by_id, claims)
-            if isinstance(reply, dict):
-                allowed = {(oid, row["clause_id"]) for row in selected for oid in row["obligation_ids"]}
-                for field in ("links", "no_links"):
-                    if isinstance(reply.get(field), list):
-                        reply[field] = [row for row in reply[field] if isinstance(row, dict)
-                                        and isinstance(row.get("obligation_id"), str)
-                                        and isinstance(row.get("atom_id"), str)
-                                        and (row["obligation_id"], row["atom_id"]) in allowed]
-                reply.setdefault("no_links", [])
-            return self._resolve_targeted_ranges(requirement, selected, znp_by_id, reply)
+            return self._selected_targeted_reply(requirement, selected, znp_by_id, reply)
         reply = self.ai.complete_json(
             system_prompt=self._targeted_prompt(),
             user_prompt=json.dumps(self._targeted_payload(requirement, candidates, znp_by_id), ensure_ascii=False),
         )
         return self._resolve_targeted_ranges(requirement, candidates, znp_by_id, reply)
+
+    def _selected_targeted_reply(self, requirement, selected, znp_by_id, reply):
+        if isinstance(reply, dict):
+            allowed = {(oid, row["clause_id"]) for row in selected for oid in row["obligation_ids"]}
+            for field in ("links", "no_links"):
+                if isinstance(reply.get(field), list):
+                    reply[field] = [row for row in reply[field] if isinstance(row, dict)
+                                    and isinstance(row.get("obligation_id"), str)
+                                    and isinstance(row.get("atom_id"), str)
+                                    and (row["obligation_id"], row["atom_id"]) in allowed]
+            reply.setdefault("no_links", [])
+        return self._resolve_targeted_ranges(requirement, selected, znp_by_id, reply)
+
+    def _shared_targeted(self, prepared, points, atoms):
+        """Share only the final round. Keep the dispatcher and ranges local to each job."""
+        plans = {}
+        for req, _, target in prepared:
+            if target and target[0]:
+                for index, batch in enumerate(self._targeted_batches(target[0])):
+                    plans[f"{req.id}:targeted:{index}"] = (req, batch)
+        frequency = Counter(row["clause_id"] for _, batch in plans.values() for row in batch)
+        related = defaultdict(dict)
+        for key, (req, batch) in plans.items():
+            anchor = max((r["clause_id"] for r in batch), key=frequency.get)
+            related[anchor][key] = (req, batch)
+        results = {}
+        # Finish bounded waves before spending more of the phase budget on selection.
+        for group in related.values():
+            keys = list(group)
+            for start in range(0, len(keys), 6):
+                wave = {k: group[k] for k in keys[start:start + 6]}
+                if len({req.id for req, _ in wave.values()}) > 1:
+                    results.update(self._targeted_wave(wave, points, atoms))
+        return results
+
+    def _targeted_wave(self, plans, points, atoms):
+        from app.requirements.matching_tools import prepare_targeted
+        from app.requirements.stage_batching import related_targeted_jobs, stage_batches, batch_prompt
+        from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT
+
+        jobs, scopes, results = defaultdict(list), {}, {}
+        for key, (req, batch) in plans.items():
+            try:
+                system, packet, selected = prepare_targeted(
+                    self.ai, self._targeted_prompt(),
+                    lambda rows: self._targeted_payload(req, rows, atoms), batch, atoms,
+                    {o.id: o.text for o in build_obligations(req)})
+            except (LLMCallLimitExceeded, DeepSeekResponseError) as exc:
+                if isinstance(exc, DeepSeekResponseError) and "truncated" in str(exc).casefold():
+                    continue  # retain adaptive splitting for oversized selections
+                results[key] = (batch, None)
+                continue
+            scopes[key] = selected
+            jobs[system].append(StageJob(key, req, packet,
+                100 + 180 * sum(len(r["obligation_ids"]) for r in selected)))
+        for system, pending in jobs.items():
+            prompt = batch_prompt(system) + ID_PROMPT + POOL_PROMPT
+            for related in related_targeted_jobs(pending):
+                for group, fits in stage_batches("targeted", related, points, prompt,
+                        compact_format=True, config=getattr(self.ai, "config", None)):
+                    if fits and len(group) > 1:
+                        replies = run_stage_jobs("targeted", group, points, system, self.ai,
+                                                 self.parallelism, compact_format=True)
+                    else:
+                        # The unwrapped packet already passed the single-job budget.
+                        job, = group
+                        try:
+                            replies = {job.id: self.ai.complete_json(
+                                system_prompt=system, user_prompt=json.dumps(job.payload, ensure_ascii=False))}
+                        except (LLMCallLimitExceeded, DeepSeekResponseError) as exc:
+                            if "truncated" in str(exc).casefold():
+                                continue  # let the adaptive path split this job only
+                            replies = {}
+                    for job in group:
+                        selected = scopes[job.id]
+                        results[job.id] = (selected, self._selected_targeted_reply(
+                            job.requirement, selected, atoms, replies.get(job.id)))
+        return results
 
     @staticmethod
     def _targeted_pair_results(batch, answer):
@@ -1423,28 +1492,46 @@ class ZnPFirstAgent:
                 prepared.append((requirement, initial, target))
             replies = run_stage_jobs("targeted", jobs, points, self._targeted_prompt(),
                                      self.ai, self.parallelism, compact_format=self.compact_format)
+            shared = (self._shared_targeted(prepared, points, znp_by_id)
+                      if self.use_targeted_tools and self.compact_format else {})
             for requirement, initial, target in prepared:
                 future = None
-                if target and target[0] and self.use_targeted_tools:
+                if target and target[0] and self.use_targeted_tools and not shared:
                     future = Future()
                     future.set_result(self._judge_targeted_adaptive(requirement, target[0], znp_by_id))
                 elif target and target[0]:
                     answers, checked, failed = [], set(), set()
                     groups = self._targeted_batches(target[0])
+                    truncated = requests = 0
                     for index, selected in enumerate(groups):
+                        key = f"{requirement.id}:targeted:{index}"
+                        if self.use_targeted_tools and key not in shared:
+                            result = self._judge_targeted_adaptive(requirement, selected, znp_by_id)
+                            answers.extend(result["answers"])
+                            checked.update(result["checked_ids"])
+                            failed.update(result["failed_ids"])
+                            requests += result["requests"]
+                            truncated += result["truncated"]
+                            continue
+                        requests += 1
+                        if self.use_targeted_tools:
+                            selected, reply = shared[key]
+                        else:
+                            reply = self._resolve_targeted_ranges(
+                                requirement, selected, znp_by_id, replies.get(key))
                         ids = {row["clause_id"] for row in selected}
-                        reply = self._resolve_targeted_ranges(
-                            requirement, selected, znp_by_id,
-                            replies.get(f"{requirement.id}:targeted:{index}"))
                         if isinstance(reply, dict) and isinstance(reply.get("links"), list):
                             answers.append((selected, reply))
-                            checked.update(ids)
+                            if self.use_targeted_tools:
+                                checked.update(aid for _, aid in self._targeted_pair_results(selected, reply))
+                            else:
+                                checked.update(ids)
                         else:
                             failed.update(ids)
                     future = Future()
                     future.set_result({
                         "answers": answers, "checked_ids": checked, "failed_ids": failed,
-                        "requests": len(groups), "truncated": 0,
+                        "requests": requests, "truncated": truncated,
                         "invalid_response": bool(failed), "limit_reached": bool(failed) and
                         bool(getattr(self.ai, "exhausted", False) or
                              (hasattr(self.ai, "phase_exhausted") and self.ai.phase_exhausted("targeted"))),

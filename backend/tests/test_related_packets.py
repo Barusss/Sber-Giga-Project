@@ -32,3 +32,67 @@ def test_compact_sources_keep_distinct_metadata_and_inline_unique_text():
     assert [expand_text(j["data"], data["text_pool"]) for j in data["stage_jobs"]] == [
         j.payload for j in jobs]
     assert len(packed.encode()) < len(plain.encode())
+
+
+def test_tool_finalization_shares_znp_without_cross_claim_decisions():
+    import json
+    from app.ai.embeddings import EmbeddingService
+    from app.requirements.coverage import build_obligations
+    from app.requirements.stage_batching import PointContext
+    from app.requirements.znp_first import ZnPFirstAgent
+    from test_znp_first import atom, requirement
+    from test_compact_payload import expand_records
+
+    reqs = [requirement("Предусмотреть насос."), requirement("Предусмотреть датчик.")]
+    reqs[1].id = "tu-2"
+    source = atom(1, "Предусмотреть насос и датчик с необходимой арматурой.")
+    claims = [build_obligations(r)[0].id for r in reqs]
+    prepared = [(r, None, ([{"clause_id": source.id, "obligation_ids": [oid]}], 1))
+                for r, oid in zip(reqs, claims)]
+
+    class AI:
+        calls = 0
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            self.calls += 1
+            payload = expand_records(json.loads(user_prompt))
+            jobs = payload["stage_jobs"]
+            assert len(jobs) == 2
+            assert user_prompt.count(source.text) == 1
+            pairs = [{"atom_id": j["data"]["znp_candidates"][0]["atom_id"],
+                      "obligation_id": j["data"]["obligations"][0]["id"]} for j in jobs]
+            return {"results": [{"job_id": j["job_id"], "response": {
+                "links": [pairs[1-i]], "no_links": pairs}} for i, j in enumerate(jobs)]}
+
+    ai = AI()
+    agent = ZnPFirstAgent(ai_client=ai, embedder=EmbeddingService(enabled=False),
+                          batch_stages=True, compact_format=True, use_targeted_tools=True)
+    results = agent._shared_targeted(prepared, PointContext(reqs), {source.id: source})
+    assert ai.calls == 1
+    for r, claim in zip(reqs, claims):
+        rows, reply = results[f"{r.id}:targeted:0"]
+        assert reply["links"] == []
+        assert reply["no_links"] == [{"atom_id": source.id, "obligation_id": claim}]
+
+
+def test_targeted_retry_contains_only_missing_job():
+    import json
+    from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
+    from test_znp_first import requirement
+
+    req = requirement()
+    jobs = [StageJob(str(i), req, {"znp_candidates": [{"atom_id": "shared"}],
+            "ordinal": i}, 180) for i in range(2)]
+
+    class AI:
+        calls = []
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            rows = json.loads(user_prompt)["stage_jobs"]
+            self.calls.append([j["data"]["ordinal"] for j in rows])
+            return {"results": [{"job_id": rows[0]["job_id"], "response": {"links": []}}]}
+
+    ai = AI()
+    replies = run_stage_jobs("targeted", jobs, PointContext([req]), "", ai, compact_format=True)
+    assert ai.calls == [[0, 1], [1]]
+    assert replies == {"0": {"links": []}, "1": {"links": []}}
