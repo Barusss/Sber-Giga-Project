@@ -249,19 +249,34 @@ def complete_matching(ai, prompt, encoded):
 
 
 def _claim_tool(name, description, *, atom=False):
-    properties = {"claim_id": {"type": "string"}}
+    properties = {"claim_id": {"type": "string", "description": "ID проверяемого условия (claim_id или obligation_id из пакета)"}}
     if atom:
-        properties["atom_id"] = {"type": "string"}
+        properties["atom_id"] = {"type": "string", "description": "ID первоначального кандидата, связанного с этим условием"}
     return {"type": "function", "function": {"name": name, "description": description,
         "parameters": {"type": "object", "properties": properties,
                        "required": list(properties), "additionalProperties": False}}}
 
 
 TARGETED_TOOLS = [
-    _claim_tool("search_claim_evidence", "Получить до трех следующих кандидатов для неподтвержденного условия."),
-    _claim_tool("get_candidate_context", "Прочитать контекст уже переданного кандидата.", atom=True),
-    _claim_tool("verify_params", "Проверить числовые параметры условия и переданного кандидата.", atom=True),
+    _claim_tool("search_claim_evidence", "Получить до трёх новых кандидатов для условия. Выбирай, если текущие кандидаты не содержат достаточного доказательства и есть ещё кандидаты. Не читает уже показанные атомы."),
+    _claim_tool("get_candidate_context", "Прочитать полный текст и контекст конкретного первоначального кандидата. Только если этот кандидат потенциально релевантен, но его текст или область действия неясны. Не используй для нерелевантных примечаний или поиска новых кандидатов.", atom=True),
+    _claim_tool("verify_params", "Сравнить числовые параметры и единицы конкретной первоначальной пары. Только для релевантного объекта при неоднозначных числах; не заменяет проверку объекта, смысла или поиск.", atom=True),
 ]
+
+    
+TARGETED_SELECTION_PROMPT = """
+Это один раунд выбора функций (не более 12 вызовов). Сначала определи,
+есть ли в текущих кандидатах достаточное доказательство для каждого условия.
+Если нет подходящего кандидата и more_candidate_claim_ids содержит ID условия,
+выбери search_claim_evidence для этого claim_id; чтение контекста нерелевантных
+строк новых доказательств не даст. Не запрашивай поиск, если доказательство уже
+достаточно. get_candidate_context нужен только для потенциально релевантного
+кандидата с неясным текстом или областью действия. verify_params нужен для
+неоднозначной числовой пары; совпадение числа не доказывает совпадение объекта.
+Не вызывай функции для заведомо нерелевантных кандидатов, не дублируй пары.
+Если всё ясно, сразу верни итоговый JSON. Для функций с atom_id используй только
+первоначальные пары: нельзя обратиться к ещё не раскрытому ID в этом раунде.
+"""
 
 
 class TargetedTools:
@@ -271,6 +286,10 @@ class TargetedTools:
         self.selected = {(oid, row["clause_id"]) for row in initial for oid in row["obligation_ids"]}
         self.initial = self.selected.copy()
         self.calls = set()
+
+    def more_candidate_claim_ids(self):
+        return sorted({oid for row in self.ranked for oid in row["obligation_ids"]
+                       if (oid, row["clause_id"]) not in self.selected})
 
     def selected_rows(self):
         return [{**row, "obligation_ids": ids} for row in self.ranked
@@ -335,11 +354,9 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
             initial.append({**row, "obligation_ids": ids})
     dispatcher = TargetedTools(ranked, atoms, claims, initial)
     config = getattr(ai, "config", settings)
-    base = json.dumps(build_packet(initial), ensure_ascii=False)
-    selection = prompt + SELECTION_PROMPT + (
-        "\\nЕсли для любого условия недостаточно доказательств, вызови search_claim_evidence для его claim_id "
-        "(это obligation_id). Положения вне первоначального набора доступны только через инструмент. "
-        "Не возвращай непроверенные пары.")
+    base_packet = {**build_packet(initial), "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
+    base = json.dumps(base_packet, ensure_ascii=False)
+    selection = prompt + TARGETED_SELECTION_PROMPT
     if (len(dispatcher.selected) == sum(len(r["obligation_ids"]) for r in ranked)
             or estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS)
             > config.requirements_grouped_context_tokens):

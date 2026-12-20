@@ -8,15 +8,13 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TargetedTools
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TargetedTools
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
 DATASET = Path(__file__).parent / "data" / "targeted_v2.json"
 PROMPT = (
-    "Сопоставь техническое условие и кандидатов. Используй инструменты, если "
-    "нужно получить недостающие доказательства или проверить числа. "
-    "Вызовы выполняются одним пакетом, atom_id только из первоначального списка. "
+    "Сопоставь техническое условие и кандидатов. "
     "Ответ строго JSON: relation (supports, conflicts, partial, needs_review, no_link), "
     "atom_id и quote (дословная цитата кандидата; пустая строка и null atom_id для no_link/needs_review)."
 )
@@ -44,8 +42,10 @@ def fixture(case):
         preview = atoms[key].text
         if key == aid and category in {"context", "objects", "numeric"}:
             preview = case["visible"]
-        visible.append({"atom_id": key, "text": preview})
-    return dispatcher, {"claim_id": oid, "claim": case["claim"], "candidates": visible}, literal
+        visible.append({"atom_id": key, "text": preview,
+                        "text_kind": "preview_only" if preview != atoms[key].text else "source"})
+    return dispatcher, {"claim_id": oid, "claim": case["claim"], "candidates": visible,
+                        "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}, literal
 
 
 def _signature(name, arguments):
@@ -71,7 +71,7 @@ def score_answer(case, literal, packet, reports, answer):
     quote = answer["quote"]
     if not isinstance(quote, str) or quote.strip() != literal.strip():
         return False
-    disclosed = {row["atom_id"]: row["text"] for row in packet["candidates"]}
+    disclosed = {row["atom_id"]: row["text"] for row in packet["candidates"] if row.get("text_kind") != "preview_only"}
     for report in reports:
         if not report.get("success"):
             continue
@@ -105,7 +105,7 @@ def run_case(case, client=None, *, tools_enabled=True):
             calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(case["acceptable_calls"])]
             first = {"tool_calls": calls} if calls else {"content": json.dumps(_gold(case, literal))}
         else:
-            first = client.complete_tool_selection(system_prompt=PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
+            first = client.complete_tool_selection(system_prompt=PROMPT + TARGETED_SELECTION_PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
         calls = first.get("tool_calls", [])
         batch = validate_tool_calls(calls)
         requested = batch.requested

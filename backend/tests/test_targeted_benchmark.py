@@ -67,3 +67,16 @@ def test_common_and_strict_success_are_separate():
     result = run_case(case, Client())
     assert result["task_success"]
     assert not result["strict_task_success"]
+
+
+def test_tool_selection_prompt_exposes_available_claims_not_hidden_evidence():
+    from app.requirements.matching_tools import TARGETED_SELECTION_PROMPT
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "search")
+    class Client:
+        def complete_tool_selection(self, **kw):
+            packet = json.loads(kw["user_prompt"])
+            assert packet["more_candidate_claim_ids"] == [case["claim_id"]]
+            assert case["atom_id"] not in [row["atom_id"] for row in packet["candidates"]]
+            assert TARGETED_SELECTION_PROMPT in kw["system_prompt"]
+            return {"content": json.dumps({"relation": "no_link", "atom_id": None, "quote": ""})}
+    assert not run_case(case, Client())["task_success"]
