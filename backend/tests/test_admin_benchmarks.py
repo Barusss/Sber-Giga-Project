@@ -36,3 +36,24 @@ def test_benchmark_routes_require_admin_and_compare(client, monkeypatch):
     assert client.post(url, headers=headers, json=a).status_code == 405
     monkeypatch.setattr(settings, "admin_enabled", False)
     assert client.get(url, headers=headers).status_code == 404
+
+
+def test_expanded_report_storage_and_version_isolation(client, monkeypatch):
+    from app.benchmarks.targeted import EXPANDED_DATASET
+
+    monkeypatch.setattr(settings, "admin_enabled", True)
+    monkeypatch.setattr(settings, "admin_token", SecretStr("bench-secret"))
+    headers = {"X-Admin-Token": "bench-secret"}
+    url = "/api/v1/admin/benchmarks"
+    old = run_targeted(split="development")
+    new = run_targeted(split="development", dataset_path=EXPANDED_DATASET)
+    for report in (old, new):
+        report.update(run_id=str(uuid4()), git_sha="a"*40)
+        with closing(app.dependency_overrides[get_db]()) as sessions:
+            save_run(next(sessions), report)
+    detail = client.get(url+"/"+new["run_id"], headers=headers).json()
+    assert len(detail["cases"]) == 40
+    assert detail["schema_version"] == 4
+    comparison = client.get(url+"/compare", headers=headers,
+                            params={"baseline": old["run_id"], "candidate": new["run_id"]}).json()
+    assert not comparison["compatible"]

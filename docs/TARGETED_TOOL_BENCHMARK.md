@@ -113,3 +113,40 @@ recorded in `native_skipped_calls` and `native_skipped_reasons`. They do not
 consume local recovery dispatch slots. Scripted reference mode still checks
 the unchanged reference tool policy without this filter. No gold labels guide
 routing and no automatic calls count as successful native selections.
+
+## Expanded synthetic corpus (targeted-v3, metric schema 4)
+
+The original 40 cases remain the default and are unchanged. The expanded
+JSON corpus contains 200 independently authored/reworked synthetic tasks in
+50 families (42 derived from the supplied expansion, 8 numeric families).
+Family-disjoint development/evaluation splits contain 40/160 tasks. Of
+these 24/92 require tools and 16/68 require no calls. All three native tools,
+multi-tool cases and alternate evidence paths are covered. No PDF/DOCX is
+generated or required for this isolated dispatcher benchmark.
+
+Each case specifies literal sources, initial visibility, valid alternative
+answers and complete acceptable call plans, and the rationale. Alternative
+plans have equal budgets; scoring chooses one best-matching plan after
+execution. Duplicate/unnecessary calls never earn extra credit, and
+orchestrator calls never count as native model calls. The answer must match
+a gold relation and evidence ID, contain the required literal span in a
+disclosed source, and disclose the required source even for a null answer.
+The corpus is structurally validated through the actual dispatcher before
+a run. The synthetic labels are not independently engineer-certified.
+
+From backend/ (no paid requests):
+```bash
+python -m app.benchmark_execution.targeted_cli --dataset app/benchmarks/data/targeted_v3.json --split all --out /tmp/targeted-expanded-reference.json --git-sha FULL_COMMIT_SHA
+```
+
+For a paid evaluation add `--live` and use `--split evaluation`; use a
+separate output/checkpoint for `--without-tools` and optionally `--persist`.
+Start with the development split. The full evaluation with tools runs up
+to 320 logical model requests (plus possible HTTP retries); the no-tools
+baseline uses 160. Do not mix the old/new metric schemas or local/live
+latencies. Report p50/p95, Task Success, native Tool Calling, strict success,
+and separate assisted metrics. The scripted reference only establishes
+fixture/scorer consistency, never model accuracy. `numeric_verifier_diagnostics`
+reports disagreement between the actual verifier and expected numerical
+relation; such disagreement is not a successful numerical check even if the
+call syntax and scope were correct. Production verification is unchanged.

@@ -286,6 +286,9 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     if data["version"] not in (2, 3) or data["contract"] != "targeted":
         raise ValueError("unsupported targeted dataset")
     expanded = data["version"] == 3
+    if expanded:
+        from .targeted_corpus import validate_corpus
+        validate_corpus(data)
     cases = [c for c in data["cases"] if split == "all" or c["split"] == split]
     if not cases:
         raise ValueError("empty split")
@@ -319,7 +322,21 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
                "native_skipped_calls", "orchestrator_calls", "orchestrator_valid_calls", "orchestrator_matching_calls")}
     passed = sum(r["task_success"] for r in results)
     strict_passed = sum(r["strict_task_success"] is True for r in results)
-    return {**metadata, "strict_task_success": ({"total": len(results), "passed": strict_passed, "percent": _percent(strict_passed, len(results))} if tools_enabled else None), "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
+    supplemental = {}
+    if expanded:
+        from .targeted_corpus import numerical_diagnostics
+        supplemental["numeric_verifier_diagnostics"] = numerical_diagnostics(results)
+        supplemental["breakdowns"] = {}
+        for field in ("domain", "category"):
+            groups = {}
+            for row in results:
+                counts = groups.setdefault(row[field], {"total": 0, "passed": 0})
+                counts["total"] += 1
+                counts["passed"] += int(row["task_success"])
+            supplemental["breakdowns"][field] = {
+                name: {**counts, "percent": _percent(counts["passed"], counts["total"])}
+                for name, counts in groups.items()}
+    return {**metadata, **supplemental, "strict_task_success": ({"total": len(results), "passed": strict_passed, "percent": _percent(strict_passed, len(results))} if tools_enabled else None), "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
                                                          "percent": _percent(passed, len(results))},
             "selection_outcomes": dict(Counter(r["selection_status"] for r in results)),
             "native_skipped_reasons": dict(Counter(report["reason"] for r in results
