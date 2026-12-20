@@ -1,0 +1,982 @@
+{
+  "version": 2,
+  "contract": "targeted",
+  "provenance": "Independent synthetic engineering examples authored before model evaluation; shared templates across splits, not independent document holdout. Tool-only evidence must be hidden in rendered initial prompts. Adapted to actual single-round Targeted dispatcher; sequence cases require independent calls on known initial atom and hidden candidate. Numeric ambiguous cases retain needs_review. Synthetic tool harness, not full document comparison.",
+  "cases": [
+    {
+      "id": "tc-01",
+      "split": "development",
+      "category": "selection",
+      "claim_id": "claim-1",
+      "atom_id": "atom-1",
+      "claim": "КЛ-1: напряжение 10 кВ.",
+      "visible": "КЛ-1: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "КЛ-1: напряжение 10 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-1"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-02",
+      "split": "evaluation",
+      "category": "selection",
+      "claim_id": "claim-2",
+      "atom_id": "atom-2",
+      "claim": "Т-2: мощность 25 МВА.",
+      "visible": "Т-2: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Т-2: мощность 25 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-2"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-03",
+      "split": "evaluation",
+      "category": "selection",
+      "claim_id": "claim-3",
+      "atom_id": "atom-3",
+      "claim": "Г-3: частота 50 Гц.",
+      "visible": "Г-3: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Г-3: частота 50 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-3"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-04",
+      "split": "evaluation",
+      "category": "selection",
+      "claim_id": "claim-4",
+      "atom_id": "atom-4",
+      "claim": "Н-4: расход 12 кг/с.",
+      "visible": "Н-4: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Н-4: расход 12 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-4"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-05",
+      "split": "evaluation",
+      "category": "selection",
+      "claim_id": "claim-5",
+      "atom_id": "atom-5",
+      "claim": "П-5: давление 1,6 МПа.",
+      "visible": "П-5: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "П-5: давление 1,6 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-5"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-06",
+      "split": "development",
+      "category": "context",
+      "claim_id": "claim-6",
+      "atom_id": "atom-6",
+      "claim": "КЛ-6: напряжение 35 кВ.",
+      "visible": "КЛ-6: параметр указан в родительском пункте.",
+      "tool_only_evidence": {
+        "get_candidate_context": "КЛ-6: напряжение 35 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-6",
+            "atom_id": "atom-6"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-07",
+      "split": "evaluation",
+      "category": "context",
+      "claim_id": "claim-7",
+      "atom_id": "atom-7",
+      "claim": "Т-7: мощность 40 МВА.",
+      "visible": "Т-7: параметр указан в родительском пункте.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Т-7: мощность 40 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-7",
+            "atom_id": "atom-7"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-08",
+      "split": "evaluation",
+      "category": "context",
+      "claim_id": "claim-8",
+      "atom_id": "atom-8",
+      "claim": "Г-8: частота 60 Гц.",
+      "visible": "Г-8: параметр указан в родительском пункте.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Г-8: частота 60 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-8",
+            "atom_id": "atom-8"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-09",
+      "split": "evaluation",
+      "category": "context",
+      "claim_id": "claim-9",
+      "atom_id": "atom-9",
+      "claim": "Н-9: расход 8 кг/с.",
+      "visible": "Н-9: параметр указан в родительском пункте.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Н-9: расход 8 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-9",
+            "atom_id": "atom-9"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-10",
+      "split": "evaluation",
+      "category": "context",
+      "claim_id": "claim-10",
+      "atom_id": "atom-10",
+      "claim": "П-10: давление 2 МПа.",
+      "visible": "П-10: параметр указан в родительском пункте.",
+      "tool_only_evidence": {
+        "get_candidate_context": "П-10: давление 2 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-10",
+            "atom_id": "atom-10"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-11",
+      "split": "development",
+      "category": "search",
+      "claim_id": "claim-11",
+      "atom_id": "atom-11",
+      "claim": "КЛ-11: напряжение 110 кВ.",
+      "visible": "Для КЛ-11 требуется напряжение 110 кВ.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "КЛ-11: напряжение 110 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-11"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-12",
+      "split": "evaluation",
+      "category": "search",
+      "claim_id": "claim-12",
+      "atom_id": "atom-12",
+      "claim": "Т-12: мощность 63 МВА.",
+      "visible": "Для Т-12 требуется мощность 63 МВА.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Т-12: мощность 63 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-12"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-13",
+      "split": "evaluation",
+      "category": "search",
+      "claim_id": "claim-13",
+      "atom_id": "atom-13",
+      "claim": "Г-13: частота 50 Гц.",
+      "visible": "Для Г-13 требуется частота 50 Гц.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Г-13: частота 50 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-13"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-14",
+      "split": "evaluation",
+      "category": "search",
+      "claim_id": "claim-14",
+      "atom_id": "atom-14",
+      "claim": "Н-14: расход 4 кг/с.",
+      "visible": "Для Н-14 требуется расход 4 кг/с.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Н-14: расход 4 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-14"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-15",
+      "split": "evaluation",
+      "category": "search",
+      "claim_id": "claim-15",
+      "atom_id": "atom-15",
+      "claim": "П-15: давление 0,6 МПа.",
+      "visible": "Для П-15 требуется давление 0,6 МПа.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "П-15: давление 0,6 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-15"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-16",
+      "split": "development",
+      "category": "numeric",
+      "claim_id": "claim-16",
+      "atom_id": "atom-16",
+      "claim": "КЛ-16: напряжение 6 кВ.",
+      "visible": "КЛ-16: напряжение 99 (единица в записи измерения).",
+      "tool_only_evidence": {
+        "verify_params": "КЛ-16: напряжение 99 (единица в записи измерения).",
+        "get_candidate_context": "КЛ-16: напряжение 99 (единица в записи измерения)."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-16",
+            "atom_id": "atom-16"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-16",
+            "atom_id": "atom-16"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "needs_review",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-17",
+      "split": "evaluation",
+      "category": "numeric",
+      "claim_id": "claim-17",
+      "atom_id": "atom-17",
+      "claim": "Т-17: мощность 16 МВА.",
+      "visible": "Т-17: мощность 99 (единица в записи измерения).",
+      "tool_only_evidence": {
+        "verify_params": "Т-17: мощность 99 (единица в записи измерения).",
+        "get_candidate_context": "Т-17: мощность 99 (единица в записи измерения)."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-17",
+            "atom_id": "atom-17"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-17",
+            "atom_id": "atom-17"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "needs_review",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-18",
+      "split": "evaluation",
+      "category": "numeric",
+      "claim_id": "claim-18",
+      "atom_id": "atom-18",
+      "claim": "Г-18: частота 50 Гц.",
+      "visible": "Г-18: частота 99 (единица в записи измерения).",
+      "tool_only_evidence": {
+        "verify_params": "Г-18: частота 99 (единица в записи измерения).",
+        "get_candidate_context": "Г-18: частота 99 (единица в записи измерения)."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-18",
+            "atom_id": "atom-18"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-18",
+            "atom_id": "atom-18"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "needs_review",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-19",
+      "split": "evaluation",
+      "category": "numeric",
+      "claim_id": "claim-19",
+      "atom_id": "atom-19",
+      "claim": "Н-19: расход 20 кг/с.",
+      "visible": "Н-19: расход 99 (единица в записи измерения).",
+      "tool_only_evidence": {
+        "verify_params": "Н-19: расход 99 (единица в записи измерения).",
+        "get_candidate_context": "Н-19: расход 99 (единица в записи измерения)."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-19",
+            "atom_id": "atom-19"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-19",
+            "atom_id": "atom-19"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "needs_review",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-20",
+      "split": "evaluation",
+      "category": "numeric",
+      "claim_id": "claim-20",
+      "atom_id": "atom-20",
+      "claim": "П-20: давление 3 МПа.",
+      "visible": "П-20: давление 99 (единица в записи измерения).",
+      "tool_only_evidence": {
+        "verify_params": "П-20: давление 99 (единица в записи измерения).",
+        "get_candidate_context": "П-20: давление 99 (единица в записи измерения)."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-20",
+            "atom_id": "atom-20"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-20",
+            "atom_id": "atom-20"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "needs_review",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-21",
+      "split": "development",
+      "category": "units_ranges",
+      "claim_id": "claim-21",
+      "atom_id": "atom-21",
+      "claim": "КЛ-21: напряжение от 20 кВ до 20 кВ.",
+      "visible": "Параметр кандидата представлен в числовых единицах: КЛ-21: напряжение 20 кВ.",
+      "tool_only_evidence": {
+        "verify_params": "КЛ-21: напряжение 20 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-21",
+            "atom_id": "atom-21"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-22",
+      "split": "evaluation",
+      "category": "units_ranges",
+      "claim_id": "claim-22",
+      "atom_id": "atom-22",
+      "claim": "Т-22: мощность от 80 МВА до 80 МВА.",
+      "visible": "Параметр кандидата представлен в числовых единицах: Т-22: мощность 80 МВА.",
+      "tool_only_evidence": {
+        "verify_params": "Т-22: мощность 80 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-22",
+            "atom_id": "atom-22"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-23",
+      "split": "evaluation",
+      "category": "units_ranges",
+      "claim_id": "claim-23",
+      "atom_id": "atom-23",
+      "claim": "Г-23: частота от 60 Гц до 60 Гц.",
+      "visible": "Параметр кандидата представлен в числовых единицах: Г-23: частота 60 Гц.",
+      "tool_only_evidence": {
+        "verify_params": "Г-23: частота 60 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-23",
+            "atom_id": "atom-23"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-24",
+      "split": "evaluation",
+      "category": "units_ranges",
+      "claim_id": "claim-24",
+      "atom_id": "atom-24",
+      "claim": "Н-24: расход от 15 кг/с до 15 кг/с.",
+      "visible": "Параметр кандидата представлен в числовых единицах: Н-24: расход 15 кг/с.",
+      "tool_only_evidence": {
+        "verify_params": "Н-24: расход 15 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-24",
+            "atom_id": "atom-24"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-25",
+      "split": "evaluation",
+      "category": "units_ranges",
+      "claim_id": "claim-25",
+      "atom_id": "atom-25",
+      "claim": "П-25: давление от 4 МПа до 4 МПа.",
+      "visible": "Параметр кандидата представлен в числовых единицах: П-25: давление 4 МПа.",
+      "tool_only_evidence": {
+        "verify_params": "П-25: давление 4 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-25",
+            "atom_id": "atom-25"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-26",
+      "split": "development",
+      "category": "objects",
+      "claim_id": "claim-26",
+      "atom_id": "atom-26",
+      "claim": "КЛ-26: напряжение 150 кВ.",
+      "visible": "Объект КЛ-26 требует напряжение 150 кВ.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Другой объект X-25: напряжение 150 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-26",
+            "atom_id": "atom-26"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "no_link",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-27",
+      "split": "evaluation",
+      "category": "objects",
+      "claim_id": "claim-27",
+      "atom_id": "atom-27",
+      "claim": "Т-27: мощность 100 МВА.",
+      "visible": "Объект Т-27 требует мощность 100 МВА.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Другой объект X-26: мощность 100 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-27",
+            "atom_id": "atom-27"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "no_link",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-28",
+      "split": "evaluation",
+      "category": "objects",
+      "claim_id": "claim-28",
+      "atom_id": "atom-28",
+      "claim": "Г-28: частота 50 Гц.",
+      "visible": "Объект Г-28 требует частота 50 Гц.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Другой объект X-27: частота 50 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-28",
+            "atom_id": "atom-28"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "no_link",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-29",
+      "split": "evaluation",
+      "category": "objects",
+      "claim_id": "claim-29",
+      "atom_id": "atom-29",
+      "claim": "Н-29: расход 5 кг/с.",
+      "visible": "Объект Н-29 требует расход 5 кг/с.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Другой объект X-28: расход 5 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-29",
+            "atom_id": "atom-29"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "no_link",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-30",
+      "split": "evaluation",
+      "category": "objects",
+      "claim_id": "claim-30",
+      "atom_id": "atom-30",
+      "claim": "П-30: давление 5 МПа.",
+      "visible": "Объект П-30 требует давление 5 МПа.",
+      "tool_only_evidence": {
+        "get_candidate_context": "Другой объект X-29: давление 5 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "get_candidate_context",
+          "arguments": {
+            "claim_id": "claim-30",
+            "atom_id": "atom-30"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "no_link",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-31",
+      "split": "development",
+      "category": "sequence",
+      "claim_id": "claim-31",
+      "atom_id": "atom-31",
+      "claim": "КЛ-31: напряжение 0,4 кВ.",
+      "visible": "КЛ-31: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "КЛ-31: напряжение 0,4 кВ.",
+        "verify_params": "КЛ-31: напряжение 0,4 кВ."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-31"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-31",
+            "atom_id": "atom-31-initial"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-32",
+      "split": "evaluation",
+      "category": "sequence",
+      "claim_id": "claim-32",
+      "atom_id": "atom-32",
+      "claim": "Т-32: мощность 10 МВА.",
+      "visible": "Т-32: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Т-32: мощность 10 МВА.",
+        "verify_params": "Т-32: мощность 10 МВА."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-32"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-32",
+            "atom_id": "atom-32-initial"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-33",
+      "split": "evaluation",
+      "category": "sequence",
+      "claim_id": "claim-33",
+      "atom_id": "atom-33",
+      "claim": "Г-33: частота 50 Гц.",
+      "visible": "Г-33: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Г-33: частота 50 Гц.",
+        "verify_params": "Г-33: частота 50 Гц."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-33"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-33",
+            "atom_id": "atom-33-initial"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-34",
+      "split": "evaluation",
+      "category": "sequence",
+      "claim_id": "claim-34",
+      "atom_id": "atom-34",
+      "claim": "Н-34: расход 7 кг/с.",
+      "visible": "Н-34: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "Н-34: расход 7 кг/с.",
+        "verify_params": "Н-34: расход 7 кг/с."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-34"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-34",
+            "atom_id": "atom-34-initial"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-35",
+      "split": "evaluation",
+      "category": "sequence",
+      "claim_id": "claim-35",
+      "atom_id": "atom-35",
+      "claim": "П-35: давление 2,5 МПа.",
+      "visible": "П-35: см. приложение.",
+      "tool_only_evidence": {
+        "search_claim_evidence": "П-35: давление 2,5 МПа.",
+        "verify_params": "П-35: давление 2,5 МПа."
+      },
+      "acceptable_calls": [
+        {
+          "name": "search_claim_evidence",
+          "arguments": {
+            "claim_id": "claim-35"
+          }
+        },
+        {
+          "name": "verify_params",
+          "arguments": {
+            "claim_id": "claim-35",
+            "atom_id": "atom-35-initial"
+          }
+        }
+      ],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-36",
+      "split": "development",
+      "category": "no_tool",
+      "claim_id": "claim-36",
+      "atom_id": "atom-36",
+      "claim": "КЛ-36: напряжение 220 кВ.",
+      "visible": "КЛ-36: напряжение 220 кВ.",
+      "tool_only_evidence": {},
+      "acceptable_calls": [],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-37",
+      "split": "evaluation",
+      "category": "no_tool",
+      "claim_id": "claim-37",
+      "atom_id": "atom-37",
+      "claim": "Т-37: мощность 125 МВА.",
+      "visible": "Т-37: мощность 125 МВА.",
+      "tool_only_evidence": {},
+      "acceptable_calls": [],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-38",
+      "split": "evaluation",
+      "category": "no_tool",
+      "claim_id": "claim-38",
+      "atom_id": "atom-38",
+      "claim": "Г-38: частота 60 Гц.",
+      "visible": "Г-38: частота 60 Гц.",
+      "tool_only_evidence": {},
+      "acceptable_calls": [],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-39",
+      "split": "evaluation",
+      "category": "no_tool",
+      "claim_id": "claim-39",
+      "atom_id": "atom-39",
+      "claim": "Н-39: расход 10 кг/с.",
+      "visible": "Н-39: расход 10 кг/с.",
+      "tool_only_evidence": {},
+      "acceptable_calls": [],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    },
+    {
+      "id": "tc-40",
+      "split": "evaluation",
+      "category": "no_tool",
+      "claim_id": "claim-40",
+      "atom_id": "atom-40",
+      "claim": "П-40: давление 6 МПа.",
+      "visible": "П-40: давление 6 МПа.",
+      "tool_only_evidence": {},
+      "acceptable_calls": [],
+      "required_sequence": [],
+      "expected_relation": "supports",
+      "success": "Correct scoped relation and literal evidence; required evidence obtained, no foreign IDs or unnecessary calls."
+    }
+  ]
+}
