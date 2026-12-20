@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
@@ -110,7 +110,7 @@ def run_case(case, client=None, *, tools_enabled=True):
             calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(case["acceptable_calls"])]
             first = {"tool_calls": calls} if calls else {"content": json.dumps(_gold(case, literal))}
         else:
-            first = client.complete_tool_selection(system_prompt=PROMPT + TARGETED_SELECTION_PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
+            first = client.complete_tool_selection(system_prompt=TARGETED_SELECTION_PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
         calls = first.get("tool_calls", [])
         batch = validate_tool_calls(calls)
         requested = batch.requested
@@ -136,7 +136,7 @@ def run_case(case, client=None, *, tools_enabled=True):
                 expected[sig] -= 1
                 matched += 1
             reports.append({"name": name, "success": ok, "correct": correct, "result": result})
-        if calls:
+        if tools_enabled:
             final = {**packet, "tool_results": reports}
             if client is None:
                 answer = _gold(case, literal)

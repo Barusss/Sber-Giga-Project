@@ -24,6 +24,8 @@ def test_wrong_tool_and_omission_are_not_success():
     class Client:
         def complete_tool_selection(self, **kw):
             return {"content": json.dumps({"relation": "supports", "atom_id": case["atom_id"], "quote": case["claim"]})}
+        def complete_json(self, **kw):
+            return {"relation": "no_link", "atom_id": None, "quote": ""}
     result = run_case(case, Client())
     assert not result["task_success"]
     assert result["tool_calling"]["requested_calls"] == 0
@@ -64,6 +66,8 @@ def test_common_and_strict_success_are_separate():
     class Client:
         def complete_tool_selection(self, **kw):
             return {"content": json.dumps({"relation": "supports", "atom_id": case["atom_id"], "quote": literal})}
+        def complete_json(self, **kw):
+            return {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
     result = run_case(case, Client())
     assert result["task_success"]
     assert not result["strict_task_success"]
@@ -77,8 +81,10 @@ def test_tool_selection_prompt_exposes_available_claims_not_hidden_evidence():
             packet = json.loads(kw["user_prompt"])
             assert packet["more_candidate_claim_ids"] == [case["claim_id"]]
             assert case["atom_id"] not in [row["atom_id"] for row in packet["candidates"]]
-            assert TARGETED_SELECTION_PROMPT in kw["system_prompt"]
+            assert TARGETED_SELECTION_PROMPT == kw["system_prompt"]
             return {"content": json.dumps({"relation": "no_link", "atom_id": None, "quote": ""})}
+        def complete_json(self, **kw):
+            return {"relation": "no_link", "atom_id": None, "quote": ""}
     assert not run_case(case, Client())["task_success"]
 
 

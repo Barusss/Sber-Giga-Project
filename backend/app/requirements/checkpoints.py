@@ -416,11 +416,12 @@ class CheckpointedDeepSeek:
                 overrides = ({"max_tokens": config.deepseek_max_tokens}
                              if config.deepseek_max_tokens != self.config.deepseek_max_tokens else {})
                 if tools is not None:
-                    from app.requirements.matching_tools import validate_selection
+                    from app.requirements.matching_tools import validate_selection, validate_targeted_selection
                     result = self.model.complete_tool_selection(
                         system_prompt=system_prompt, user_prompt=user_prompt, tools=tools, **overrides,
                     )
-                    result = validate_selection(result)
+                    result = (validate_targeted_selection(result) if phase == "targeted"
+                              else validate_selection(result))
                 else:
                     result = self.model.complete_json(
                         system_prompt=system_prompt, user_prompt=user_prompt, **overrides,

@@ -265,18 +265,49 @@ TARGETED_TOOLS = [
 
     
 TARGETED_SELECTION_PROMPT = """
-Это один раунд выбора функций (не более 12 вызовов). Сначала определи,
-есть ли в текущих кандидатах достаточное доказательство для каждого условия.
-Если нет подходящего кандидата и more_candidate_claim_ids содержит ID условия,
-выбери search_claim_evidence для этого claim_id; чтение контекста нерелевантных
-строк новых доказательств не даст. Не запрашивай поиск, если доказательство уже
-достаточно. get_candidate_context нужен только для потенциально релевантного
-кандидата с неясным текстом или областью действия. verify_params нужен для
-неоднозначной числовой пары; совпадение числа не доказывает совпадение объекта.
-Не вызывай функции для заведомо нерелевантных кандидатов, не дублируй пары.
-Если всё ясно, сразу верни итоговый JSON. Для функций с atom_id используй только
-первоначальные пары: нельзя обратиться к ещё не раскрытому ID в этом раунде.
+Ты планировщик получения доказательств, а не автор итогового заключения.
+Твоя единственная задача — выбрать необходимые нативные функции. Не выставляй
+relation, links, no_links, supports или needs_review на этом этапе.
+Для каждого условия проверь доступность источника, объекта и параметров.
+Если нужный текст представлен как preview_only, запроси get_candidate_context
+для релевантного первоначального кандидата. Если подходящего доказательства
+нет и claim_id есть в more_candidate_claim_ids, вызови search_claim_evidence.
+Если числовое сравнение неоднозначно, вызови verify_params для релевантной пары.
+Не запрашивай повторно одинаковые пары и нерелевантные записи.
+Используй только показанные claim_id/obligation_id и первоначальные atom_id.
+Не более 12 вызовов одновременно. Если функций действительно не нужно,
+верни только {"no_tools":true}. Итоговое заключение будет отдельным запросом.
 """
+
+
+def validate_targeted_selection(message):
+    """Validate native calls; never use selection text as an engineering verdict."""
+    from app.ai.deepseek import DeepSeekResponseError
+    if not isinstance(message, dict):
+        raise DeepSeekResponseError("Invalid targeted selection.")
+    if message.get("tool_calls"):
+        return validate_selection(message)
+    if "tool_calls" in message and not isinstance(message["tool_calls"], list):
+        raise DeepSeekResponseError("Malformed targeted tool calls.")
+    # A model may disregard the selector contract and return an answer anyway.
+    # Preserve its text for diagnostics, but never accept it as final evidence.
+    try:
+        if not isinstance(json.loads(message.get("content")), dict):
+            raise ValueError
+    except (TypeError, ValueError):
+        raise DeepSeekResponseError("Targeted selection returned invalid JSON.") from None
+    return {"content": message["content"]}
+
+
+def targeted_selection_status(message):
+    if message.get("tool_calls"):
+        return "native_calls"
+    try:
+        if json.loads(message.get("content")) == {"no_tools": True}:
+            return "no_tools"
+    except (TypeError, ValueError):
+        pass
+    return "unexpected_content"
 
 
 TARGETED_EVIDENCE_RULES = """
@@ -377,18 +408,16 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     config = getattr(ai, "config", settings)
     base_packet = {**build_packet(initial), "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
     base = json.dumps(base_packet, ensure_ascii=False)
-    selection = prompt + TARGETED_EVIDENCE_RULES + TARGETED_SELECTION_PROMPT
+    selection = TARGETED_SELECTION_PROMPT
     if (len(dispatcher.selected) == sum(len(r["obligation_ids"]) for r in ranked)
             or estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS)
             > config.requirements_grouped_context_tokens):
         return ai.complete_json(system_prompt=prompt,
                                 user_prompt=json.dumps(build_packet(ranked), ensure_ascii=False)), ranked
-    first = validate_selection(ai.complete_tool_selection(
+    first = validate_targeted_selection(ai.complete_tool_selection(
         system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS))
-    if "tool_calls" not in first:
-        return json.loads(first["content"]), initial
     outputs = []
-    for call in first["tool_calls"]:
+    for call in first.get("tool_calls", []):
         function = call["function"]
         output = dispatcher.execute(function["name"], function["arguments"])
         outputs.append({"name": function["name"], "result": output})

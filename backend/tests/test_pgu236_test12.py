@@ -158,10 +158,13 @@ def test_native_targeted_does_not_count_hidden_pairs_as_reviewed():
             payload = json.loads(user_prompt)
             visible = [r["atom_id"] for r in payload["znp_candidates"]]
             assert visible == list(atoms)[:2]
+            return {"content": '{"no_tools":true}'}
+        def complete_json(self, *, system_prompt, user_prompt):
+            visible = [r["atom_id"] for r in json.loads(user_prompt)["znp_candidates"]]
             # A hidden atom must not be accepted even if the model invents its ID.
-            return {"content":json.dumps({"links":[],"no_links":[
+            return {"links":[],"no_links":[
                 {"atom_id":aid,"obligation_id":obligation.id}
-                for aid in [*visible, candidates[-1].id]]})}
+                for aid in [*visible, candidates[-1].id]]}
     agent = ZnPFirstAgent(ai_client=AI(), embedder=EmbeddingService(enabled=False),
                           use_targeted_tools=True, batch_size=6)
     result = agent._judge_targeted_adaptive(req, rows, atoms)
