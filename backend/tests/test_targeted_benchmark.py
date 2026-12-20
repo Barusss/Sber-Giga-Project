@@ -177,3 +177,23 @@ def test_numeric_gap_after_native_context_still_runs_verifier():
     assert result["task_success"]
     assert result["tool_calling"]["orchestrator_matching_calls"] == 1
     assert result["tool_calling"]["successful_matching_calls"] == 1
+
+
+def test_redundant_native_reads_are_not_executed_or_credited():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "no_tool")
+    _, packet, literal = fixture(case)
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"tool_calls": [{"id": str(i), "type": "function", "function": {
+                "name": "get_candidate_context",
+                "arguments": json.dumps({"claim_id": case["claim_id"], "atom_id": row["atom_id"]})
+            }} for i, row in enumerate(packet["candidates"])]}
+        def complete_json(self, **kw):
+            assert not json.loads(kw["user_prompt"])["tool_results"]
+            return {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
+    result = run_case(case, Client())
+    assert result["task_success"] and not result["strict_task_success"]
+    stats = result["tool_calling"]
+    assert stats["requested_calls"] == stats["native_skipped_calls"] == 2
+    assert stats["executed_calls"] == stats["successful_matching_calls"] == stats["orchestrator_calls"] == 0
+    assert {r["reason"] for r in result["tool_reports"]} == {"identical_visible_source", "empty_administrative_note"}

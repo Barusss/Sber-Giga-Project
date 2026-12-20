@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_recovery_calls, MAX_TOOL_CALLS, validate_targeted_selection
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_recovery_calls, MAX_TOOL_CALLS, validate_targeted_selection, redundant_targeted_call
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
@@ -100,7 +100,7 @@ def run_case(case, client=None, *, tools_enabled=True):
     started = time.perf_counter()
     reports, answer, error = [], None, None
     requested = valid = matched = selected = executed = wrapper_valid = 0
-    auto_requested = auto_valid = auto_matched = 0
+    auto_requested = auto_valid = auto_matched = skipped_native = 0
     selection_status = "not_applicable" if not tools_enabled else "not_received"
     try:
         if not tools_enabled:
@@ -130,6 +130,13 @@ def run_case(case, client=None, *, tools_enabled=True):
             if expected_names[name] > 0:
                 selected += 1
                 expected_names[name] -= 1
+            reason = redundant_targeted_call(packet, dispatcher, name, raw) if client is not None else None
+            if reason:
+                skipped_native += 1
+                reports.append({"name": name, "success": False, "correct": False,
+                                "result": {"error": "redundant_call_skipped"}, "origin": "model",
+                                "arguments": raw, "skipped": True, "reason": reason})
+                continue
             result = dispatcher.execute(name, raw)
             executed += 1
             ok = "error" not in result
@@ -144,7 +151,7 @@ def run_case(case, client=None, *, tools_enabled=True):
                 matched += 1
             reports.append({"name": name, "success": ok, "correct": correct, "result": result, "origin": "model", "arguments": raw})
         if tools_enabled and client is not None:
-            for call in targeted_recovery_calls(packet, dispatcher, reports, MAX_TOOL_CALLS - requested):
+            for call in targeted_recovery_calls(packet, dispatcher, reports, MAX_TOOL_CALLS - executed):
                 name, raw = call["name"], call["arguments"]
                 result = dispatcher.execute(name, raw, local=True)
                 ok = "error" not in result
@@ -163,7 +170,7 @@ def run_case(case, client=None, *, tools_enabled=True):
                 answer = _gold(case, literal)
             else:
                 # Do not expose gold labels or scoring fields to the provider.
-                final["tool_results"] = [{"name": r["name"], "result": r["result"]} for r in reports]
+                final["tool_results"] = [{"name": r["name"], "result": r["result"]} for r in reports if not r.get("skipped")]
                 disclosed = disclosed_candidates(packet, reports)
                 final["candidates"] = [
                     {"atom_id": aid, "text": value, "text_kind": "source"}
@@ -185,6 +192,7 @@ def run_case(case, client=None, *, tools_enabled=True):
             "tool_calling": {"requested_calls": requested, "valid_calls": valid, "wrapper_valid_calls": wrapper_valid,
                              "selected_name_calls": selected, "executed_calls": executed,
                              "successful_matching_calls": matched, "expected_calls": expected_count,
+                             "native_skipped_calls": skipped_native,
                              "orchestrator_calls": auto_requested, "orchestrator_valid_calls": auto_valid,
                              "orchestrator_matching_calls": auto_matched},
             "latency_ms": round(elapsed, 3)}
@@ -205,7 +213,7 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     config = client.config if client is not None else None
     metadata = {"schema_version": 3, "task_success_basis": "grounded_exact_answer_v3", "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
             "mode": "live" if client is not None else "reference", "split": split, "repeats": repeats,
-            "execution_protocol": "targeted_selection_then_final_with_gap_routing_v2",
+            "execution_protocol": "targeted_selection_then_final_with_gap_routing_v3",
             "model_config": {"model": config.deepseek_model, "thinking": config.deepseek_thinking,
                              "max_tokens": config.deepseek_max_tokens, "tools": tools_enabled} if config else {"model": "scripted-reference"},
             }
@@ -225,12 +233,14 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
             results.append(result)
     totals = {key: sum(r["tool_calling"][key] for r in results) for key in
               ("requested_calls", "valid_calls", "wrapper_valid_calls", "selected_name_calls", "executed_calls", "successful_matching_calls", "expected_calls",
-               "orchestrator_calls", "orchestrator_valid_calls", "orchestrator_matching_calls")}
+               "native_skipped_calls", "orchestrator_calls", "orchestrator_valid_calls", "orchestrator_matching_calls")}
     passed = sum(r["task_success"] for r in results)
     strict_passed = sum(r["strict_task_success"] is True for r in results)
     return {**metadata, "strict_task_success": ({"total": len(results), "passed": strict_passed, "percent": _percent(strict_passed, len(results))} if tools_enabled else None), "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
                                                          "percent": _percent(passed, len(results))},
             "selection_outcomes": dict(Counter(r["selection_status"] for r in results)),
+            "native_skipped_reasons": dict(Counter(report["reason"] for r in results
+                for report in r["tool_reports"] if report.get("skipped"))),
             "orchestrator_reasons": dict(Counter(report["reason"] for r in results
                 for report in r["tool_reports"] if report.get("origin") == "orchestrator")),
             "tool_calling": {**totals,

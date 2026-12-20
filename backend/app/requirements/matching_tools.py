@@ -260,7 +260,7 @@ def _claim_tool(name, description, *, atom=False):
 
 TARGETED_TOOLS = [
     _claim_tool("search_claim_evidence", "Получить до трёх новых кандидатов для условия. Выбирай, если текущие кандидаты не содержат достаточного доказательства и есть ещё кандидаты. Не читает уже показанные атомы."),
-    _claim_tool("get_candidate_context", "Прочитать полный текст и контекст конкретного первоначального кандидата. Только если этот кандидат потенциально релевантен, но его текст или область действия неясны. Не используй для нерелевантных примечаний или поиска новых кандидатов.", atom=True),
+    _claim_tool("get_candidate_context", "Раскрыть недостающий текст или область действия конкретного первоначального кандидата (например preview_only). Не вызывай для уже доступного достаточного дословного текста, служебных записей или поиска новых кандидатов.", atom=True),
     _claim_tool("verify_params", "Сравнить числовые параметры и единицы конкретной первоначальной пары. Только для релевантного объекта при неоднозначных числах; не заменяет проверку объекта, смысла или поиск.", atom=True),
 ]
 
@@ -273,7 +273,13 @@ relation, links, no_links, supports или needs_review на этом этапе
 Если нужный текст представлен как preview_only, запроси get_candidate_context
 для релевантного первоначального кандидата. Если подходящего доказательства
 нет и claim_id есть в more_candidate_claim_ids, вызови search_claim_evidence.
-Если числовое сравнение неоднозначно, вызови verify_params для релевантной пары.
+Если дословный источник уже доступен (source или полный текст с контекстом),
+не запрашивай его повторно. Если доказательство полностью совпадает с условием,
+не вызывай функции только ради проверки уже видимого текста.
+Если числовое сравнение неоднозначно (разные числа, диапазоны, неизвестная
+единица), выбери verify_params для релевантной пары, а не повторное чтение
+текста. Контекст и проверка параметров решают разные задачи.
+Не вызывай get_candidate_context для пустых служебных примечаний.
 Не запрашивай повторно одинаковые пары и нерелевантные записи.
 Используй только показанные claim_id/obligation_id и первоначальные atom_id.
 Не более 12 вызовов одновременно. Если функций действительно не нужно,
@@ -388,6 +394,46 @@ class TargetedTools:
             return {"error": "unknown_tool"}
         except (ValueError, KeyError, TypeError):
             return {"error": "invalid_arguments"}
+
+
+def redundant_targeted_call(packet, dispatcher, name, arguments):
+    """Suppress only demonstrably redundant native context reads.
+
+    Do not guess irrelevance from lexical similarity, or suppress preview
+    reads and unknown/foreign IDs (which must reach scope validation).
+    """
+    from app.requirements.tools import _normalize_quote_text
+
+    if name != "get_candidate_context":
+        return None
+    try:
+        args = json.loads(arguments)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(args, dict) or set(args) != {"claim_id", "atom_id"} or not all(
+            isinstance(value, str) for value in args.values()):
+        return None
+    oid, aid = args["claim_id"], args["atom_id"]
+    if (oid, aid) not in dispatcher.initial or oid not in dispatcher.claims:
+        return None
+    visible = packet.get("znp_candidates", packet.get("candidates", []))
+    row = next((r for r in visible if r.get("atom_id", r.get("clause_id")) == aid), None)
+    if row is None or row.get("text_kind") == "preview_only":
+        return None
+    # In production the complete atom's context_sources are provided;
+    # in the synthetic dispatcher "source" is an explicit literal marker.
+    if row.get("text_kind") != "source" and "context_sources" not in row:
+        return None
+    text = row.get("text")
+    if not isinstance(text, str):
+        return None
+    text = _normalize_quote_text(text).strip(" .")
+    claim = _normalize_quote_text(dispatcher.claims[oid]).strip(" .")
+    if claim and text == claim:
+        return "identical_visible_source"
+    if re.fullmatch(r"служебн(?:ое примечание|ая запись)", text):
+        return "empty_administrative_note"
+    return None
 
 
 def targeted_gap_calls(packet, dispatcher, outputs, remaining, *, verification_only=False):
@@ -536,9 +582,12 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     outputs = []
     for call in first.get("tool_calls", []):
         function = call["function"]
-        output = dispatcher.execute(function["name"], function["arguments"])
-        outputs.append({"name": function["name"], "result": output, "origin": "model"})
-    for call in targeted_recovery_calls(base_packet, dispatcher, outputs, MAX_TOOL_CALLS - len(outputs)):
+        reason = redundant_targeted_call(base_packet, dispatcher, function["name"], function["arguments"])
+        output = {"error": "redundant_call_skipped"} if reason else dispatcher.execute(function["name"], function["arguments"])
+        outputs.append({"name": function["name"], "result": output, "origin": "model",
+                        **({"skipped": True, "reason": reason} if reason else {})})
+    native_dispatched = sum(not output.get("skipped") for output in outputs)
+    for call in targeted_recovery_calls(base_packet, dispatcher, outputs, MAX_TOOL_CALLS - native_dispatched):
         outputs.append({"name": call["name"], "result": dispatcher.execute(call["name"], call["arguments"], local=True),
                         "origin": "orchestrator", "reason": call["reason"]})
     selected = dispatcher.selected_rows()
@@ -547,7 +596,7 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     summary = [{"name": output["name"], "result": {
         k: ([{"atom_id": c["atom_id"]} for c in v] if k == "candidates" else v)
         for k, v in output["result"].items() if k not in ("text", "context_sources")
-    }} for output in outputs]
+    }} for output in outputs if not output.get("skipped")]
     final = json.dumps({**build_packet(selected), "tool_results": summary}, ensure_ascii=False)
     final_prompt = prompt + TARGETED_FINAL_PROMPT
     if (len(json.dumps(summary, ensure_ascii=False).encode()) > MAX_TOOL_BYTES
@@ -555,6 +604,7 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
         raise DeepSeekResponseError("Targeted finalization exceeds context budget (truncated).")
     diagnostics.record("targeted.tools", calls=len(outputs),
                        model_calls=sum(o["origin"] == "model" for o in outputs),
+                       model_skipped_calls=sum(bool(o.get("skipped")) for o in outputs),
                        orchestrator_calls=sum(o["origin"] == "orchestrator" for o in outputs),
                        selection_status=targeted_selection_status(first),
                        selected_pairs=len(dispatcher.selected))
@@ -563,5 +613,5 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
         diagnostics.record("targeted.tool", tool=output["name"] if output["name"] in {
             "search_claim_evidence", "get_candidate_context", "verify_params"} else "unknown",
             origin=output["origin"], reason=output.get("reason"),
-            success="error" not in result, error=result.get("error"))
+            skipped=bool(output.get("skipped")), success="error" not in result, error=result.get("error"))
     return ai.complete_json(system_prompt=final_prompt, user_prompt=final), selected

@@ -76,9 +76,9 @@ logged; malformed JSON/call envelopes are rejected). Final JSON is a separate
 request even if no native tool was requested. Thus live tool mode uses at most
 two logical model requests per case; a tool-free baseline still uses one.
 
-The shared production/benchmark router may fill one unresolved gap per claim
-using only visible initial candidates, claim text, scope and remaining rank
-availability. Total native and local calls are capped at 12. It never uses
+The shared production/benchmark router may fill unresolved retrieval and numeric
+gaps using only visible candidates, claim text, scope and remaining rank
+availability. Total dispatched native and local calls are capped at 12. It never uses
 evaluation labels or reads undisclosed sources to choose a call. Its decisions
 are retrieval hints, not proof of compliance. Final evidence remains scoped.
 Production keeps existing context/byte limits and direct-JSON path when all
@@ -93,3 +93,23 @@ model calls. Automatic calls are **not** counted as model successes:
 describe the assisted system separately. Case reports contain call origin and
 local routing reason; selection outcomes show native calls, no-tools and
 unexpected content. Reference mode remains scripted, not empirical.
+
+### Independent numeric verification and redundant calls
+
+Retrieval and numerical verification are separate gaps. The router uses only
+visible material and actual scoped tool results, with at most two local passes
+(the second is numeric-only). Local numeric verification can access a candidate
+already disclosed by search for that same condition; native calls are still
+restricted to initial pairs. Unknown comparisons are not contradictions.
+The total dispatched calls remain capped at 12 and the model has at most two
+logical requests per task.
+
+The selector is instructed not to reread sufficient literal sources or
+administrative notes. The dispatcher skips native reads only when the visible
+source is an exact copy of the requirement or a standalone administrative note
+and the context is known to be available. Preview reads remain allowed. Skipped
+calls are counted as native requests, not executions or correct calls, and
+recorded in `native_skipped_calls` and `native_skipped_reasons`. They do not
+consume local recovery dispatch slots. Scripted reference mode still checks
+the unchanged reference tool policy without this filter. No gold labels guide
+routing and no automatic calls count as successful native selections.
