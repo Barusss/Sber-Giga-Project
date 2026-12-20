@@ -13,6 +13,7 @@ from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
 DATASET = Path(__file__).parent / "data" / "targeted_v2.json"
+EXPANDED_DATASET = DATASET.with_name("targeted_v3.json")
 PROMPT = (
     "Сопоставь техническое условие и кандидатов. "
     "Ответ строго JSON: relation (supports, conflicts, partial, needs_review, no_link), "
@@ -21,6 +22,21 @@ PROMPT = (
 
 
 def fixture(case):
+    if "sources" in case:
+        oid = case["claim_id"]
+        atoms = {row["atom_id"]: SimpleNamespace(text=row["text"], context_sources=[])
+                 for row in case["sources"]}
+        ranked = [{"clause_id": aid, "obligation_ids": [oid]} for aid in atoms]
+        initial = ranked[:case["initial_count"]]
+        dispatcher = TargetedTools(ranked, atoms, {oid: case["claim"]}, initial)
+        visible = [{"atom_id": row["atom_id"], "text": row.get("preview", row["text"]),
+                    "text_kind": "preview_only" if "preview" in row else "source"}
+                   for row in case["sources"][:case["initial_count"]]]
+        packet = {"claim_id": oid, "claim": case["claim"], "candidates": visible,
+                  "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
+        if case.get("task_instruction"):
+            packet["task_instruction"] = case["task_instruction"]
+        return dispatcher, packet, None
     oid, aid = case["claim_id"], case["atom_id"]
     category = case["category"]
     evidence = case["tool_only_evidence"]
@@ -53,6 +69,8 @@ def _signature(name, arguments):
 
 
 def _gold(case, literal):
+    if "expected_answers" in case:
+        return {key: case["expected_answers"][0][key] for key in ("relation", "atom_id", "quote")}
     relation = case["expected_relation"]
     return {"relation": relation,
             "atom_id": None if relation in {"no_link", "needs_review"} else case["atom_id"],
@@ -61,6 +79,22 @@ def _gold(case, literal):
 
 def score_answer(case, literal, packet, reports, answer):
     """Same answer criterion for both modes; only actually disclosed sources count."""
+    if "expected_answers" in case:
+        if not isinstance(answer, dict) or not {"relation", "atom_id", "quote"} <= answer.keys():
+            return False
+        disclosed = disclosed_candidates(packet, reports)
+        for gold in case["expected_answers"]:
+            if (answer["relation"] != gold["relation"] or answer["atom_id"] != gold["atom_id"]
+                    or not set(gold["disclose"]) <= disclosed.keys()):
+                continue
+            quote = answer["quote"]
+            if not gold["quote"]:
+                if quote == "":
+                    return True
+            elif (isinstance(quote, str) and gold["quote"] in quote.strip()
+                  and quote.strip() in disclosed.get(gold["atom_id"], "")):
+                return True
+        return False
     gold = _gold(case, literal)
     if not isinstance(answer, dict) or not {"relation", "atom_id", "quote"} <= answer.keys():
         return False
@@ -90,10 +124,41 @@ def disclosed_candidates(packet, reports):
     return disclosed
 
 
-def run_case(case, client=None, *, tools_enabled=True):
+def _plan_counts(plan, reports):
+    remaining = Counter(_signature(c["name"], c["arguments"]) for c in plan)
+    names = Counter(c["name"] for c in plan)
+    selected = matched = assisted = 0
+    flags = [False] * len(reports)
+    # Native calls receive first credit; assisted calls cannot claim it twice.
+    for origin in ("model", "orchestrator"):
+        for i, report in enumerate(reports):
+            if report["origin"] != origin:
+                continue
+            name = report["name"]
+            if origin == "model" and names[name]:
+                selected += 1
+                names[name] -= 1
+            if not report["success"]:
+                continue
+            try:
+                sig = _signature(name, json.loads(report["arguments"]))
+            except (TypeError, ValueError):
+                continue
+            if remaining[sig]:
+                remaining[sig] -= 1
+                flags[i] = True
+                matched += origin == "model"
+                assisted += origin == "orchestrator"
+    return matched, assisted, selected, flags
+
+
+def run_case(case, client=None, *, tools_enabled=True, reference_plan=0, reference_answer=0):
     dispatcher, packet, literal = fixture(case)
-    expected = Counter(_signature(c["name"], c["arguments"]) for c in case["acceptable_calls"])
-    expected_names = Counter(c["name"] for c in case["acceptable_calls"])
+    expanded = "acceptable_plans" in case
+    plans = case["acceptable_plans"] if expanded else [case["acceptable_calls"]]
+    primary = plans[reference_plan]
+    expected = Counter(_signature(c["name"], c["arguments"]) for c in primary)
+    expected_names = Counter(c["name"] for c in primary)
     if not tools_enabled:
         expected.clear()
         expected_names.clear()
@@ -109,7 +174,7 @@ def run_case(case, client=None, *, tools_enabled=True):
             answer = client.complete_json(system_prompt=PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False))
             first = {"content": json.dumps(answer)}
         elif client is None:
-            calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(case["acceptable_calls"])]
+            calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(primary)]
             first = {"tool_calls": calls} if calls else {"content": json.dumps(_gold(case, literal))}
         else:
             first = client.complete_tool_selection(system_prompt=TARGETED_SELECTION_PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
@@ -167,7 +232,9 @@ def run_case(case, client=None, *, tools_enabled=True):
         if tools_enabled:
             final = {**packet, "tool_results": reports}
             if client is None:
-                answer = _gold(case, literal)
+                answer = ({key: case["expected_answers"][reference_answer][key]
+                           for key in ("relation", "atom_id", "quote")}
+                          if expanded else _gold(case, literal))
             else:
                 # Do not expose gold labels or scoring fields to the provider.
                 final["tool_results"] = [{"name": r["name"], "result": r["result"]} for r in reports if not r.get("skipped")]
@@ -183,11 +250,22 @@ def run_case(case, client=None, *, tools_enabled=True):
         error = type(exc).__name__
     elapsed = (time.perf_counter() - started) * 1000
     answer_ok = error is None and score_answer(case, literal, packet, reports, answer)
-    expected_count = len(case["acceptable_calls"]) if tools_enabled else 0
+    expected_count = len(primary) if tools_enabled else 0
+    if expanded and tools_enabled:
+        # A complete acceptable plan is the unit of credit, not the union of
+        # alternative calls. Score after execution, never steer with gold.
+        choices = [(plan, _plan_counts(plan, reports)) for plan in plans]
+        chosen, (matched, auto_matched, selected, flags) = max(
+            choices, key=lambda item: (item[1][0] + item[1][1], item[1][0],
+                                       item[1][2], -len(item[0])))
+        expected_count = len(chosen)
+        for report, correct in zip(reports, flags):
+            report["correct"] = correct
     strict = answer_ok and requested == matched == expected_count if tools_enabled else None
     return {"case_id": case["id"], "category": case["category"], "split": case["split"],
             "task_success": answer_ok, "strict_task_success": strict,
-            "answer_correct": answer_ok, "expected_relation": case["expected_relation"],
+            "answer_correct": answer_ok, "expected_relation": _gold(case, literal)["relation"],
+            **({"family": case["family"], "domain": case["domain"]} if expanded else {}),
             "answer": answer, "error": error, "tool_reports": reports, "selection_status": selection_status,
             "tool_calling": {"requested_calls": requested, "valid_calls": valid, "wrapper_valid_calls": wrapper_valid,
                              "selected_name_calls": selected, "executed_calls": executed,
@@ -205,8 +283,9 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
         raise ValueError("repeats must be positive")
     raw = dataset_path.read_bytes()
     data = json.loads(raw)
-    if data["version"] != 2 or data["contract"] != "targeted":
+    if data["version"] not in (2, 3) or data["contract"] != "targeted":
         raise ValueError("unsupported targeted dataset")
+    expanded = data["version"] == 3
     cases = [c for c in data["cases"] if split == "all" or c["split"] == split]
     if not cases:
         raise ValueError("empty split")
@@ -217,6 +296,10 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
             "model_config": {"model": config.deepseek_model, "thinking": config.deepseek_thinking,
                              "max_tokens": config.deepseek_max_tokens, "tools": tools_enabled} if config else {"model": "scripted-reference"},
             }
+    if expanded:
+        metadata.update(schema_version=4, task_success_basis="grounded_alternatives_v4",
+                        dataset_id="targeted-v3",
+                        execution_protocol="targeted_selection_then_final_with_gap_routing_v4")
     if checkpoint is not None:
         checkpoint.initialize(metadata)
     results = []
