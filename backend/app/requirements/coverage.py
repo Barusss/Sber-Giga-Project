@@ -1030,10 +1030,25 @@ def conflict_payload(requirement, batch, *, fragments=None, range_documents=None
     return payload, catalog
 
 
+def conflict_batches(candidates, obligation_count, output_target):
+    """Keep the original candidate order and fit the predicted pair decisions."""
+    batch, pairs = [], 0
+    limit = max(1, (output_target - 200) // 180)
+    for row in candidates:
+        count = max(1, len(row["obligation_ids"]) if "obligation_ids" in row else obligation_count)
+        if batch and (len(batch) == 8 or pairs + count > limit):
+            yield batch
+            batch, pairs = [], 0
+        batch.append(row)
+        pairs += count
+    if batch:
+        yield batch
+
+
 def assess_conflicts(
     requirement: TURequirement, candidates: list[dict[str, Any]], ai: Any,
     *,
-    batch_size: int = 8, fragments=None, range_documents=None, source_documents=None,
+    batch_size: int = 8, fragments=None, range_documents=None, source_documents=None, batches=None,
 ) -> tuple[list[dict[str, Any]], list[str], int, list[dict[str, str]]]:
     """Validate a complete independent contradiction candidate scan in batches."""
     from app.requirements.tools import tool_verify_engineering_params, excitation_mode_opposition
@@ -1043,8 +1058,8 @@ def assess_conflicts(
     uncertain = []
     errors: list[dict[str, str]] = []
     calls = 0
-    for i in range(0, len(candidates), batch_size):
-        batch = candidates[i:i + batch_size]
+    for batch in (batches if batches is not None else
+                  (candidates[i:i + batch_size] for i in range(0, len(candidates), batch_size))):
         from app.requirements.evidence_ranges import (
             REVIEW_RANGE_PROMPT, resolve_review_proposals, resolve_pair, public_range,
         )

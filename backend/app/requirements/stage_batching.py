@@ -157,15 +157,19 @@ def batch_prompt(single_prompt):
 """
 
 
-def related_targeted_jobs(jobs):
+def related_candidate_jobs(jobs, candidate_field):
     """Prefer a common ZnP atom while keeping every job and its scope intact."""
-    atoms = [[c["atom_id"] for c in job.payload["znp_candidates"]] for job in jobs]
+    atoms = [[c["atom_id"] for c in job.payload[candidate_field]] for job in jobs]
     frequency = Counter(a for ids in atoms for a in set(ids))
     groups = defaultdict(list)
     for job, ids in zip(jobs, atoms):
         anchor = max(ids, key=frequency.get, default=None)
         groups[anchor].append(job)
     return groups.values()
+
+
+def related_targeted_jobs(jobs):
+    return related_candidate_jobs(jobs, "znp_candidates")
 
 
 def stage_batches(phase, jobs, points, prompt, *, compact_format=False, config=None):
@@ -186,6 +190,8 @@ def stage_batches(phase, jobs, points, prompt, *, compact_format=False, config=N
     batch = []
     groups = (related_targeted_jobs(jobs) if phase == "targeted" and compact_format
               and all("znp_candidates" in j.payload for j in jobs) else grouped.values())
+    if phase == "contradictions" and compact_format and all("candidates" in j.payload for j in jobs):
+        groups = related_candidate_jobs(jobs, "candidates")
     for group in groups:
         for job in group:
             if batch:

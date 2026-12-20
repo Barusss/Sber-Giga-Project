@@ -96,3 +96,32 @@ def test_targeted_retry_contains_only_missing_job():
     replies = run_stage_jobs("targeted", jobs, PointContext([req]), "", ai, compact_format=True)
     assert ai.calls == [[0, 1], [1]]
     assert replies == {"0": {"links": []}, "1": {"links": []}}
+
+
+def test_contradiction_batches_share_candidates_preserve_pair_scope():
+    from types import SimpleNamespace
+    from app.requirements.stage_batching import StageJob, PointContext, stage_batches
+    from test_znp_first import requirement
+
+    reqs = [requirement() for _ in range(4)]
+    for i, req in enumerate(reqs):
+        req.id = str(i)
+        req.clause_number = str(i + 1)
+    jobs = [StageJob(str(i), req, {"candidates": [
+        {"atom_id": str(i % 2), "obligation_ids": [str(i)]}]}, 180)
+            for i, req in enumerate(reqs)]
+    config = SimpleNamespace(grouped_output_target=460,
+                              requirements_grouped_context_tokens=128000, deepseek_max_tokens=1000)
+    batches = list(stage_batches("contradictions", jobs, PointContext(reqs), "",
+                                 compact_format=True, config=config))
+    assert [[j.id for j in batch] for batch, fits in batches] == [["0", "2"], ["1", "3"]]
+    assert all(fits for batch, fits in batches)
+    assert [j.payload["candidates"][0]["obligation_ids"] for j in jobs] == [[str(i)] for i in range(4)]
+
+
+def test_conflict_pair_budget_keeps_every_candidate():
+    from app.requirements.coverage import conflict_batches
+    candidates = [{"atom_id": str(i), "obligation_ids": ["one", "two"]} for i in range(5)]
+    batches = list(conflict_batches(candidates, 2, 920))
+    assert [len(b) for b in batches] == [2, 2, 1]
+    assert [row for b in batches for row in b] == candidates

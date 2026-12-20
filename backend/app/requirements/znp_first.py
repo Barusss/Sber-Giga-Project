@@ -42,7 +42,7 @@ from app.requirements.coverage import (
     retain_confirmed_coverage,
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
-    conflict_candidates, assess_conflicts, conflict_payload, scope_overlap, semantic_scope_conflict,
+    conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
     protective_target_mismatch,
@@ -1928,17 +1928,30 @@ class ZnPFirstAgent:
         def batched_audit_inputs():
             prepared = [(r, audit_candidates(r)) for r in tu_requirements]
             jobs = []
+            batches_by_id = {}
+            from app.core.config import settings
+            config = getattr(self.ai, "config", settings)
             for requirement, candidates in prepared:
                 if not model_available or (hasattr(self.ai, "phase_exhausted")
                                            and self.ai.phase_exhausted("contradictions")):
                     continue
-                selected = candidates
-                for offset in range(0, len(selected), 8):
-                    batch = selected[offset:offset+8]
+                batches = (list(conflict_batches(candidates, len(obligations[requirement.id]),
+                                                 config.grouped_output_target)) if self.compact_format
+                           else [candidates[i:i+8] for i in range(0, len(candidates), 8)])
+                batches_by_id[requirement.id] = batches
+                for index, batch in enumerate(batches):
+                    offset = index * 8
                     payload, _ = conflict_payload(requirement, batch, fragments=self._fragments_by_id,
                                                   range_documents=self._range_documents())
+                    # The answer contains a disposition for each applicable
+                    # obligation, not just one per candidate.
+                    pair_count = sum(max(1, len(row["obligation_ids"]))
+                                     for row in payload["candidates"])
+                    if self.compact_format:
+                        for row in payload["candidates"]:
+                            row.pop("shared_subject_tokens", None)  # retrieval-only score
                     jobs.append(StageJob(f"{requirement.id}:{offset}", requirement,
-                                         payload, 100 + 180 * len(batch)))
+                                         payload, 100 + 180 * (pair_count if self.compact_format else len(batch))))
             prompt = CONFLICT_PROMPT + (REVIEW_RANGE_PROMPT if self._range_documents() else "")
             replies = run_stage_jobs("contradictions", jobs, points, prompt,
                                      self.ai, self.parallelism, compact_format=self.compact_format)
@@ -1953,10 +1966,11 @@ class ZnPFirstAgent:
                             self.rows = iter(rows)
                         def complete_json(self, **kwargs):
                             return next(self.rows)
-                    saved = SavedReplies([replies.get(f"{requirement.id}:{i}")
-                                          for i in range(0, len(candidates), 8)])
+                    batches = batches_by_id[requirement.id]
+                    saved = SavedReplies([replies.get(f"{requirement.id}:{i*8}")
+                                          for i in range(len(batches))])
                     future = Future()
-                    future.set_result(assess_conflicts(requirement, candidates, saved,
+                    future.set_result(assess_conflicts(requirement, candidates, saved, batches=batches,
                                                      fragments=self._fragments_by_id,
                                                      range_documents=self._range_documents(),
                                                      source_documents={"tu": self._tu_document_id, "znp": self._znp_document_id}))
