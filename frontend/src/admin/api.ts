@@ -32,3 +32,35 @@ export async function adminRequest<T>(path: string, options: RequestInit = {}): 
     throw error
   }
 }
+
+export type BenchmarkSummary = {
+  id: string
+  created_at: string
+  dataset_id: string
+  dataset_sha256: string
+  mode: 'reference' | 'live'
+  split: string
+  repeats: number
+  git_sha: string
+  model_config: {model: string; thinking?: string; max_tokens?: number}
+  case_count: number
+  task_success: {passed: number; total: number; percent: number | null}
+  tool_calling: {requested_calls: number; valid_calls: number; expected_calls: number;
+    successful_matching_calls: number; correct_percent: number | null; tool_accuracy_percent: number | null}
+  latency: {scope: string; count: number; p50: number | null; p95: number | null; warning: string | null}
+}
+export type BenchmarkDetail = BenchmarkSummary & {cases: {
+  case_id: string; repeat: number; category: string; task_success: boolean; expected_relation: string;
+  error: string | null; latency_ms: number
+}[]}
+export type BenchmarkComparison = {
+  baseline: BenchmarkSummary; candidate: BenchmarkSummary; compatible: boolean
+  delta: Record<string, number | null>
+}
+
+export const benchmarkRuns = (offset = 0, signal?: AbortSignal) =>
+  adminRequest<{items: BenchmarkSummary[]; next_offset: number | null}>(`/admin/benchmarks?offset=${offset}`, {signal})
+export const benchmarkDetail = (id: string, signal?: AbortSignal) =>
+  adminRequest<BenchmarkDetail>(`/admin/benchmarks/${encodeURIComponent(id)}`, {signal})
+export const compareBenchmarkRuns = (baseline: string, candidate: string, signal?: AbortSignal) =>
+  adminRequest<BenchmarkComparison>(`/admin/benchmarks/compare?baseline=${encodeURIComponent(baseline)}&candidate=${encodeURIComponent(candidate)}`, {signal})

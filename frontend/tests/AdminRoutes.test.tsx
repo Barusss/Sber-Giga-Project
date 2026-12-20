@@ -35,6 +35,7 @@ beforeEach(() => {
       if (token === 'secret-token') return Promise.resolve(response(200, healthPayload))
       return Promise.resolve(response(401, {detail: 'Admin access required'}))
     }
+    if (url.includes('/admin/benchmarks')) return Promise.resolve(response(200, {items: [], next_offset: null}))
     if (url.includes('/expertise-logs/')) {
       return Promise.resolve(response(200, {
         items: [], next_offset: null, enabled: true, payloads_enabled: false,
@@ -68,10 +69,10 @@ test('renders the existing operations log and debug panel under /admin/diagnosti
   expect(screen.getByRole('button', {name: 'Открыть журнал диагностики'})).toBeInTheDocument()
 })
 
-test('renders the benchmarks placeholder under /admin/benchmarks', async () => {
+test('renders the benchmarks page under /admin/benchmarks', async () => {
   saveAdminToken('secret-token')
   renderApp('/admin/benchmarks')
-  expect(await screen.findByText('Бенчмарки скоро будут доступны')).toBeInTheDocument()
+  expect(await screen.findByText('Нет сохранённых прогонов.')).toBeInTheDocument()
 })
 
 test('keeps existing user routes available and hides the debug panel when admin is disabled', async () => {
@@ -101,5 +102,5 @@ test('shows the admin navigation link only on the admin route', async () => {
   saveAdminToken('secret-token')
   renderApp('/admin/benchmarks')
   expect(await screen.findByRole('link', {name: 'Администрирование'})).toHaveAttribute('href', '/admin')
-  expect(await screen.findByText('Бенчмарки скоро будут доступны')).toBeInTheDocument()
+  expect(await screen.findByText('Нет сохранённых прогонов.')).toBeInTheDocument()
 })
