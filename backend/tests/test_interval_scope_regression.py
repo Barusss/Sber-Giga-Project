@@ -54,3 +54,29 @@ def test_exact_scoped_interval_with_punctuation_and_units(required, stated):
 ])
 def test_different_scope_bounds_and_alternatives_stay_unresolved(required, stated):
     assert not tool_verify_engineering_params(required, stated)["supports_safe"]
+
+
+@pytest.mark.parametrize("required,stated", [
+    ("Г-5: частота от 50 Гц до 50 Гц.", "Г-5: частота 50 Гц."),
+    ("Частота от 40 Гц до 60 Гц.", "Частота 40–60 Гц."),
+    ("Мощность от 20 МВт до 30 МВт.", "Мощность 20–30 МВт."),
+    ("Т-4: мощность 100 МВА.", "Т-4: мощность 100 МВА."),
+])
+def test_explicit_repeated_units_and_same_tag(required, stated):
+    assert tool_verify_engineering_params(required, stated)["comparison_status"] == "match"
+
+
+@pytest.mark.parametrize("required,stated", [
+    ("Г-5: частота от 50 Гц до 50 Гц.", "Г-6: частота 50 Гц."),
+    ("Г-5: частота от 50 Гц до 50 Гц.", "Г-5: частота 50 Гц в аварийном режиме."),
+    ("Г-5: частота от 50 Гц до 50 Гц.", "Г-5: частота около 50 Гц."),
+    ("Г-5: частота от 50 Гц до 50 Гц.", "Г-5: частота 50–60 Гц."),
+    ("Г-5: частота от 40 Гц до 60 Гц.", "Г-5: частота 50 Гц."),
+    ("Г-5: допустимый диапазон частоты от 50 Гц до 50 Гц.", "Г-5: частота 50 Гц."),
+    ("Частота от 40 Гц до 60 кГц.", "Частота 40 Гц."),
+    ("Т-4: мощность 100 МВА.", "Другой объект X-3: мощность 100 МВА."),
+])
+def test_repeated_units_or_object_scope_do_not_create_false_match(required, stated):
+    result = tool_verify_engineering_params(required, stated)
+    assert not result["supports_safe"], result
+    assert result["comparison_status"] == "unknown"

@@ -279,6 +279,27 @@ TARGETED_SELECTION_PROMPT = """
 """
 
 
+TARGETED_EVIDENCE_RULES = """
+Оценивай именно требуемое действие, объект, условия и числовые параметры.
+Совпадение термина или числа само по себе не доказывает выполнение требования.
+Предварительная запись не доказывает окончательное выполнение. Не выдавай
+отсутствие доказательства или неизвестность за установленное противоречие.
+Подтверждай или опровергай только по доступному дословному источнику в рамках
+этого условия. Поле preview_only — подсказка, а не источник для цитирования.
+"""
+
+TARGETED_FINAL_PROMPT = TARGETED_EVIDENCE_RULES + """
+Это итоговый раунд, дополнительных функций нет. Учитывай новые кандидаты
+из search_claim_evidence для соответствующего claim_id, полный текст из
+get_candidate_context и серверный итоговый пакет источников. Полный текст
+имеет приоритет над противоречащим предварительным фрагментом. Ошибка функции
+не является доказательством. verify_params: unknown означает, что сравнение
+не доказано (не conflicts); mismatch может подтверждать противоречие только
+для того же объекта и условий; match не подтверждает смысловое соответствие
+самостоятельно. Сформируй итоговый JSON по исходной схеме.
+"""
+
+
 class TargetedTools:
     """Scoped traversal of the existing server-ranked candidate pool."""
     def __init__(self, ranked, atoms, claims, initial):
@@ -356,7 +377,7 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     config = getattr(ai, "config", settings)
     base_packet = {**build_packet(initial), "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
     base = json.dumps(base_packet, ensure_ascii=False)
-    selection = prompt + TARGETED_SELECTION_PROMPT
+    selection = prompt + TARGETED_EVIDENCE_RULES + TARGETED_SELECTION_PROMPT
     if (len(dispatcher.selected) == sum(len(r["obligation_ids"]) for r in ranked)
             or estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS)
             > config.requirements_grouped_context_tokens):
@@ -379,8 +400,9 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
         for k, v in output["result"].items() if k not in ("text", "context_sources")
     }} for output in outputs]
     final = json.dumps({**build_packet(selected), "tool_results": summary}, ensure_ascii=False)
+    final_prompt = prompt + TARGETED_FINAL_PROMPT
     if (len(json.dumps(summary, ensure_ascii=False).encode()) > MAX_TOOL_BYTES
-            or estimate_reservation(prompt, final, config=config) > config.requirements_grouped_context_tokens):
+            or estimate_reservation(final_prompt, final, config=config) > config.requirements_grouped_context_tokens):
         raise DeepSeekResponseError("Targeted finalization exceeds context budget (truncated).")
     diagnostics.record("targeted.tools", calls=len(outputs), selected_pairs=len(dispatcher.selected))
-    return ai.complete_json(system_prompt=prompt, user_prompt=final), selected
+    return ai.complete_json(system_prompt=final_prompt, user_prompt=final), selected

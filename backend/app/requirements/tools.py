@@ -1173,7 +1173,7 @@ def _verification_text(text: str) -> str:
                 label = _TABLE_LABEL_OP_RE.sub("", label).strip()
                 cell = f"{label_op.group('op')} {cell}"
             extra.append(f"{label} {cell} {unit}")
-    return text + "\n" + "\n".join(extra)
+    return _normalize_repeated_range_units(text + "\n" + "\n".join(extra))
 
 
 _SIGNED_NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
@@ -1232,6 +1232,24 @@ _VERIFICATION_RANGE_RE = re.compile(
     r"(?:\s*(?P<unit>о\.?\s*е\.?|" + _UNIT_SRC + r")(?![а-яёa-z0-9]))?",
     re.I,
 )
+# Repeated units at the two ends of one explicit interval.
+_REPEATED_UNIT_RANGE_RE = re.compile(
+    r"(?<![\w.])(?:от[ \t]*)?" + _SIGNED_NUMBER + r"[ \t]*(?P<first>" + _UNIT_SRC
+    + r")(?![а-яёa-z0-9])[ \t]*(?:до|\.{2,}|…|[–—-])[ \t]*"
+    + _SIGNED_NUMBER + r"[ \t]*(?P<second>" + _UNIT_SRC + r")(?![а-яёa-z0-9])", re.I,
+)
+
+
+def _normalize_repeated_range_units(text):
+    def replace(match):
+        if _canonical_unit(match["first"]) != _canonical_unit(match["second"]):
+            return match.group()
+        start, end = match.span("first")
+        return (match.group()[:start-match.start()] + " " * (end-start)
+                + match.group()[end-match.start():])
+    return _REPEATED_UNIT_RANGE_RE.sub(replace, text)
+
+
 _VERIFICATION_QUANTITY_RE = re.compile(
     r"(?<![\w.,])(?P<value>" + _SIGNED_NUMBER + r")\s*(?P<unit>"
     + _UNIT_SRC + r")(?![а-яёa-z0-9])"
@@ -1267,7 +1285,16 @@ def _equipment_ids(text):
 def explicit_equipment_scope_conflict(left: str, right: str) -> bool:
     """Disjoint explicit equipment IDs cannot establish the same object."""
     a, b = _equipment_ids(left), _equipment_ids(right)
-    return any(ids.isdisjoint(b[kind]) for kind, ids in a.items() if kind in b)
+    if any(ids.isdisjoint(b[kind]) for kind, ids in a.items() if kind in b):
+        return True
+    # Explicit heading tags, not arbitrary hyphenated codes in prose.
+    def heading_ids(text):
+        return {m.group("tag").casefold() for m in re.finditer(
+            r"(?m)^[ \t]*(?:(?i:(?:другой[ \t]+)?объект)[ \t]+)?"
+            r"(?P<tag>[А-ЯЁA-Z]{1,8}-\d+(?:[-/]\d+)*)[ \t]*:",
+            _normalize_typography(text))}
+    left_tags, right_tags = heading_ids(left), heading_ids(right)
+    return len(left_tags) == len(right_tags) == 1 and left_tags.isdisjoint(right_tags)
 
 
 def _local_parameter_context(text, start):
@@ -1310,7 +1337,7 @@ def _parameter_context_for_unit(text, start, unit):
 
 def _verification_ranges(text: str) -> list[dict[str, str]]:
     found = []
-    for line in _normalize_typography(text).splitlines():
+    for line in _normalize_repeated_range_units(_normalize_typography(text)).splitlines():
         line = _NORMATIVE_CODE_RE.sub(" ", line)
         for match in _VERIFICATION_RANGE_RE.finditer(line):
             unit = match.group("unit")
@@ -1491,13 +1518,14 @@ def _mask_intervals(text: str) -> str:
     """Keep bounds out of the legacy scalar power/voltage/quantity check."""
     def mask(match):
         return ' ' * len(match.group())
-    text = _TOLERANCE_RE.sub(mask, _normalize_typography(text))
+    text = _TOLERANCE_RE.sub(mask, _normalize_repeated_range_units(_normalize_typography(text)))
+    text = _REPEATED_UNIT_RANGE_RE.sub(mask, text)
     return _VERIFICATION_RANGE_RE.sub(
         lambda m: mask(m) if m.group('unit') else m.group(), text
     )
 
 
-def _explicit_tolerance_scalar_values(required, text):
+def _explicit_tolerance_scalar_values(required, text, *, strict_suffix=False):
     """Only compare physical tolerance intervals with explicitly stated scalars.
 
     Equal units alone are not enough. Require the same parameter context
@@ -1520,6 +1548,8 @@ def _explicit_tolerance_scalar_values(required, text):
             if re.search(r"(?:" + _COMPARISON_SRC
                          + r"|\b(?:от|до|около|примерно|порядка|минимум|максимум|ориентировочно)|[<>=~≈≤≥])\s*$",
                          prefix, re.I):
+                continue
+            if strict_suffix and line[match.end():].strip(" ."):
                 continue
             context = _parameter_context_for_unit(line, match.start(), required["unit"])
             if not _same_parameter_context(required, {"context": context}):
@@ -1860,6 +1890,11 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         mismatch_types.append("object_scope_unknown" if znp_ip else "missing")
     tu_ranges = _verification_ranges(tu_text)
     znp_ranges = _verification_ranges(znp_text)
+    if _REPEATED_UNIT_RANGE_RE.search(tu_text) or (
+            _REPEATED_UNIT_RANGE_RE.search(znp_text) and
+            (tu_ranges or _VERIFICATION_QUANTITY_RE.search(tu_text))):
+        mismatches.append("Диапазон с различными единицами на границах требует проверки")
+        mismatch_types.append("range_scope_unknown")
     tu_tolerances = _verification_tolerances(tu_text)
     znp_tolerances = _verification_tolerances(znp_text)
     tu_lifetimes = _verification_lifetimes(tu_text)
@@ -2016,6 +2051,16 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     range_uncertain = False
     for required in tu_ranges:
         candidates = _comparable_intervals(required, znp_ranges + znp_tolerances)
+        # A degenerate interval can express one exact assigned value, but
+        # not when it describes an operating capability or a conditional limit.
+        if (not candidates and not znp_ranges and not znp_tolerances
+                and required["lower"] == required["upper"]
+                and not required.get("qualifiers")
+                and not re.search(r"диапазон|допустим|рабоч|предел|при |режим|не менее|не более",
+                                  required["context"], re.I)):
+            values = _explicit_tolerance_scalar_values(required, znp_scalar_text, strict_suffix=True)
+            if values and all(value == Decimal(required["lower"]) for value in values):
+                continue
         if not candidates or not all(_same_interval(required, c) for c in candidates):
             range_uncertain = True
             break

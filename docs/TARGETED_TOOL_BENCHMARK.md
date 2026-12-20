@@ -26,8 +26,8 @@ At most two logical model requests per case (provider retries may differ).
 No provider is called in reference mode. Do not report its scripted answers
 or local latency as empirical model performance.
 
-- Task success = exact expected relation, scoped literal evidence and correct
-  complete expected tool calls / all attempted tasks.
+- Task success = exact expected relation and disclosed literal evidence / all
+  attempted tasks; strict success additionally requires the expected tool calls.
 - Tool calling = successful, expected name+argument calls / all requested calls.
   Zero calls produces null, not 100%. Expected-call recall and dispatcher
   validity are shown separately. Duplicates and extra calls are not correct.

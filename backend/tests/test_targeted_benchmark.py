@@ -80,3 +80,41 @@ def test_tool_selection_prompt_exposes_available_claims_not_hidden_evidence():
             assert TARGETED_SELECTION_PROMPT in kw["system_prompt"]
             return {"content": json.dumps({"relation": "no_link", "atom_id": None, "quote": ""})}
     assert not run_case(case, Client())["task_success"]
+
+
+def test_finalization_uses_disclosed_source_not_stale_preview():
+    from app.requirements.matching_tools import TARGETED_FINAL_PROMPT
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "context")
+    _, packet, literal = fixture(case)
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"tool_calls": [{"id": "1", "type": "function", "function": {
+                "name": "get_candidate_context",
+                "arguments": json.dumps({"claim_id": case["claim_id"], "atom_id": case["atom_id"]})
+            }}]}
+        def complete_json(self, **kw):
+            assert TARGETED_FINAL_PROMPT in kw["system_prompt"]
+            final = json.loads(kw["user_prompt"])
+            row = next(r for r in final["candidates"] if r["atom_id"] == case["atom_id"])
+            assert row["text"] == literal and row["text_kind"] == "source"
+            assert all("correct" not in r and "success" not in r for r in final["tool_results"])
+            return {"relation": case["expected_relation"], "atom_id": case["atom_id"], "quote": literal}
+    assert run_case(case, Client())["task_success"]
+
+
+def test_finalization_does_not_disclose_unrequested_hidden_candidate():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "search")
+    class Client:
+        def complete_tool_selection(self, **kw):
+            visible = json.loads(kw["user_prompt"])["candidates"][0]["atom_id"]
+            return {"tool_calls": [{"id": "1", "type": "function", "function": {
+                "name": "get_candidate_context",
+                "arguments": json.dumps({"claim_id": case["claim_id"], "atom_id": visible})
+            }}]}
+        def complete_json(self, **kw):
+            final = json.loads(kw["user_prompt"])
+            assert case["atom_id"] not in [r["atom_id"] for r in final["candidates"]]
+            return {"relation": "no_link", "atom_id": None, "quote": ""}
+    result = run_case(case, Client())
+    assert result["error"] is None
+    assert not result["task_success"]

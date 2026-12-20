@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TargetedTools
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
@@ -17,7 +17,7 @@ PROMPT = (
     "Сопоставь техническое условие и кандидатов. "
     "Ответ строго JSON: relation (supports, conflicts, partial, needs_review, no_link), "
     "atom_id и quote (дословная цитата кандидата; пустая строка и null atom_id для no_link/needs_review)."
-)
+) + TARGETED_EVIDENCE_RULES
 
 
 def fixture(case):
@@ -71,18 +71,23 @@ def score_answer(case, literal, packet, reports, answer):
     quote = answer["quote"]
     if not isinstance(quote, str) or quote.strip() != literal.strip():
         return False
+    return quote.strip() in disclosed_candidates(packet, reports).get(gold["atom_id"], "")
+
+
+def disclosed_candidates(packet, reports):
+    """Sources actually returned to the model, not the hidden fixture."""
     disclosed = {row["atom_id"]: row["text"] for row in packet["candidates"] if row.get("text_kind") != "preview_only"}
     for report in reports:
         if not report.get("success"):
             continue
         result = report["result"]
-        if result.get("claim_id") != case["claim_id"]:
+        if result.get("claim_id") != packet["claim_id"]:
             continue
         if report["name"] == "get_candidate_context":
             disclosed[result["atom_id"]] = result["text"]
         elif report["name"] == "search_claim_evidence":
             disclosed.update({row["atom_id"]: row["text"] for row in result["candidates"]})
-    return quote.strip() in disclosed.get(gold["atom_id"], "")
+    return disclosed
 
 
 def run_case(case, client=None, *, tools_enabled=True):
@@ -138,7 +143,12 @@ def run_case(case, client=None, *, tools_enabled=True):
             else:
                 # Do not expose gold labels or scoring fields to the provider.
                 final["tool_results"] = [{"name": r["name"], "result": r["result"]} for r in reports]
-                answer = client.complete_json(system_prompt=PROMPT, user_prompt=json.dumps(final, ensure_ascii=False))
+                disclosed = disclosed_candidates(packet, reports)
+                final["candidates"] = [
+                    {"atom_id": aid, "text": value, "text_kind": "source"}
+                    for aid, value in disclosed.items()
+                ] + [row for row in packet["candidates"] if row["atom_id"] not in disclosed]
+                answer = client.complete_json(system_prompt=PROMPT + TARGETED_FINAL_PROMPT, user_prompt=json.dumps(final, ensure_ascii=False))
         else:
             answer = json.loads(first["content"])
     except Exception as exc:
