@@ -108,7 +108,7 @@ def test_finalization_uses_disclosed_source_not_stale_preview():
     assert run_case(case, Client())["task_success"]
 
 
-def test_finalization_does_not_disclose_unrequested_hidden_candidate():
+def test_irrelevant_native_context_triggers_bounded_search_not_hidden_injection():
     case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "search")
     class Client:
         def complete_tool_selection(self, **kw):
@@ -119,8 +119,42 @@ def test_finalization_does_not_disclose_unrequested_hidden_candidate():
             }}]}
         def complete_json(self, **kw):
             final = json.loads(kw["user_prompt"])
-            assert case["atom_id"] not in [r["atom_id"] for r in final["candidates"]]
+            assert case["atom_id"] in [r["atom_id"] for r in final["candidates"]]
+            assert any(r["name"] == "search_claim_evidence" for r in final["tool_results"])
             return {"relation": "no_link", "atom_id": None, "quote": ""}
     result = run_case(case, Client())
     assert result["error"] is None
     assert not result["task_success"]
+    assert result["tool_calling"]["orchestrator_calls"] == 1
+
+
+def test_missing_context_is_recovered_without_crediting_model_tool_call():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "context")
+    _, _, literal = fixture(case)
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"content": '{"no_tools":true}'}
+        def complete_json(self, **kw):
+            packet = json.loads(kw["user_prompt"])
+            assert any(r["atom_id"] == case["atom_id"] and r["text"] == literal
+                       and r["text_kind"] == "source" for r in packet["candidates"])
+            return {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
+    result = run_case(case, Client())
+    assert result["task_success"] and not result["strict_task_success"]
+    assert result["tool_calling"]["requested_calls"] == 0
+    assert result["tool_calling"]["orchestrator_matching_calls"] == 1
+    assert result["tool_reports"][0]["origin"] == "orchestrator"
+
+
+def test_clear_answer_does_not_trigger_automatic_tools():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "no_tool")
+    _, _, literal = fixture(case)
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"content": '{"no_tools":true}'}
+        def complete_json(self, **kw):
+            assert not json.loads(kw["user_prompt"])["tool_results"]
+            return {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
+    result = run_case(case, Client())
+    assert result["task_success"] and result["strict_task_success"]
+    assert not result["tool_calling"]["orchestrator_calls"]

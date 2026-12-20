@@ -255,3 +255,23 @@ def test_malformed_native_selection_preserves_successful_next_batch():
     batch, answer = result["answers"][0]
     assert agent._targeted_pair_results(batch, answer) == {
         (obligation.id, rows[1]["clause_id"])}
+
+
+def test_targeted_gap_routing_respects_claim_scope_and_remaining_limit():
+    from types import SimpleNamespace
+    from app.requirements.matching_tools import TargetedTools, targeted_gap_calls
+    rows = [{"clause_id": "a", "obligation_ids": ["one"]},
+            {"clause_id": "b", "obligation_ids": ["two"]},
+            {"clause_id": "hidden-one", "obligation_ids": ["one"]},
+            {"clause_id": "hidden-two", "obligation_ids": ["two"]}]
+    atoms = {r["clause_id"]: SimpleNamespace(text="unrelated note") for r in rows}
+    tools = TargetedTools(rows, atoms, {"one": "Насос Н-1.", "two": "Котёл К-2."}, rows[:2])
+    packet = {"znp_candidates": [{"atom_id": "a", "text": "Примечание"},
+                                 {"atom_id": "b", "text": "Примечание"}]}
+    assert not targeted_gap_calls(packet, tools, [], 0)
+    planned = targeted_gap_calls(packet, tools, [], 1)
+    assert len(planned) == 1
+    assert planned[0]["name"] == "search_claim_evidence"
+    result = tools.execute(planned[0]["name"], planned[0]["arguments"])
+    assert [r["atom_id"] for r in result["candidates"]] == ["hidden-one"]
+    assert tools.more_candidate_claim_ids() == ["two"]

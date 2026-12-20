@@ -6,6 +6,7 @@ The numerical verifier supplies hints, not a semantic compliance verdict.
 from __future__ import annotations
 
 import json
+import re
 from time import perf_counter
 
 from app.requirements.tools import tool_verify_engineering_params
@@ -387,6 +388,90 @@ class TargetedTools:
             return {"error": "invalid_arguments"}
 
 
+def targeted_gap_calls(packet, dispatcher, outputs, remaining):
+    """Bounded local routing from visible evidence gaps, never from gold labels.
+
+    This is only a retrieval/verification heuristic, not a compliance decision.
+    At most one extra action per unresolved claim and no hidden candidate reads.
+    """
+    from app.requirements.tools import (
+        _content_tokens, _normalize_quote_text, _VERIFICATION_QUANTITY_RE,
+        explicit_equipment_scope_conflict,
+    )
+
+    if remaining <= 0:
+        return []
+    visible = packet.get("znp_candidates", packet.get("candidates", []))
+    more = set(dispatcher.more_candidate_claim_ids())
+    planned = []
+    incomplete = re.compile(r"предварительн|(?:см\.|согласно)\s+(?:приложени|таблиц|пункт)|"
+                            r"указан\w*\s+в\s+(?:родительск|другом)", re.I)
+
+    def words(value):
+        return {word for word in _content_tokens(value) if not word.isdigit()}
+
+    def add(name, oid, aid, reason):
+        if len(planned) >= remaining or (name, oid, aid) in dispatcher.calls:
+            return False
+        args = {"claim_id": oid}
+        if aid is not None:
+            args["atom_id"] = aid
+        planned.append({"name": name, "arguments": json.dumps(args, ensure_ascii=False),
+                        "reason": reason})
+        return True
+
+    def tags(value):
+        return set(re.findall(r"(?<!\w)[а-яёa-z]{1,8}[-–]\d+(?!\w)", value.casefold()))
+
+    for oid, claim in dispatcher.claims.items():
+        if len(planned) >= remaining:
+            continue
+        claim_words = words(claim)
+        candidates = []
+        for row in visible:
+            aid = row.get("atom_id", row.get("clause_id"))
+            if (oid, aid) not in dispatcher.initial:
+                continue
+            text = row.get("text", "")
+            if not isinstance(text, str) or not text:
+                continue
+            overlap = len(claim_words & words(text))
+            tag_match = bool(tags(claim) & tags(text))
+            if (overlap or tag_match) and not explicit_equipment_scope_conflict(claim, text):
+                candidates.append((overlap, aid, text, row.get("text_kind")))
+        candidates.sort(key=lambda c: -c[0])
+        relevant_ids = {c[1] for c in candidates}
+        if any(o["result"].get("claim_id") == oid and not o["result"].get("error")
+               and ((o["name"] == "search_claim_evidence" and o["result"].get("candidates"))
+                    or (o["name"] in {"get_candidate_context", "verify_params"}
+                        and o["result"].get("atom_id") in relevant_ids))
+               for o in outputs):
+            continue
+        # Exact visible source is sufficient for routing, not necessarily
+        # for compliance. Avoid fetching more solely because rank has more.
+        canonical_claim = _normalize_quote_text(claim).strip(" .")
+        if canonical_claim and any(
+                kind != "preview_only" and not incomplete.search(text)
+                and canonical_claim == _normalize_quote_text(text).strip(" .")
+                for _, _, text, kind in candidates):
+            continue
+        preview = next((c for c in candidates if c[3] == "preview_only"), None)
+        if preview and add("get_candidate_context", oid, preview[1], "relevant_preview"):
+            continue
+        substantive = [c for c in candidates if c[3] != "preview_only"
+                       and not incomplete.search(c[2])
+                       and c[0] * 2 >= len(claim_words)]
+        if not substantive and oid in more:
+            if add("search_claim_evidence", oid, None, "no_substantive_visible_candidate"):
+                continue
+        if substantive and _VERIFICATION_QUANTITY_RE.search(claim):
+            # A different number, unit or range in a relevant visible
+            # candidate warrants a check. Unknown is not a contradiction.
+            _, aid, _, _ = substantive[0]
+            add("verify_params", oid, aid, "numeric_comparison_unresolved")
+    return planned
+
+
 def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     """Use one selection round, then finalize only the disclosed candidates."""
     from app.ai.deepseek import DeepSeekResponseError
@@ -420,7 +505,10 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     for call in first.get("tool_calls", []):
         function = call["function"]
         output = dispatcher.execute(function["name"], function["arguments"])
-        outputs.append({"name": function["name"], "result": output})
+        outputs.append({"name": function["name"], "result": output, "origin": "model"})
+    for call in targeted_gap_calls(base_packet, dispatcher, outputs, MAX_TOOL_CALLS - len(outputs)):
+        outputs.append({"name": call["name"], "result": dispatcher.execute(call["name"], call["arguments"]),
+                        "origin": "orchestrator", "reason": call["reason"]})
     selected = dispatcher.selected_rows()
     # Full literal sources for selected rows are in the server-built final packet.
     # Do not repeat their texts in the tool results.
