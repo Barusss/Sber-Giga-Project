@@ -304,7 +304,8 @@ def targeted_selection_status(message):
     if message.get("tool_calls"):
         return "native_calls"
     try:
-        if json.loads(message.get("content")) == {"no_tools": True}:
+        value = json.loads(message.get("content"))
+        if isinstance(value, dict) and set(value) == {"no_tools"} and value["no_tools"] is True:
             return "no_tools"
     except (TypeError, ValueError):
         pass
@@ -494,11 +495,18 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     base_packet = {**build_packet(initial), "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
     base = json.dumps(base_packet, ensure_ascii=False)
     selection = TARGETED_SELECTION_PROMPT
-    if (len(dispatcher.selected) == sum(len(r["obligation_ids"]) for r in ranked)
-            or estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS)
-            > config.requirements_grouped_context_tokens):
-        return ai.complete_json(system_prompt=prompt,
-                                user_prompt=json.dumps(build_packet(ranked), ensure_ascii=False)), ranked
+    skip_reason = None
+    if (not dispatcher.more_candidate_claim_ids()
+            and not targeted_gap_calls(base_packet, dispatcher, [], MAX_TOOL_CALLS)):
+        skip_reason = "complete_initial"
+    elif estimate_reservation(selection, base, config=config, tools=TARGETED_TOOLS) > config.requirements_grouped_context_tokens:
+        skip_reason = "context_budget"
+    if skip_reason:
+        full = json.dumps(build_packet(ranked), ensure_ascii=False)
+        if estimate_reservation(prompt, full, config=config) > config.requirements_grouped_context_tokens:
+            raise DeepSeekResponseError("Targeted direct finalization exceeds context budget (truncated).")
+        diagnostics.record("targeted.tools.skipped", reason=skip_reason)
+        return ai.complete_json(system_prompt=prompt, user_prompt=full), ranked
     first = validate_targeted_selection(ai.complete_tool_selection(
         system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS))
     outputs = []
@@ -521,5 +529,15 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     if (len(json.dumps(summary, ensure_ascii=False).encode()) > MAX_TOOL_BYTES
             or estimate_reservation(final_prompt, final, config=config) > config.requirements_grouped_context_tokens):
         raise DeepSeekResponseError("Targeted finalization exceeds context budget (truncated).")
-    diagnostics.record("targeted.tools", calls=len(outputs), selected_pairs=len(dispatcher.selected))
+    diagnostics.record("targeted.tools", calls=len(outputs),
+                       model_calls=sum(o["origin"] == "model" for o in outputs),
+                       orchestrator_calls=sum(o["origin"] == "orchestrator" for o in outputs),
+                       selection_status=targeted_selection_status(first),
+                       selected_pairs=len(dispatcher.selected))
+    for output in outputs:
+        result = output["result"]
+        diagnostics.record("targeted.tool", tool=output["name"] if output["name"] in {
+            "search_claim_evidence", "get_candidate_context", "verify_params"} else "unknown",
+            origin=output["origin"], reason=output.get("reason"),
+            success="error" not in result, error=result.get("error"))
     return ai.complete_json(system_prompt=final_prompt, user_prompt=final), selected

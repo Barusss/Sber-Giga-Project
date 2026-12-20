@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_gap_calls, MAX_TOOL_CALLS
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_gap_calls, MAX_TOOL_CALLS, validate_targeted_selection
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
@@ -101,6 +101,7 @@ def run_case(case, client=None, *, tools_enabled=True):
     reports, answer, error = [], None, None
     requested = valid = matched = selected = executed = wrapper_valid = 0
     auto_requested = auto_valid = auto_matched = 0
+    selection_status = "not_applicable" if not tools_enabled else "not_received"
     try:
         if not tools_enabled:
             if client is None:
@@ -117,7 +118,12 @@ def run_case(case, client=None, *, tools_enabled=True):
         requested = batch.requested
         wrapper_valid = batch.valid_count
         if batch.error:
+            selection_status = "invalid_calls"
             raise ValueError(batch.error)
+        if tools_enabled:
+            selection_status = targeted_selection_status(first) if client is not None else "scripted_reference"
+            if client is not None:
+                validate_targeted_selection(first)
         for call in batch.valid_calls:
             fn = call.get("function", {}) if isinstance(call, dict) else {}
             name, raw = fn.get("name"), fn.get("arguments")
@@ -136,7 +142,7 @@ def run_case(case, client=None, *, tools_enabled=True):
             if correct:
                 expected[sig] -= 1
                 matched += 1
-            reports.append({"name": name, "success": ok, "correct": correct, "result": result, "origin": "model"})
+            reports.append({"name": name, "success": ok, "correct": correct, "result": result, "origin": "model", "arguments": raw})
         if tools_enabled and client is not None:
             for call in targeted_gap_calls(packet, dispatcher, reports, MAX_TOOL_CALLS - requested):
                 name, raw = call["name"], call["arguments"]
@@ -150,7 +156,7 @@ def run_case(case, client=None, *, tools_enabled=True):
                 if correct:
                     expected[sig] -= 1
                 reports.append({"name": name, "success": ok, "correct": correct, "result": result,
-                                "origin": "orchestrator", "reason": call["reason"]})
+                                "origin": "orchestrator", "reason": call["reason"], "arguments": raw})
         if tools_enabled:
             final = {**packet, "tool_results": reports}
             if client is None:
@@ -175,7 +181,7 @@ def run_case(case, client=None, *, tools_enabled=True):
     return {"case_id": case["id"], "category": case["category"], "split": case["split"],
             "task_success": answer_ok, "strict_task_success": strict,
             "answer_correct": answer_ok, "expected_relation": case["expected_relation"],
-            "answer": answer, "error": error, "tool_reports": reports,
+            "answer": answer, "error": error, "tool_reports": reports, "selection_status": selection_status,
             "tool_calling": {"requested_calls": requested, "valid_calls": valid, "wrapper_valid_calls": wrapper_valid,
                              "selected_name_calls": selected, "executed_calls": executed,
                              "successful_matching_calls": matched, "expected_calls": expected_count,
@@ -224,6 +230,9 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     strict_passed = sum(r["strict_task_success"] is True for r in results)
     return {**metadata, "strict_task_success": ({"total": len(results), "passed": strict_passed, "percent": _percent(strict_passed, len(results))} if tools_enabled else None), "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
                                                          "percent": _percent(passed, len(results))},
+            "selection_outcomes": dict(Counter(r["selection_status"] for r in results)),
+            "orchestrator_reasons": dict(Counter(report["reason"] for r in results
+                for report in r["tool_reports"] if report.get("origin") == "orchestrator")),
             "tool_calling": {**totals,
                 "argument_accuracy_percent": _percent(totals["successful_matching_calls"], totals["selected_name_calls"]),
                 "selection_accuracy_percent": _percent(totals["selected_name_calls"], totals["requested_calls"]),
@@ -232,6 +241,7 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
                 "correct_percent": _percent(totals["successful_matching_calls"], totals["requested_calls"]),
                 "call_validity_percent": _percent(totals["wrapper_valid_calls"], totals["requested_calls"]),
                 "tool_accuracy_percent": _percent(totals["successful_matching_calls"], totals["expected_calls"]),
+                "orchestrator_correct_percent": _percent(totals["orchestrator_matching_calls"], totals["orchestrator_calls"]),
                 "assisted_expected_call_recall_percent": _percent(
                     totals["successful_matching_calls"] + totals["orchestrator_matching_calls"], totals["expected_calls"])},
             "latency": {"scope": "end_to_end_live" if client is not None else "local_reference",

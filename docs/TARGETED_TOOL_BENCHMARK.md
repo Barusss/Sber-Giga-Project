@@ -66,3 +66,30 @@ python -m app.benchmark_execution.targeted_cli --live --without-tools --split ev
 This measures access to extra evidence, not an equal-full-information ablation.
 Use distinct checkpoint paths. No new paid experiments were performed to set
 the scoring criteria.
+
+## Selection and bounded local orchestration
+
+The native-selection system prompt contains no answer schema. A model may
+request up to 12 scoped calls or return `{"no_tools":true}`. Its textual
+answer is never accepted as a final judgment (an unexpected JSON object is
+logged; malformed JSON/call envelopes are rejected). Final JSON is a separate
+request even if no native tool was requested. Thus live tool mode uses at most
+two logical model requests per case; a tool-free baseline still uses one.
+
+The shared production/benchmark router may fill one unresolved gap per claim
+using only visible initial candidates, claim text, scope and remaining rank
+availability. Total native and local calls are capped at 12. It never uses
+evaluation labels or reads undisclosed sources to choose a call. Its decisions
+are retrieval hints, not proof of compliance. Final evidence remains scoped.
+Production keeps existing context/byte limits and direct-JSON path when all
+candidates are visible with no detected gap.
+
+The metric schema and evaluation labels are unchanged. `execution_protocol`
+prevents mixing checkpoints across orchestration versions. Native Tool Calling,
+argument accuracy, strict success and expected-call recall still score only
+model calls. Automatic calls are **not** counted as model successes:
+`orchestrator_calls`, `orchestrator_matching_calls`,
+`orchestrator_correct_percent` and `assisted_expected_call_recall_percent`
+describe the assisted system separately. Case reports contain call origin and
+local routing reason; selection outcomes show native calls, no-tools and
+unexpected content. Reference mode remains scripted, not empirical.

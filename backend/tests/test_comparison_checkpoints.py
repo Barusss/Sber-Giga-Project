@@ -899,3 +899,57 @@ def test_authorized_uncertain_retry_uses_increased_limit_and_keeps_old_reservati
     assert counts["requests_attempted"] == 2
     assert counts["uncertain"] == 0
     assert counts["saved"] == 1
+
+
+def test_targeted_no_tools_selection_checkpoint_can_resume_final(database):
+    import json
+    from types import SimpleNamespace
+    from app.core.config import Settings
+    from app.requirements.matching_tools import complete_targeted
+    from app.requirements.llm_tracking import TrackedRequirementsLLM
+
+    Factory, job_id = database
+    rows = [{"clause_id": aid, "obligation_ids": ["claim"]} for aid in ("a", "b", "c")]
+    atoms = {aid: SimpleNamespace(text="Служебное примечание", context_sources=[])
+             for aid in ("a", "b", "c")}
+    atoms["c"].text = "Насос Н-1 предусмотрен."
+
+    def packet(selected):
+        return {"phase": "targeted", "tu_requirement": {"id": "r", "text": "Насос Н-1"},
+                "obligations": [{"id": "claim", "text": "Насос Н-1"}],
+                "znp_candidates": [{"atom_id": row["clause_id"], "text": atoms[row["clause_id"]].text,
+                                     "obligation_ids": row["obligation_ids"]} for row in selected]}
+
+    class Model:
+        config = Settings(_env_file=None, deepseek_max_tokens=100)
+        selections = finals = 0
+
+        def last_usage_total(self):
+            return 15
+
+        def complete_tool_selection(self, **kwargs):
+            self.selections += 1
+            with Factory() as db:
+                db.get(OperationJob, job_id).pause_requested = True
+                db.commit()
+            return {"content": '{"no_tools":true}'}
+
+        def complete_json(self, **kwargs):
+            self.finals += 1
+            assert [r["atom_id"] for r in json.loads(kwargs["user_prompt"])["znp_candidates"]] == ["a", "b", "c"]
+            return {"links": [], "no_links": []}
+
+    model = Model()
+    first = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, model, Factory))
+    with pytest.raises(ComparisonPause):
+        complete_targeted(first, "Compare", packet, rows, atoms, {"claim": "Насос Н-1"})
+    with Factory() as db:
+        records = db.scalars(select(ComparisonLLMCheckpoint)).all()
+        assert len(records) == 1 and records[0].status == "succeeded"
+        db.get(OperationJob, job_id).pause_requested = False
+        db.commit()
+    resumed = TrackedRequirementsLLM(CheckpointedDeepSeek(job_id, model, Factory))
+    answer, selected = complete_targeted(resumed, "Compare", packet, rows, atoms, {"claim": "Насос Н-1"})
+    assert answer == {"links": [], "no_links": []}
+    assert len(selected) == 3 and (model.selections, model.finals) == (1, 1)
+    assert checkpoint_counts(job_id, Factory)["requests_attempted"] == 2
