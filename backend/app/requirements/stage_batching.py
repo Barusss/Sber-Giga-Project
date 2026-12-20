@@ -85,10 +85,11 @@ class StageJob:
     output_estimate: int
 
 
-def build_stage_payload(phase, jobs, points):
+def build_stage_payload(phase, jobs, points, *, inline_unique=False):
     # Store every long literal string only once. This works across TU,
     # candidate evidence and source excerpts, with no truncation.
     texts, ids = {}, {}
+    uses = Counter()
     def pack(value, key=''):
         if (isinstance(value, str) and len(value) >= 40
                 and not (key == 'id' or key.endswith('_id') or key.endswith('_ids'))):
@@ -96,6 +97,7 @@ def build_stage_payload(phase, jobs, points):
                 ref = f"t{len(ids)+1}"
                 ids[value] = ref
                 texts[ref] = value
+            uses[ids[value]] += 1
             return {"text_ref": ids[value]}
         if isinstance(value, dict):
             return {k: pack(v, k) for k, v in value.items()}
@@ -114,6 +116,17 @@ def build_stage_payload(phase, jobs, points):
             point_pool[pid] = pack(points.context(job.requirement))
         tasks.append({"job_id": job.id, "point_id": point_ids[key],
                       "data": pack(job.payload)})
+    if inline_unique:
+        def inline(obj):
+            if isinstance(obj, dict):
+                if set(obj) == {"text_ref"} and uses[obj["text_ref"]] == 1:
+                    return texts[obj["text_ref"]]
+                return {k: inline(v) for k, v in obj.items()}
+            if isinstance(obj, list):
+                return [inline(v) for v in obj]
+            return obj
+        tasks, point_pool = inline(tasks), inline(point_pool)
+        texts = {k: v for k, v in texts.items() if uses[k] > 1}
     return {"phase": phase, "stage_jobs": tasks, "tu_points": point_pool,
             "text_pool": texts}
 
@@ -126,7 +139,7 @@ def encode_jobs(phase, jobs, points):
 def prepare_stage_request(phase, jobs, points, *, compact_format=False):
     if not compact_format:
         return encode_jobs(phase, jobs, points), None
-    return compact_request(build_stage_payload(phase, jobs, points), records=True)
+    return compact_request(build_stage_payload(phase, jobs, points, inline_unique=True), records=True)
 
 
 def batch_prompt(single_prompt):
@@ -157,7 +170,7 @@ def stage_batches(phase, jobs, points, prompt, *, compact_format=False, config=N
         max_bytes = (config.requirements_grouped_context_tokens - len(prompt.encode("utf-8"))
                      - 256 - config.deepseek_max_tokens)
         if compact_format:
-            return compact_fits(build_stage_payload(phase, batch, points), max_bytes)
+            return compact_fits(build_stage_payload(phase, batch, points, inline_unique=True), max_bytes)
         return len(encode_jobs(phase, batch, points).encode("utf-8")) <= max_bytes
     batch = []
     for group in grouped.values():

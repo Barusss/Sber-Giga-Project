@@ -5,13 +5,14 @@ import json
 from collections import Counter
 
 ID_FIELDS = frozenset({
-    "id", "job_id", "atom_id", "requirement_id", "obligation_id", "link_id",
+    "id", "job_id", "atom_id", "claim_id", "requirement_id", "obligation_id", "link_id",
     "fragment_id", "document_id", "clause_id", "candidate_ids",
     "context_candidate_ids", "evidence_ids", "uncertain_ids", "obligation_ids", "allowed_evidence_ids",
 })
 SHARED_FIELDS = frozenset({
     "tu_requirement", "requirement", "obligation", "evidence", "znp_candidates",
     "candidates", "source_fragments", "context_sources", "requirements",
+    "range_sources", "evidence_ranges", "range_ids", "section_path", "warnings",
     "conditions", "obligations", "mismatches", "point_source_ids", "context_source_ids", "source_ids",
 })
 
@@ -22,7 +23,7 @@ ID_PROMPT = """
 задания разрешены только его собственные кандидаты и доказательства.
 """
 POOL_PROMPT = """
-record_pool содержит общие неизменённые объекты и массивы.
+record_pool содержит общие неизменённые объекты, массивы и строки.
 {"record_ref":"r1"} означает полное значение record_pool["r1"].
 Раскрой ссылки, в том числе вложенные, перед проверкой каждого задания.
 Ссылки на text_pool сохраняют прежний смысл. Общий пул не расширяет список
@@ -95,10 +96,14 @@ def pool_records(payload):
         return signatures[key]
 
     def collect(value, eligible=False):
-        if eligible and isinstance(value, (dict, list)) and value:
+        if eligible and isinstance(value, (dict, list, str)) and value:
             key = signature(value)
             if len(key) >= 80:
                 counts[key] += 1
+                # A repeated parent will be emitted once. Its children count
+                # again only when also used outside that record.
+                if counts[key] > 1:
+                    return
         if isinstance(value, dict):
             for k, v in value.items():
                 if k != "text_pool":
@@ -111,7 +116,7 @@ def pool_records(payload):
     records, keys = {}, {}
 
     def pack(value, eligible=False):
-        if eligible and isinstance(value, (dict, list)) and value:
+        if eligible and isinstance(value, (dict, list, str)) and value:
             key = signature(value)
             if counts[key] > 1:
                 if key not in keys:
