@@ -350,3 +350,16 @@ class ComparisonAtomReview(Base):
         JSON().with_variant(JSONB(), "postgresql"), nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class BenchmarkRun(Base):
+    """Immutable completed benchmark report, separate from comparison projects."""
+    __tablename__ = "benchmark_runs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    dataset_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    dataset_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    mode: Mapped[str] = mapped_column(String(16), nullable=False)
+    git_sha: Mapped[str] = mapped_column(String(64), nullable=False)
+    report: Mapped[dict] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), nullable=False)

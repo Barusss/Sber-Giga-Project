@@ -10,6 +10,7 @@ import time
 
 from app.requirements.matching_tools import TARGETED_TOOLS, TargetedTools
 from .metrics import latency_stats, _percent
+from .tool_calls import validate_tool_calls
 
 DATASET = Path(__file__).parent / "data" / "targeted_v2.json"
 PROMPT = (
@@ -66,17 +67,16 @@ def run_case(case, client=None):
     requested = valid = matched = 0
     try:
         if client is None:
-            calls = [{"function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for c in case["acceptable_calls"]]
+            calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(case["acceptable_calls"])]
             first = {"tool_calls": calls} if calls else {"content": json.dumps(_gold(case, literal))}
         else:
             first = client.complete_tool_selection(system_prompt=PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False), tools=TARGETED_TOOLS)
         calls = first.get("tool_calls", [])
-        if not isinstance(calls, list):
-            raise ValueError("invalid_calls")
-        requested = len(calls)
-        if requested > 12:
-            raise ValueError("too_many_calls")
-        for call in calls:
+        batch = validate_tool_calls(calls)
+        requested = batch.requested
+        if batch.error:
+            raise ValueError(batch.error)
+        for call in batch.valid_calls:
             fn = call.get("function", {}) if isinstance(call, dict) else {}
             name, raw = fn.get("name"), fn.get("arguments")
             result = dispatcher.execute(name, raw)
@@ -108,7 +108,7 @@ def run_case(case, client=None):
     answer_ok = isinstance(answer, dict) and answer.get("relation") == gold["relation"] and answer.get("atom_id") == gold["atom_id"]
     if answer_ok:
         quote = answer.get("quote")
-        answer_ok = (isinstance(quote, str) and bool(quote.strip()) and quote in literal
+        answer_ok = (isinstance(quote, str) and quote.strip() == literal.strip()
                      and (case["claim_id"], case["atom_id"]) in dispatcher.selected) if gold["quote"] else quote == ""
     success = error is None and answer_ok and requested == matched == len(case["acceptable_calls"])
     return {"case_id": case["id"], "category": case["category"], "split": case["split"],
@@ -119,7 +119,7 @@ def run_case(case, client=None):
             "latency_ms": round(elapsed, 3)}
 
 
-def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repeats=1):
+def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repeats=1, checkpoint=None):
     if repeats < 1:
         raise ValueError("repeats must be positive")
     raw = dataset_path.read_bytes()
@@ -129,16 +129,30 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     cases = [c for c in data["cases"] if split == "all" or c["split"] == split]
     if not cases:
         raise ValueError("empty split")
-    results = [dict(run_case(c, client), repeat=i+1) for i in range(repeats) for c in cases]
-    totals = {key: sum(r["tool_calling"][key] for r in results) for key in
-              ("requested_calls", "valid_calls", "successful_matching_calls", "expected_calls")}
-    passed = sum(r["task_success"] for r in results)
     config = client.config if client is not None else None
-    return {"schema_version": 2, "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+    metadata = {"schema_version": 2, "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
             "mode": "live" if client is not None else "reference", "split": split, "repeats": repeats,
             "model_config": {"model": config.deepseek_model, "thinking": config.deepseek_thinking,
                              "max_tokens": config.deepseek_max_tokens} if config else {"model": "scripted-reference"},
-            "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
+            }
+    if checkpoint is not None:
+        checkpoint.initialize(metadata)
+    results = []
+    for i in range(repeats):
+        for case in cases:
+            key = f"{i+1}:{case['id']}"
+            prior = checkpoint.before(key) if checkpoint else None
+            if prior is not None:
+                results.append(prior)
+                continue
+            result = dict(run_case(case, client), repeat=i+1)
+            if checkpoint:
+                checkpoint.after(key, result)
+            results.append(result)
+    totals = {key: sum(r["tool_calling"][key] for r in results) for key in
+              ("requested_calls", "valid_calls", "successful_matching_calls", "expected_calls")}
+    passed = sum(r["task_success"] for r in results)
+    return {**metadata, "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
                                                          "percent": _percent(passed, len(results))},
             "tool_calling": {**totals,
                 "correct_percent": _percent(totals["successful_matching_calls"], totals["requested_calls"]),
