@@ -3,6 +3,7 @@ import math
 from functools import lru_cache
 import re
 from decimal import Decimal
+from fractions import Fraction
 from typing import Any
 
 from app.requirements.schemas import RequirementCategory, ZNPClause
@@ -138,7 +139,7 @@ _UNIT_SRC = (
     r"|(?:тыс\.?\s*)?(?:м3|м³|л)\s*/\s*(?:ч|с|мин)"
     r"|(?:[кК][гГ]|[тТ])\s*/\s*(?:мин|[чЧсС])"
     r"|(?:[МмкК]?[Пп][Аа])"
-    r"|(?:°\s*[СсCc])"
+    r"|(?:°\s*[СсCcFfФф])"
     r"|(?:[кКмМ]?[вВ][тТ])"
     r"|(?:[кКмМ]?[вВ][аА][рР])"
     r"|(?:[кКмМ]?[вВ][аА])"
@@ -276,6 +277,7 @@ def _canonical_unit(raw: str) -> str:
     unit = re.sub(r"у\s*\.\s*т\s*\.", "ут", unit)
     unit = unit.replace("²", "2").replace("³", "3")
     unit = re.sub(r"°\s*c", "°с", unit)
+    unit = re.sub(r"°\s*[fф]", "°f", unit)
     unit = unit.replace("·", "*").replace("×", "*").replace("х", "*")
     unit = re.sub(r"\s+", "", unit)
     unit = unit.replace(".", "").replace("(", "").replace(")", "")
@@ -614,14 +616,15 @@ def _constraint_entails(required, stated):
     Keep retrieval's equality scoring unchanged. Do not infer containment
     for capabilities, tolerances or ranges from this one-sided comparison.
     """
-    if _constraint_values_match(required, stated):
+    if required["unit"] == stated["unit"] and _constraint_values_match(required, stated):
         return True
-    if (required["unit"] != stated["unit"]
+    if (_physical_family(required["unit"]) != _physical_family(stated["unit"])
             or required["comparison"] != stated["comparison"]
             or required["comparison"] not in {"min", "max"}
             or not _same_parameter_context(required, stated)):
         return False
-    left, right = Decimal(required["value"]), Decimal(stated["value"])
+    left = _physical_value(Fraction(required["value"]), required["unit"])
+    right = _physical_value(Fraction(stated["value"]), stated["unit"])
     if left == right:
         return not required.get("strict") or bool(stated.get("strict"))
     return right > left if required["comparison"] == "min" else right < left
@@ -1266,7 +1269,7 @@ _EQUIPMENT_ID_RE = re.compile(
     r"\b(?P<kind>(?i:генератор|трансформатор|турбин|кот[её]л|насос|агрегат|"
     r"компрессор|двигател|реактор))(?i:\w*)"
     r"(?:[ \t]*№[ \t]*(?P<number>\d+(?:[./-]\d+)*[А-ЯЁа-яёA-Za-z]?)"
-    r"|[ \t]+(?:№[ \t]*)?(?P<letter>[А-ЯЁA-Z]))(?!\w)"
+    r"|[ \t]+(?:№[ \t]*)?(?P<letter>[А-ЯЁA-Z]{1,8}-\d+(?:[-/]\d+)*|[А-ЯЁA-Z]))(?!\w)"
 )
 
 
@@ -1290,8 +1293,8 @@ def explicit_equipment_scope_conflict(left: str, right: str) -> bool:
     # Explicit heading tags, not arbitrary hyphenated codes in prose.
     def heading_ids(text):
         return {m.group("tag").casefold() for m in re.finditer(
-            r"(?m)^[ \t]*(?:(?i:(?:другой[ \t]+)?объект)[ \t]+)?"
-            r"(?P<tag>[А-ЯЁA-Z]{1,8}-\d+(?:[-/]\d+)*)[ \t]*:",
+            r"(?m)^[ \t]*(?:(?i:[а-яёa-z]+)[ \t]+){0,3}"
+            r"(?P<tag>[А-ЯЁA-Z]{1,8}-\d+(?:[-/]\d+)*)[ \t]*(?::|[ \t]+[-–—][ \t]+)",
             _normalize_typography(text))}
     left_tags, right_tags = heading_ids(left), heading_ids(right)
     return len(left_tags) == len(right_tags) == 1 and left_tags.isdisjoint(right_tags)
@@ -1321,7 +1324,7 @@ def _local_parameter_context(text, start):
 # pressure, temperature or mass flow of different media or equipment merely
 # because the units and values coincide.
 _CONTEXT_REQUIRED_UNITS = frozenset({
-    "па", "кпа", "мпа", "°с",
+    "па", "кпа", "мпа", "°с", "°f",
     "т/ч", "т/с", "т/мин", "кг/ч", "кг/с", "кг/мин",
 })
 
@@ -1360,9 +1363,15 @@ def _verification_ranges(text: str) -> list[dict[str, str]]:
             suffix = line[match.end():].strip(" .;,")
             qualifiers = _normalize_space(suffix).casefold() if re.search(
                 r"\b(?:режим\w*|при|если|кроме|либо|или)\b", suffix, re.I) else ""
+            # "Only" explicitly limits available capability. Retain the
+            # marker separately so it does not change parameter identity.
+            restricted = bool(re.search(r"\bтолько\s*$", context, re.I))
+            if restricted:
+                context = re.sub(r"\bтолько\s*$", "", context, flags=re.I).strip()
             found.append(dict(lower=_normalize_number(match.group("lower")),
                               upper=_normalize_number(match.group("upper")),
                               unit=normalized_unit, context=context,
+                              **({"restricted": True} if restricted else {}),
                               **({"qualifiers": qualifiers} if qualifiers else {})))
     return found
 
@@ -1400,6 +1409,11 @@ def _verification_quantities(text: str) -> list[dict[str, str | None]]:
                 # of the preceding sibling parameter as its identity.
                 context = group.group("label") + " параметры пара"
             item["context"] = context
+        item.setdefault("context", _local_parameter_context(text, match.start()))
+        # For cross-unit comparisons a trailing restriction must agree too.
+        suffix = re.split(r"[;\n]|[.!?](?:\s|$)", text[match.end():], maxsplit=1)[0].strip(" .,")
+        if suffix:
+            item["suffix"] = suffix
         found.append(item)
     # An address number is an explicit identifier, not an unparsed physical
     # quantity. Compare it separately instead of certifying an empty result.
@@ -1493,14 +1507,15 @@ def _interval_context_matches(left, right):
     if _same_parameter_context(normalized(left), normalized(right)):
         return True
     return (not left.get("context", "").strip() and not right.get("context", "").strip()
+            and left["unit"] == right["unit"]
             and left["unit"] not in _CONTEXT_REQUIRED_UNITS
             and right["unit"] not in _CONTEXT_REQUIRED_UNITS)
 
 
 def _interval_bounds(item):
     # Only explicitly supported physical unit families are converted.
-    unit, factor = _SCALAR_UNITS.get(item["unit"], (item["unit"], 1))
-    return unit, Decimal(item["lower"]) * factor, Decimal(item["upper"]) * factor
+    unit = _physical_family(item["unit"])
+    return unit, _physical_value(Fraction(item["lower"]), item["unit"]), _physical_value(Fraction(item["upper"]), item["unit"])
 
 
 def _comparable_intervals(required, candidates):
@@ -1542,7 +1557,8 @@ def _explicit_tolerance_scalar_values(required, text, *, strict_suffix=False):
         for match in _VERIFICATION_QUANTITY_RE.finditer(line):
             if any(lo <= match.start() < hi for lo, hi in limits):
                 continue
-            if _canonical_unit(match.group("unit")) != required["unit"]:
+            unit = _canonical_unit(match.group("unit"))
+            if _physical_family(unit) != _physical_family(required["unit"]):
                 continue
             prefix = line[:match.start()].rstrip()
             if re.search(r"(?:" + _COMPARISON_SRC
@@ -1554,7 +1570,9 @@ def _explicit_tolerance_scalar_values(required, text, *, strict_suffix=False):
             context = _parameter_context_for_unit(line, match.start(), required["unit"])
             if not _same_parameter_context(required, {"context": context}):
                 continue
-            values.append(Decimal(_normalize_number(match.group("value"))))
+            if unit != required["unit"] and line[match.end():].strip(" .,"):
+                continue
+            values.append(_value_in_unit(_normalize_number(match.group("value")), unit, required["unit"]))
     return values
 
 
@@ -1653,7 +1671,8 @@ def _explicit_bound_values(requirement, text):
         for match in _VERIFICATION_QUANTITY_RE.finditer(line):
             if any(lo <= match.start() < hi for lo, hi in limits):
                 continue
-            if _canonical_unit(match.group("unit")) != requirement["unit"]:
+            unit = _canonical_unit(match.group("unit"))
+            if _physical_family(unit) != _physical_family(requirement["unit"]):
                 continue
             prefix = line[:match.start()].rstrip()
             if re.search(r"(?:" + _COMPARISON_SRC
@@ -1665,7 +1684,7 @@ def _explicit_bound_values(requirement, text):
             shared = expected & tokens
             if len(shared) < 2:
                 continue
-            if (requirement["unit"] in _CONTEXT_REQUIRED_UNITS
+            if ((requirement["unit"] in _CONTEXT_REQUIRED_UNITS or unit != requirement["unit"])
                     and not _same_parameter_context(requirement, {"context": context})):
                 continue
             # IDs of equipment, not numeric values or dimension symbols.
@@ -1677,7 +1696,10 @@ def _explicit_bound_values(requirement, text):
             from app.requirements.coverage import semantic_scope_conflict
             if semantic_scope_conflict(requirement["context"], context):
                 continue
-            result.append(Decimal(_normalize_number(match.group("value"))))
+            if unit != requirement["unit"] and line[match.end():].strip(" .,"):
+                # Trailing conditions would need a separate parsed scope.
+                continue
+            result.append(_value_in_unit(_normalize_number(match.group("value")), unit, requirement["unit"]))
     return list(dict.fromkeys(result))
 
 
@@ -1769,6 +1791,85 @@ _SCALAR_UNITS = {"мвт": ("active_power", 1000000), "квт": ("active_power",
                  "кв": ("voltage", 1000), "в": ("voltage", 1)}
 
 
+# Only unambiguous physical dimensions; apparent power is not active
+# power, and a temperature conversion is affine rather than a scale factor.
+_PHYSICAL_SCALES = {
+    **_SCALAR_UNITS,
+    "вт": ("active_power", 1), "ва": ("apparent_power", 1),
+    "па": ("pressure", 1), "кпа": ("pressure", 1000), "мпа": ("pressure", 1000000),
+    "м": ("length", 1000), "см": ("length", 10), "мм": ("length", 1), "км": ("length", 1000000),
+    "с": ("time", 1000000), "мс": ("time", 1000), "мкс": ("time", 1),
+    "мин": ("time", 60000000), "ч": ("time", 3600000000),
+    "гц": ("frequency", 1), "кгц": ("frequency", 1000),
+    "кг/с": ("mass_flow", 1), "кг/мин": ("mass_flow", Fraction(1, 60)),
+    "кг/ч": ("mass_flow", Fraction(1, 3600)), "т/с": ("mass_flow", 1000),
+    "т/мин": ("mass_flow", Fraction(1000, 60)), "т/ч": ("mass_flow", Fraction(1000, 3600)),
+    "°с": ("temperature", 1), "°f": ("temperature", Fraction(5, 9)),
+}
+
+
+def _physical_family(unit):
+    return _PHYSICAL_SCALES.get(unit, (unit, 1))[0]
+
+
+def _physical_value(value, unit):
+    # Fractions retain exact boundaries, including Fahrenheit conversion.
+    if unit not in _PHYSICAL_SCALES:
+        return value
+    number = Fraction(value)
+    if unit == "°f":
+        number -= 32
+    return number * _PHYSICAL_SCALES.get(unit, (unit, 1))[1]
+
+
+def _value_in_unit(value, source, target):
+    if source == target:
+        return Fraction(value)
+    normalized = _physical_value(value, source)
+    result = normalized / _PHYSICAL_SCALES[target][1]
+    return result + 32 if target == "°f" else result
+
+
+def _converted_context_matches(left, right):
+    """Prove the same parameter and scope before crediting conversion."""
+    if not _same_parameter_context(left, right):
+        return False
+    if _normalize_quote_text(left.get("suffix", "")) != _normalize_quote_text(right.get("suffix", "")):
+        return False
+    # Plain exact values only: no approximation, negation, or inequality
+    # may silently become equality after conversion.
+    for row in (left, right):
+        context = row.get("context", "")
+        if re.search(r"(?:" + _COMPARISON_SRC
+                     + r"|\b(?:около|примерно|порядка|ориентировочно|либо|или|не)\b|[<>=~≈≤≥])",
+                     context, re.I):
+            return False
+    return True
+
+
+def _converted_rating_status(left, right, families, required_values, stated_values):
+    """Fallback for ratings outside the named-equipment scalar extractor."""
+    required = [r for r in left if _physical_family(r["unit"]) in families]
+    stated = [r for r in right if _physical_family(r["unit"]) in families]
+    if ({(r["value"], r["unit"]) for r in required} != required_values
+            or {(r["value"], r["unit"]) for r in stated} != stated_values):
+        return None
+    if not required or not stated or {r["unit"] for r in required} == {r["unit"] for r in stated}:
+        return None
+    statuses = []
+    for row in required:
+        candidates = [r for r in stated if _physical_family(r["unit"]) == _physical_family(row["unit"])
+                      and _converted_context_matches(row, r)]
+        if not candidates:
+            return "unknown"
+        outcomes = {_physical_value(row["value"], row["unit"]) == _physical_value(r["value"], r["unit"])
+                    for r in candidates}
+        statuses.append("match" if outcomes == {True} else "mismatch" if outcomes == {False} else "unknown")
+    if "unknown" in statuses:
+        return "unknown"
+    return "mismatch" if "mismatch" in statuses else "match"
+
+
 def scoped_scalar_parameters(text):
     """Extract explicit local ratings, retaining the exact local value span."""
     # Intervals describe bounds, and their endpoints are not scalar ratings.
@@ -1794,6 +1895,8 @@ def scoped_scalar_parameters(text):
             if labels:
                 tail = local[labels[-1].end():]
                 identity = re.match(r"\s*(?:№\s*|[-–]\s*)([\w]+(?:[./-]\w+)*)", tail)
+                if not identity:
+                    identity = re.match(r"\s+([А-ЯЁA-Z]{1,8}-\d+(?:[-/]\d+)*)(?!\w)", tail)
                 if identity:
                     identifier = identity.group(1).casefold()
                 # Another named equipment between the scoped label and the
@@ -1805,10 +1908,11 @@ def scoped_scalar_parameters(text):
                 (r"номинальн\w*", "nominal"), (r"максимальн\w*", "maximum"),
                 (r"установленн\w*", "installed"), (r"фактическ\w*", "actual"),
                 (r"минимальн\w*", "minimum")] if re.search(pattern, local, re.I)), None)
+            suffix = re.split(r"[,;]|[.!?](?:\s|$)", line[match.end():], maxsplit=1)[0].strip(" .,")
             result.append({"object": scope, "object_id": identifier, "parameter": family, "unit": unit,
                            "value": _normalize_number(match.group("value")),
                            "normalized": Decimal(_normalize_number(match.group("value"))) * factor,
-                           "quote": match.group(), "context": local.strip(),
+                           "quote": match.group(), "context": local.strip(), "suffix": suffix,
                            "start": line_offset + match.start(), "end": line_offset + match.end(),
                            "characteristic": characteristic})
     return result
@@ -1827,7 +1931,8 @@ def _compare_scoped_scalars(required, stated, families):
             continue
         same = [r for r in right if r["parameter"] == row["parameter"]
                 and r["object"] == row["object"] and r["object_id"] == row["object_id"]
-                and r.get("characteristic") == row.get("characteristic")]
+                and r.get("characteristic") == row.get("characteristic")
+                and (r["unit"] == row["unit"] or _converted_context_matches(row, r))]
         unknown = [r for r in right if r["parameter"] == row["parameter"]
                    and (not r["object"] or (r["object"] == row["object"]
                         and (r["object_id"] == row["object_id"]
@@ -1907,6 +2012,8 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     tu_scalar_text = _mask_intervals(tu_text)
     znp_scalar_text = _mask_intervals(znp_text)
 
+    tu_quantities = _verification_quantities(tu_scalar_text)
+    znp_quantities = _verification_quantities(znp_scalar_text)
     left_scalars = scoped_scalar_parameters(tu_scalar_text)
     right_scalars = scoped_scalar_parameters(znp_scalar_text)
     scalar_checks = []
@@ -1946,9 +2053,17 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     if compare_family({"active_power", "apparent_power"}, tu_power, znp_power):
         pass
     elif tu_power and znp_power and tu_power != znp_power:
-        mismatches.append(f"Несовпадение мощности: ТУ={tu_power}, ЗнП={znp_power}")
-        power_range = any(r["unit"] in {"квт", "мвт", "ква", "мва"} for r in tu_ranges)
-        mismatch_types.append("range_scope_unknown" if power_range else "mismatch")
+        converted = _converted_rating_status(tu_quantities, znp_quantities,
+                                            {"active_power", "apparent_power"}, tu_power, znp_power)
+        if converted == "match":
+            scoped_families.update({"active_power", "apparent_power"})
+        else:
+            mismatches.append(f"Несовпадение мощности: ТУ={tu_power}, ЗнП={znp_power}")
+            power_range = any(r["unit"] in {"квт", "мвт", "ква", "мва"} for r in tu_ranges)
+            mismatch_types.append("range_scope_unknown" if power_range else
+                                  "object_scope_unknown" if converted == "unknown" else "mismatch")
+            if converted == "mismatch":
+                scoped_families.update({"active_power", "apparent_power"})
     elif tu_power and not znp_power:
         mismatches.append(f"В ЗнП не указано значение мощности из ТУ ({tu_power})")
         mismatch_types.append("missing")
@@ -1962,8 +2077,15 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         mismatches.append(f"В ЗнП не указано значение напряжения из ТУ ({tu_volt})")
         mismatch_types.append("missing")
     elif tu_volt and znp_volt and tu_volt != znp_volt:
-        mismatches.append(f"Несовпадение напряжения: ТУ={tu_volt}, ЗнП={znp_volt}")
-        mismatch_types.append("mismatch")
+        converted = _converted_rating_status(tu_quantities, znp_quantities,
+                                            {"voltage"}, tu_volt, znp_volt)
+        if converted == "match":
+            scoped_families.add("voltage")
+        else:
+            mismatches.append(f"Несовпадение напряжения: ТУ={tu_volt}, ЗнП={znp_volt}")
+            mismatch_types.append("object_scope_unknown" if converted == "unknown" else "mismatch")
+            if converted == "mismatch":
+                scoped_families.add("voltage")
 
     # 3. Категория надёжности
     cat_re = r"\b(I{1,3}|1|2|3)\s*(?:-?[аяе]?\s*)?категори"
@@ -2001,18 +2123,21 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         same_unit = [
             candidate
             for candidate in znp_constraints
-            if candidate["unit"] == requirement["unit"]
+            if (candidate["unit"] == requirement["unit"] or
+                (requirement["comparison"] in {"min", "max"}
+                 and candidate["comparison"] in {"min", "max"}
+                 and _physical_family(candidate["unit"]) == _physical_family(requirement["unit"])))
         ]
         contextual = [
             candidate
             for candidate in same_unit
             if (_same_parameter_context(requirement, candidate)
-                if requirement["unit"] in _CONTEXT_REQUIRED_UNITS
+                if requirement["unit"] in _CONTEXT_REQUIRED_UNITS or candidate["unit"] != requirement["unit"]
                 else _contexts_overlap(requirement["context_tokens"], candidate["context_tokens"]))
         ]
         if (not contextual and not requirement["context_tokens"]
                 and requirement["unit"] not in _CONTEXT_REQUIRED_UNITS):
-            contextual = same_unit
+            contextual = [c for c in same_unit if c["unit"] == requirement["unit"]]
         if not contextual:
             values = _explicit_bound_values(requirement, znp_text)
             if values:
@@ -2027,7 +2152,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             else:
                 mismatches.append(_constraint_missing_message(requirement))
                 mismatch_types.append("missing")
-        elif not (any(_constraint_values_match(requirement, candidate)
+        elif not (any(requirement["unit"] == candidate["unit"] and _constraint_values_match(requirement, candidate)
                       for candidate in contextual)
                   or all(_constraint_entails(requirement, candidate)
                          for candidate in contextual)):
@@ -2046,8 +2171,6 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             mismatches.append(f"В ЗнП не найден нормативный код: {code}")
             mismatch_types.append("missing")
 
-    tu_quantities = _verification_quantities(tu_scalar_text)
-    znp_quantities = _verification_quantities(znp_scalar_text)
     range_uncertain = False
     for required in tu_ranges:
         candidates = _comparable_intervals(required, znp_ranges + znp_tolerances)
@@ -2062,8 +2185,19 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             if values and all(value == Decimal(required["lower"]) for value in values):
                 continue
         if not candidates or not all(_same_interval(required, c) for c in candidates):
-            range_uncertain = True
-            break
+            # An explicitly restricted operating capability cannot cover a
+            # required interval extending outside it. A merely different
+            # range still needs semantic review (allowable vs operating).
+            _, low, high = _interval_bounds(required)
+            if (candidates and re.search(r"\bрабоч\w*\s+диапазон", required["context"], re.I)
+                    and all(c.get("restricted") and
+                            (bounds := _interval_bounds(c))[1] <= bounds[2]
+                            and (bounds[1] > low or bounds[2] < high) for c in candidates)
+                    and low <= high):
+                mismatches.append("Явно ограниченный рабочий диапазон не покрывает требуемый")
+                mismatch_types.append("mismatch")
+            else:
+                range_uncertain = True
     if range_uncertain:
         # A wider capability and a violated allowable interval are not the
         # same engineering claim. Retain both bounds for expert review.
@@ -2077,6 +2211,21 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if _SCALAR_UNITS.get(required["unit"], (None,))[0] in scoped_families:
             continue
         candidates = [q for q in znp_quantities if q["unit"] == required["unit"]]
+        converted = [q for q in znp_quantities if q["unit"] != required["unit"]
+                     and _physical_family(q["unit"]) == _physical_family(required["unit"])]
+        is_bound = any(c["unit"] == required["unit"] and c["value"] == required["value"]
+                       and c["comparison"] in {"min", "max"} for c in tu_constraints)
+        if converted and is_bound:
+            # The threshold was evaluated above against converted scalar
+            # values or bounds. Do not compare it again as an exact rating.
+            continue
+        if converted:
+            # Do not let an equivalent value at another operating point or
+            # on another object satisfy a numeric obligation.
+            scoped_converted = [q for q in converted if _converted_context_matches(required, q)]
+            if not candidates and not scoped_converted:
+                object_uncertain = True
+            candidates.extend(scoped_converted)
         if required["unit"] in _CONTEXT_REQUIRED_UNITS and candidates:
             scoped = [q for q in candidates if _same_parameter_context(required, q)]
             if not scoped:
@@ -2087,10 +2236,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         ):
             object_uncertain = True
         own_candidates = [q for q in candidates if q["object"] == required["object"]]
-        is_bound = any(c["unit"] == required["unit"] and c["value"] == required["value"]
-                       for c in tu_constraints)
         if required["object"] and own_candidates and not tu_ranges and not is_bound and not any(
-            q["value"] == required["value"] for q in own_candidates
+            _physical_value(q["value"], q["unit"]) == _physical_value(required["value"], required["unit"])
+            for q in own_candidates
         ):
             mismatches.append("Различается параметр конкретного объекта: " + str(required["object"]))
             mismatch_types.append("mismatch")
@@ -2102,9 +2250,13 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             if not candidates:
                 mismatches.append("Не найден параметр с сопоставимой единицей измерения: " + str(required["unit"]))
                 mismatch_types.append("missing")
-            elif not any(q["value"] == required["value"] for q in candidates):
+            elif not any(_physical_value(q["value"], q["unit"]) == _physical_value(required["value"], required["unit"])
+                         for q in candidates):
                 mismatches.append("Различаются значения параметра: " + str(required["unit"]))
                 mismatch_types.append("mismatch")
+            elif converted and any(_physical_value(q["value"], q["unit"]) != _physical_value(required["value"], required["unit"])
+                                   for q in candidates):
+                object_uncertain = True
     if object_uncertain:
         mismatches.append("Числовые параметры относятся к разным объектам")
         mismatch_types.append("object_scope_unknown")
