@@ -27,3 +27,43 @@ def test_wrong_tool_and_omission_are_not_success():
     result = run_case(case, Client())
     assert not result["task_success"]
     assert result["tool_calling"]["requested_calls"] == 0
+
+
+def test_common_success_requires_disclosed_literal_and_explicit_null():
+    from app.benchmarks.targeted import score_answer
+    cases = json.loads(DATASET.read_text())["cases"]
+    case = next(c for c in cases if c["category"] == "context")
+    dispatcher, packet, literal = fixture(case)
+    answer = {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
+    assert not score_answer(case, literal, packet, [], answer)
+    args = case["acceptable_calls"][0]["arguments"]
+    report = {"name": "get_candidate_context", "success": True,
+              "result": dispatcher.execute("get_candidate_context", json.dumps(args))}
+    assert score_answer(case, literal, packet, [report], answer)
+    wrong = next(c for c in cases if c["category"] == "objects")
+    _, packet, literal = fixture(wrong)
+    assert not score_answer(wrong, literal, packet, [], {"relation": "no_link", "quote": ""})
+
+
+def test_without_tools_uses_same_packet_and_no_tool_denominator():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "no_tool")
+    _, packet, literal = fixture(case)
+    class Client:
+        def complete_json(self, **kw):
+            assert json.loads(kw["user_prompt"]) == packet
+            return {"relation": "supports", "atom_id": case["atom_id"], "quote": literal}
+    result = run_case(case, Client(), tools_enabled=False)
+    assert result["task_success"]
+    assert result["strict_task_success"] is None
+    assert result["tool_calling"]["expected_calls"] == 0
+
+
+def test_common_and_strict_success_are_separate():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "units_ranges")
+    _, _, literal = fixture(case)
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"content": json.dumps({"relation": "supports", "atom_id": case["atom_id"], "quote": literal})}
+    result = run_case(case, Client())
+    assert result["task_success"]
+    assert not result["strict_task_success"]

@@ -40,3 +40,29 @@ or local latency as empirical model performance.
   dataset, split, mode, schema, repeat and task counts.
 - Enable the existing admin feature/token to view /admin/benchmarks.
   No API endpoint can start a paid run or write a benchmark.
+
+## Evaluation protocol v3
+
+The original 40 cases, labels and split are frozen. No evaluation example
+was removed or relabelled after inspecting model answers. This is a synthetic
+benchmark, not an independent engineering gold corpus. In particular, sequence
+cases require the final evidence rather than a preliminary record, and the
+strict call list is a reference policy, not the only possibly useful tool plan.
+
+The primary Task Success is now the same for tools and no-tools: correct
+relation, ID and complete literal evidence actually disclosed to the model.
+The strict score additionally requires exactly the expected successful calls;
+it is N/A without tools. Tool selection, argument accuracy, execution and
+expected-call recall are separate; an extra call is not a dispatcher error.
+The new schema_version 3 deliberately prevents comparison with old schema 2
+reports as if the metric were unchanged. To compare historical answers, replay
+their original fixture and successful tool reports through score_answer;
+do not re-query the provider for historical results.
+
+Run the live baseline with the same initial input, no tools:
+```bash
+python -m app.benchmark_execution.targeted_cli --live --without-tools --split evaluation --out /tmp/targeted-without-v3.json --git-sha FULL_COMMIT_SHA --persist
+```
+This measures access to extra evidence, not an equal-full-information ablation.
+Use distinct checkpoint paths. No new paid experiments were performed to set
+the scoring criteria.

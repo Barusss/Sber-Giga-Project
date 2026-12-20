@@ -59,14 +59,49 @@ def _gold(case, literal):
             "quote": "" if relation in {"no_link", "needs_review"} else literal}
 
 
-def run_case(case, client=None):
+def score_answer(case, literal, packet, reports, answer):
+    """Same answer criterion for both modes; only actually disclosed sources count."""
+    gold = _gold(case, literal)
+    if not isinstance(answer, dict) or not {"relation", "atom_id", "quote"} <= answer.keys():
+        return False
+    if answer["relation"] != gold["relation"] or answer["atom_id"] != gold["atom_id"]:
+        return False
+    if not gold["quote"]:
+        return answer["quote"] == ""
+    quote = answer["quote"]
+    if not isinstance(quote, str) or quote.strip() != literal.strip():
+        return False
+    disclosed = {row["atom_id"]: row["text"] for row in packet["candidates"]}
+    for report in reports:
+        if not report.get("success"):
+            continue
+        result = report["result"]
+        if result.get("claim_id") != case["claim_id"]:
+            continue
+        if report["name"] == "get_candidate_context":
+            disclosed[result["atom_id"]] = result["text"]
+        elif report["name"] == "search_claim_evidence":
+            disclosed.update({row["atom_id"]: row["text"] for row in result["candidates"]})
+    return quote.strip() in disclosed.get(gold["atom_id"], "")
+
+
+def run_case(case, client=None, *, tools_enabled=True):
     dispatcher, packet, literal = fixture(case)
     expected = Counter(_signature(c["name"], c["arguments"]) for c in case["acceptable_calls"])
+    expected_names = Counter(c["name"] for c in case["acceptable_calls"])
+    if not tools_enabled:
+        expected.clear()
+        expected_names.clear()
     started = time.perf_counter()
     reports, answer, error = [], None, None
-    requested = valid = matched = 0
+    requested = valid = matched = selected = executed = wrapper_valid = 0
     try:
-        if client is None:
+        if not tools_enabled:
+            if client is None:
+                raise ValueError("without-tools requires a live or test client")
+            answer = client.complete_json(system_prompt=PROMPT, user_prompt=json.dumps(packet, ensure_ascii=False))
+            first = {"content": json.dumps(answer)}
+        elif client is None:
             calls = [{"id": str(i), "type": "function", "function": {"name": c["name"], "arguments": json.dumps(c["arguments"])}} for i, c in enumerate(case["acceptable_calls"])]
             first = {"tool_calls": calls} if calls else {"content": json.dumps(_gold(case, literal))}
         else:
@@ -74,12 +109,17 @@ def run_case(case, client=None):
         calls = first.get("tool_calls", [])
         batch = validate_tool_calls(calls)
         requested = batch.requested
+        wrapper_valid = batch.valid_count
         if batch.error:
             raise ValueError(batch.error)
         for call in batch.valid_calls:
             fn = call.get("function", {}) if isinstance(call, dict) else {}
             name, raw = fn.get("name"), fn.get("arguments")
+            if expected_names[name] > 0:
+                selected += 1
+                expected_names[name] -= 1
             result = dispatcher.execute(name, raw)
+            executed += 1
             ok = "error" not in result
             valid += int(ok)
             try:
@@ -104,22 +144,22 @@ def run_case(case, client=None):
     except Exception as exc:
         error = type(exc).__name__
     elapsed = (time.perf_counter() - started) * 1000
-    gold = _gold(case, literal)
-    answer_ok = isinstance(answer, dict) and answer.get("relation") == gold["relation"] and answer.get("atom_id") == gold["atom_id"]
-    if answer_ok:
-        quote = answer.get("quote")
-        answer_ok = (isinstance(quote, str) and quote.strip() == literal.strip()
-                     and (case["claim_id"], case["atom_id"]) in dispatcher.selected) if gold["quote"] else quote == ""
-    success = error is None and answer_ok and requested == matched == len(case["acceptable_calls"])
+    answer_ok = error is None and score_answer(case, literal, packet, reports, answer)
+    expected_count = len(case["acceptable_calls"]) if tools_enabled else 0
+    strict = answer_ok and requested == matched == expected_count if tools_enabled else None
     return {"case_id": case["id"], "category": case["category"], "split": case["split"],
-            "task_success": success, "answer_correct": answer_ok, "expected_relation": gold["relation"],
+            "task_success": answer_ok, "strict_task_success": strict,
+            "answer_correct": answer_ok, "expected_relation": case["expected_relation"],
             "answer": answer, "error": error, "tool_reports": reports,
-            "tool_calling": {"requested_calls": requested, "valid_calls": valid,
-                             "successful_matching_calls": matched, "expected_calls": len(case["acceptable_calls"])},
+            "tool_calling": {"requested_calls": requested, "valid_calls": valid, "wrapper_valid_calls": wrapper_valid,
+                             "selected_name_calls": selected, "executed_calls": executed,
+                             "successful_matching_calls": matched, "expected_calls": expected_count},
             "latency_ms": round(elapsed, 3)}
 
 
-def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repeats=1, checkpoint=None):
+def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repeats=1, checkpoint=None, tools_enabled=True):
+    if not tools_enabled and client is None:
+        raise ValueError("without-tools requires a client")
     if repeats < 1:
         raise ValueError("repeats must be positive")
     raw = dataset_path.read_bytes()
@@ -130,10 +170,10 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     if not cases:
         raise ValueError("empty split")
     config = client.config if client is not None else None
-    metadata = {"schema_version": 2, "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+    metadata = {"schema_version": 3, "task_success_basis": "grounded_exact_answer_v3", "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
             "mode": "live" if client is not None else "reference", "split": split, "repeats": repeats,
             "model_config": {"model": config.deepseek_model, "thinking": config.deepseek_thinking,
-                             "max_tokens": config.deepseek_max_tokens} if config else {"model": "scripted-reference"},
+                             "max_tokens": config.deepseek_max_tokens, "tools": tools_enabled} if config else {"model": "scripted-reference"},
             }
     if checkpoint is not None:
         checkpoint.initialize(metadata)
@@ -145,18 +185,23 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
             if prior is not None:
                 results.append(prior)
                 continue
-            result = dict(run_case(case, client), repeat=i+1)
+            result = dict(run_case(case, client, tools_enabled=tools_enabled), repeat=i+1)
             if checkpoint:
                 checkpoint.after(key, result)
             results.append(result)
     totals = {key: sum(r["tool_calling"][key] for r in results) for key in
-              ("requested_calls", "valid_calls", "successful_matching_calls", "expected_calls")}
+              ("requested_calls", "valid_calls", "wrapper_valid_calls", "selected_name_calls", "executed_calls", "successful_matching_calls", "expected_calls")}
     passed = sum(r["task_success"] for r in results)
-    return {**metadata, "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
+    strict_passed = sum(r["strict_task_success"] is True for r in results)
+    return {**metadata, "strict_task_success": ({"total": len(results), "passed": strict_passed, "percent": _percent(strict_passed, len(results))} if tools_enabled else None), "case_count": len(results), "task_success": {"total": len(results), "passed": passed,
                                                          "percent": _percent(passed, len(results))},
             "tool_calling": {**totals,
+                "argument_accuracy_percent": _percent(totals["successful_matching_calls"], totals["selected_name_calls"]),
+                "selection_accuracy_percent": _percent(totals["selected_name_calls"], totals["requested_calls"]),
+                "unnecessary_call_percent": _percent(totals["requested_calls"]-totals["selected_name_calls"], totals["requested_calls"]),
+                "execution_success_percent": _percent(totals["valid_calls"], totals["executed_calls"]),
                 "correct_percent": _percent(totals["successful_matching_calls"], totals["requested_calls"]),
-                "call_validity_percent": _percent(totals["valid_calls"], totals["requested_calls"]),
+                "call_validity_percent": _percent(totals["wrapper_valid_calls"], totals["requested_calls"]),
                 "tool_accuracy_percent": _percent(totals["successful_matching_calls"], totals["expected_calls"])},
             "latency": {"scope": "end_to_end_live" if client is not None else "local_reference",
                         **latency_stats([r["latency_ms"] for r in results])},

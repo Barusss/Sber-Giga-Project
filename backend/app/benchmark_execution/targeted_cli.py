@@ -58,8 +58,11 @@ def main(argv=None):
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--git-sha", required=True)
     parser.add_argument("--live", action="store_true", help="Explicitly enable billable DeepSeek requests")
+    parser.add_argument("--without-tools", action="store_true", help="Live baseline with identical initial evidence")
     parser.add_argument("--persist", action="store_true", help="Save finished report in configured database")
     args = parser.parse_args(argv)
+    if args.without_tools and not args.live:
+        parser.error("--without-tools requires --live")
     if args.repeats < 1:
         parser.error("--repeats must be positive")
     if len(args.git_sha) != 40 or any(c not in "0123456789abcdef" for c in args.git_sha):
@@ -71,7 +74,7 @@ def main(argv=None):
     checkpoint = Checkpoint(args.out.with_suffix(args.out.suffix + ".checkpoint.json"), args.git_sha)
     try:
         report = run_targeted(split=args.split, client=client, dataset_path=args.dataset,
-                              repeats=args.repeats, checkpoint=checkpoint)
+                              repeats=args.repeats, checkpoint=checkpoint, tools_enabled=not args.without_tools)
         report.update(run_id=checkpoint.state["run_id"], git_sha=args.git_sha)
         atomic_json(args.out, report)
         if args.persist:
