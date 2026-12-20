@@ -220,6 +220,22 @@ def _explicit_root_heading(atom):
     return None
 
 
+def merge_related_groups(groups, fit_reason):
+    """Coalesce adjacent packets without changing atom order or evidence permissions."""
+    entries, rows, previous = [], [], set()
+    for block, items in groups:
+        direct = {c["requirement_id"] for _, candidates, _ in items for c in candidates}
+        if entries and (not previous.intersection(direct) or fit_reason(rows + items)):
+            yield entries, rows
+            entries, rows = [], []
+        entries.extend(block)
+        rows.extend(items)
+        # An oversized singleton has no rows and forms a hard boundary.
+        previous = direct
+    if entries:
+        yield entries, rows
+
+
 def section_groups(atoms, fragments_by_id=None):
     """Group contiguous root sections, not their numbered children or tables.
 

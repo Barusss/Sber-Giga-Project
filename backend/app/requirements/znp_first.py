@@ -29,7 +29,7 @@ from app.requirements.evidence_ranges import (
 )
 from app.requirements.retrieval import RequirementRetriever
 from app.requirements.grouped_matching import (
-    prepare_group_request, AtomReply, fit_reason, section_groups, split_reply, technical_content,
+    prepare_group_request, AtomReply, fit_reason, merge_related_groups, section_groups, split_reply, technical_content,
     validate_part_checks, build_payload, resolve_source_quotes,
 )
 from app.requirements.stage_batching import PointContext, StageJob, run_stage_jobs
@@ -968,7 +968,10 @@ class ZnPFirstAgent:
 
             with ThreadPoolExecutor(max_workers=self.parallelism) as pool:
                 wave = []
-                for entries, rows in prepared_groups():
+                groups = prepared_groups()
+                if self.compact_format:
+                    groups = merge_related_groups(groups, self._group_fit_reason)
+                for entries, rows in groups:
                     wave.append(submit(pool, entries, rows))
                     if len(wave) == self.parallelism:
                         yield from completed_wave(wave)
