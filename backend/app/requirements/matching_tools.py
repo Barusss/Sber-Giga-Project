@@ -350,7 +350,7 @@ class TargetedTools:
                 if (ids := [oid for oid in row["obligation_ids"]
                             if (oid, row["clause_id"]) in self.selected])]
 
-    def execute(self, name, arguments):
+    def execute(self, name, arguments, *, local=False):
         try:
             args = json.loads(arguments)
             required = {"claim_id"} if name == "search_claim_evidence" else {"claim_id", "atom_id"}
@@ -361,7 +361,8 @@ class TargetedTools:
             if oid not in self.claims:
                 return {"error": "unknown_claim"}
             aid = args.get("atom_id")
-            if aid is not None and (oid, aid) not in self.initial:
+            allowed = self.selected if local and name == "verify_params" else self.initial
+            if aid is not None and (oid, aid) not in allowed:
                 return {"error": "candidate_outside_claim_scope"}
             key = (name, oid, aid)
             if key in self.calls:
@@ -389,11 +390,11 @@ class TargetedTools:
             return {"error": "invalid_arguments"}
 
 
-def targeted_gap_calls(packet, dispatcher, outputs, remaining):
+def targeted_gap_calls(packet, dispatcher, outputs, remaining, *, verification_only=False):
     """Bounded local routing from visible evidence gaps, never from gold labels.
 
     This is only a retrieval/verification heuristic, not a compliance decision.
-    At most one extra action per unresolved claim and no hidden candidate reads.
+    At most one action per claim in a pass; read only disclosed evidence.
     """
     from app.requirements.tools import (
         _content_tokens, _normalize_quote_text, _VERIFICATION_QUANTITY_RE,
@@ -428,28 +429,34 @@ def targeted_gap_calls(packet, dispatcher, outputs, remaining):
         if len(planned) >= remaining:
             continue
         claim_words = words(claim)
-        candidates = []
+        # Rebuild candidate texts from successful, scoped disclosures.
+        # Context is not numeric verification; an earlier call can close only
+        # its own gap, not every gap attached to this requirement.
+        sources = {}
         for row in visible:
             aid = row.get("atom_id", row.get("clause_id"))
-            if (oid, aid) not in dispatcher.initial:
+            if (oid, aid) in dispatcher.initial:
+                sources[aid] = (row.get("text", ""), row.get("text_kind"))
+        for output in outputs:
+            result = output["result"]
+            if result.get("error") or result.get("claim_id") != oid:
                 continue
-            text = row.get("text", "")
+            if output["name"] == "get_candidate_context" and (oid, result.get("atom_id")) in dispatcher.initial:
+                sources[result["atom_id"]] = (result.get("text", ""), "source")
+            elif output["name"] == "search_claim_evidence":
+                for row in result.get("candidates", []):
+                    if (oid, row.get("atom_id")) in dispatcher.selected:
+                        sources[row["atom_id"]] = (row.get("text", ""), "source")
+
+        candidates = []
+        for aid, (text, kind) in sources.items():
             if not isinstance(text, str) or not text:
                 continue
             overlap = len(claim_words & words(text))
             tag_match = bool(tags(claim) & tags(text))
             if (overlap or tag_match) and not explicit_equipment_scope_conflict(claim, text):
-                candidates.append((overlap, aid, text, row.get("text_kind")))
+                candidates.append((overlap, aid, text, kind))
         candidates.sort(key=lambda c: -c[0])
-        relevant_ids = {c[1] for c in candidates}
-        if any(o["result"].get("claim_id") == oid and not o["result"].get("error")
-               and ((o["name"] == "search_claim_evidence" and o["result"].get("candidates"))
-                    or (o["name"] in {"get_candidate_context", "verify_params"}
-                        and o["result"].get("atom_id") in relevant_ids))
-               for o in outputs):
-            continue
-        # Exact visible source is sufficient for routing, not necessarily
-        # for compliance. Avoid fetching more solely because rank has more.
         canonical_claim = _normalize_quote_text(claim).strip(" .")
         if canonical_claim and any(
                 kind != "preview_only" and not incomplete.search(text)
@@ -457,20 +464,37 @@ def targeted_gap_calls(packet, dispatcher, outputs, remaining):
                 for _, _, text, kind in candidates):
             continue
         preview = next((c for c in candidates if c[3] == "preview_only"), None)
-        if preview and add("get_candidate_context", oid, preview[1], "relevant_preview"):
+        if not verification_only and preview and add("get_candidate_context", oid, preview[1], "relevant_preview"):
             continue
         substantive = [c for c in candidates if c[3] != "preview_only"
                        and not incomplete.search(c[2])
                        and c[0] * 2 >= len(claim_words)]
-        if not substantive and oid in more:
+        if not verification_only and not substantive and oid in more:
             if add("search_claim_evidence", oid, None, "no_substantive_visible_candidate"):
                 continue
         if substantive and _VERIFICATION_QUANTITY_RE.search(claim):
-            # A different number, unit or range in a relevant visible
-            # candidate warrants a check. Unknown is not a contradiction.
+            # One best scoped candidate per claim. A completed check, even
+            # unknown, must not trigger the same check again or another just
+            # to obtain a favourable result.
+            if any(name == "verify_params" and cid == oid and aid in {c[1] for c in substantive}
+                   for name, cid, aid in dispatcher.calls):
+                continue
             _, aid, _, _ = substantive[0]
             add("verify_params", oid, aid, "numeric_comparison_unresolved")
     return planned
+
+
+def targeted_recovery_calls(packet, dispatcher, outputs, remaining):
+    """Two bounded local passes, the second only for numeric gaps.
+
+    The caller appends the executed result to outputs before resuming the
+    generator; verification can then use newly disclosed text. No extra LLM.
+    """
+    for verification_only in (False, True):
+        for call in targeted_gap_calls(packet, dispatcher, outputs, remaining,
+                                       verification_only=verification_only):
+            yield call
+            remaining -= 1
 
 
 def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
@@ -514,8 +538,8 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
         function = call["function"]
         output = dispatcher.execute(function["name"], function["arguments"])
         outputs.append({"name": function["name"], "result": output, "origin": "model"})
-    for call in targeted_gap_calls(base_packet, dispatcher, outputs, MAX_TOOL_CALLS - len(outputs)):
-        outputs.append({"name": call["name"], "result": dispatcher.execute(call["name"], call["arguments"]),
+    for call in targeted_recovery_calls(base_packet, dispatcher, outputs, MAX_TOOL_CALLS - len(outputs)):
+        outputs.append({"name": call["name"], "result": dispatcher.execute(call["name"], call["arguments"], local=True),
                         "origin": "orchestrator", "reason": call["reason"]})
     selected = dispatcher.selected_rows()
     # Full literal sources for selected rows are in the server-built final packet.

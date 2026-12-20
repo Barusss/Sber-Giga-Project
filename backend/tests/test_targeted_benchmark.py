@@ -158,3 +158,22 @@ def test_clear_answer_does_not_trigger_automatic_tools():
     result = run_case(case, Client())
     assert result["task_success"] and result["strict_task_success"]
     assert not result["tool_calling"]["orchestrator_calls"]
+
+
+def test_numeric_gap_after_native_context_still_runs_verifier():
+    case = next(c for c in json.loads(DATASET.read_text())["cases"] if c["category"] == "numeric")
+    class Client:
+        def complete_tool_selection(self, **kw):
+            return {"tool_calls": [{"id": "1", "type": "function", "function": {
+                "name": "get_candidate_context",
+                "arguments": json.dumps({"claim_id": case["claim_id"], "atom_id": case["atom_id"]})
+            }}]}
+        def complete_json(self, **kw):
+            results = json.loads(kw["user_prompt"])["tool_results"]
+            verified = next(r["result"]["analysis"] for r in results if r["name"] == "verify_params")
+            assert verified["comparison_status"] == "unknown"
+            return {"relation": "needs_review", "atom_id": None, "quote": ""}
+    result = run_case(case, Client())
+    assert result["task_success"]
+    assert result["tool_calling"]["orchestrator_matching_calls"] == 1
+    assert result["tool_calling"]["successful_matching_calls"] == 1

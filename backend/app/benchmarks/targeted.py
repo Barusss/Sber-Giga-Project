@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import time
 
-from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_gap_calls, MAX_TOOL_CALLS, validate_targeted_selection
+from app.requirements.matching_tools import TARGETED_TOOLS, TARGETED_SELECTION_PROMPT, TARGETED_EVIDENCE_RULES, TARGETED_FINAL_PROMPT, TargetedTools, targeted_selection_status, targeted_recovery_calls, MAX_TOOL_CALLS, validate_targeted_selection
 from .metrics import latency_stats, _percent
 from .tool_calls import validate_tool_calls
 
@@ -144,9 +144,9 @@ def run_case(case, client=None, *, tools_enabled=True):
                 matched += 1
             reports.append({"name": name, "success": ok, "correct": correct, "result": result, "origin": "model", "arguments": raw})
         if tools_enabled and client is not None:
-            for call in targeted_gap_calls(packet, dispatcher, reports, MAX_TOOL_CALLS - requested):
+            for call in targeted_recovery_calls(packet, dispatcher, reports, MAX_TOOL_CALLS - requested):
                 name, raw = call["name"], call["arguments"]
-                result = dispatcher.execute(name, raw)
+                result = dispatcher.execute(name, raw, local=True)
                 ok = "error" not in result
                 sig = _signature(name, json.loads(raw))
                 correct = ok and expected[sig] > 0
@@ -205,7 +205,7 @@ def run_targeted(*, split="evaluation", client=None, dataset_path=DATASET, repea
     config = client.config if client is not None else None
     metadata = {"schema_version": 3, "task_success_basis": "grounded_exact_answer_v3", "dataset_id": "targeted-v2", "dataset_sha256": hashlib.sha256(raw).hexdigest(),
             "mode": "live" if client is not None else "reference", "split": split, "repeats": repeats,
-            "execution_protocol": "targeted_selection_then_final_with_gap_routing_v1",
+            "execution_protocol": "targeted_selection_then_final_with_gap_routing_v2",
             "model_config": {"model": config.deepseek_model, "thinking": config.deepseek_thinking,
                              "max_tokens": config.deepseek_max_tokens, "tools": tools_enabled} if config else {"model": "scripted-reference"},
             }

@@ -275,3 +275,28 @@ def test_targeted_gap_routing_respects_claim_scope_and_remaining_limit():
     result = tools.execute(planned[0]["name"], planned[0]["arguments"])
     assert [r["atom_id"] for r in result["candidates"]] == ["hidden-one"]
     assert tools.more_candidate_claim_ids() == ["two"]
+
+
+def test_targeted_recovery_verifies_disclosed_search_candidate_but_not_hidden_pairs():
+    import json
+    from types import SimpleNamespace
+    from app.requirements.matching_tools import TargetedTools, targeted_recovery_calls
+
+    rows = [{"clause_id": aid, "obligation_ids": ["claim"]} for aid in ("a", "b")]
+    rows.append({"clause_id": "foreign", "obligation_ids": ["other"]})
+    atoms = {aid: SimpleNamespace(text=text, context_sources=[]) for aid, text in
+             (("a", "Служебное примечание"), ("b", "Насос Н-1: давление 99 (единица не указана)."),
+              ("foreign", "Насос Н-1: давление 6 МПа."))}
+    claims = {"claim": "Насос Н-1: давление 6 МПа."}
+    tools = TargetedTools(rows, atoms, claims, rows[:1])
+    packet = {"znp_candidates": [{"atom_id": "a", "text": atoms["a"].text}]}
+    args = lambda aid: json.dumps({"claim_id": "claim", "atom_id": aid})
+    assert tools.execute("verify_params", args("b"), local=True)["error"] == "candidate_outside_claim_scope"
+    outputs = []
+    for call in targeted_recovery_calls(packet, tools, outputs, 2):
+        outputs.append({"name": call["name"], "result": tools.execute(call["name"], call["arguments"], local=True)})
+    assert [o["name"] for o in outputs] == ["search_claim_evidence", "verify_params"]
+    assert outputs[1]["result"]["atom_id"] == "b"
+    assert outputs[1]["result"]["analysis"]["comparison_status"] == "unknown"
+    assert tools.execute("verify_params", args("foreign"), local=True)["error"] == "candidate_outside_claim_scope"
+    assert tools.execute("verify_params", args("b"))["error"] == "candidate_outside_claim_scope"
