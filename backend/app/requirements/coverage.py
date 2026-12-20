@@ -661,6 +661,26 @@ def retain_confirmed_coverage(requirement, obligations, supports, previous):
     return retained
 
 
+def retain_unchanged_coverage(requirement, obligations, before, after, previous):
+    """Reuse completed decisions only on identical model input and revalidate locally."""
+    by_id = {row["obligation_id"]: row for row in previous}
+    retained = {}
+    for obligation in obligations:
+        row = by_id.get(obligation.id, {})
+        if (row.get("checked") is not True or row.get("coverage_retry")
+                or not isinstance(row.get("model_covered"), bool)
+                or not isinstance(row.get("model_object_consistent"), bool)
+                or coverage_payload(requirement, obligation, before) !=
+                   coverage_payload(requirement, obligation, after)):
+            continue
+        reply = {"covered": row["model_covered"], "object_consistent": row["model_object_consistent"],
+                 "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning")}
+        checked = validate_coverage_response(requirement, obligation, after, reply)
+        if checked["checked"] and checked["status"] == row["status"]:
+            retained[obligation.id] = checked
+    return retained
+
+
 def matching_shadow(requirement, obligation, supports):
     """Evaluate the narrow fast path without changing the official verdict.
 

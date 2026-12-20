@@ -39,7 +39,7 @@ from app.requirements.tools import (
 )
 from app.requirements.llm_tracking import LLMCallLimitExceeded
 from app.requirements.coverage import (
-    retain_confirmed_coverage,
+    retain_confirmed_coverage, retain_unchanged_coverage,
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
     conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, scope_overlap, semantic_scope_conflict,
@@ -1390,33 +1390,28 @@ class ZnPFirstAgent:
             return [obligation for obligation in obligations[requirement.id]
                     if by_id.get(obligation.id, {}).get("status") != "fulfilled"]
 
+        from functools import lru_cache
+
+        @lru_cache(maxsize=64)
+        def ranked_query(query, semantic):
+            vector = self.embedder.embed_query(query) if semantic and znp_vectors is not None else None
+            return tool_search_znp_clauses(query, search_clauses, top_k=len(search_clauses),
+                                         query_embedding=vector,
+                                         clause_embeddings=znp_vectors if semantic else None)
+
         def select_targeted(requirement, gaps):
             candidate_by_id: dict[str, dict[str, Any]] = {}
             rankings = []
             compound = len(obligations[requirement.id]) > 1
-            query_cache = {}
             from app.requirements.retrieval import scoped_query, merge_rankings
             for obligation in gaps:
                 query = obligation.text
-                if query not in query_cache:
-                    query_vector = (
-                        self.embedder.embed_query(query) if znp_vectors is not None else None
-                    )
-                    query_cache[query] = tool_search_znp_clauses(
-                        query, search_clauses,
-                        top_k=len(search_clauses),
-                        query_embedding=query_vector,
-                        clause_embeddings=znp_vectors if self.embedder.enabled else None,
-                    )
-                # A primary link to a sibling obligation is not a judgment
-                # of this gap. The exact link is still deduplicated below.
-                ranked = query_cache[query]
+                # Rankings are shared, but exclusions and allowed claim pairs
+                # are always rebuilt against the current requirement.
+                ranked = ranked_query(query, True)
                 scoped = scoped_query(query, obligation.scope)
                 if scoped != query:
-                    if scoped not in query_cache:
-                        query_cache[scoped] = tool_search_znp_clauses(
-                            scoped, search_clauses, top_k=len(search_clauses))
-                    ranked = merge_rankings(ranked, query_cache[scoped])
+                    ranked = merge_rankings(ranked, ranked_query(scoped, False))
                 eligible = [row for row in ranked
                             if compound or (row["clause_id"], requirement.id) not in seen]
                 rankings.append(eligible[:max(8, self.batch_size * 2)])
@@ -1593,6 +1588,7 @@ class ZnPFirstAgent:
             evidence = [x for x in entries if x["relation"] in {"supports", "partial"}
                         and coverage_scope_allows(x)]
             initial_evidence = json.dumps(evidence, ensure_ascii=False, sort_keys=True)
+            initial_supports = list(evidence)
             initial = (prepared_initial if prepared_initial is not None
                        else coverage_for(requirement, evidence) if model_available else [])
             if getattr(self.ai, "exhausted", False):
@@ -1823,6 +1819,11 @@ class ZnPFirstAgent:
             elif model_available:
                 retained_coverage[requirement.id] = retain_confirmed_coverage(
                     requirement, obligations[requirement.id], evidence, initial)
+                if self.compact_format:
+                    unchanged = retain_unchanged_coverage(requirement, obligations[requirement.id],
+                                                         initial_supports, evidence, initial)
+                    retained_coverage[requirement.id].update(unchanged)
+                    diagnostics.record("coverage.reused_unchanged", count=len(unchanged))
                 if self.parallelism > 1 or self.batch_stages:
                     deferred_coverage.append((requirement, evidence))
                 else:

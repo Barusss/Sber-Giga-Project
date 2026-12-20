@@ -125,3 +125,26 @@ def test_conflict_pair_budget_keeps_every_candidate():
     batches = list(conflict_batches(candidates, 2, 920))
     assert [len(b) for b in batches] == [2, 2, 1]
     assert [row for b in batches for row in b] == candidates
+
+
+def test_reuse_negative_coverage_only_for_unchanged_obligation():
+    from app.requirements.coverage import (build_obligations, retain_unchanged_coverage,
+                                           validate_coverage_response)
+    from test_znp_first import requirement
+    req = requirement("Предусмотреть насос Н-1. Предусмотреть датчик Д-1.")
+    pump, sensor = build_obligations(req)
+
+    def entry(claim, key):
+        return {"link_id": key, "clause_number": "1", "tu_quote": claim.text,
+                "quote": claim.text, "atom_text": claim.text, "obligation_id": claim.id,
+                "relation": "supports"}
+    before = [entry(pump, "p"), entry(sensor, "s")]
+    after = before + [entry(sensor, "s2")]
+    previous = [validate_coverage_response(req, claim, before, {
+        "covered": False, "object_consistent": True, "evidence_ids": [],
+        "reasoning": "Недостаточно данных"}) for claim in (pump, sensor)]
+    retained = retain_unchanged_coverage(req, [pump, sensor], before, after, previous)
+    assert set(retained) == {pump.id}
+    assert retained[pump.id]["status"] == "needs_review"
+    previous[0]["checked"] = False
+    assert not retain_unchanged_coverage(req, [pump, sensor], before, after, previous)
