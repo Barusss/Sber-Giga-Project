@@ -1,5 +1,5 @@
 import type {RequirementCheckItem as Item} from '../api/client'
-import {compact,conditionConfirmed,conditionLabel,requirementProblem} from './requirementProblem'
+import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentLabels,assessmentReason} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText} from './SourceViewer'
@@ -50,6 +50,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено автоматически</small>}
     </div>
     <p className="outcome-requirement"><SourceText target={tuTarget}>{compact(item.requirement.text,180)}</SourceText></p>
+    {p.human&&<p>Предварительная оценка ИИ: {assessmentLabels[p.outcome]}</p>}
     <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Почему:'}</b> {p.reason}</p>
     {p.incomplete&&!p.human&&p.tone!=='ok'&&p.title!=='Проверка не завершена'&&<small className="outcome-limit">Есть ограничения проверки — окончательный вывод требует уточнения.</small>}
     {primary&&p.tone!=='ok'&&!p.human&&<div className="outcome-pair outcome-preview">
@@ -63,7 +64,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {p.conditions.length>0&&<><h4>Проверка обязательных условий</h4>
         {[...p.gaps,...p.conditions.filter(conditionConfirmed)].map(c=><div className="outcome-condition" key={c.obligation_id}>
           <div className="horizontal"><span className={'outcome-status '+(conditionConfirmed(c)?'ok':'warn')}>{conditionLabel(c)}</span></div>
-          <p><SourceText target={{...tuTarget,quote:c.text}}/></p>{c.reasoning&&<small>{c.reasoning}</small>}
+          <p><SourceText target={{...tuTarget,quote:c.text}}/></p>{c.reasoning&&<small>{c.reasoning}</small>}{!!c.blocking_reasons?.length&&<ul>{Array.from(new Set(c.blocking_reasons.map(assessmentReason))).map(r=><li key={r}>{r}</li>)}</ul>}
           {c.obligation_param_check?.mismatches?.length?<p className="outcome-note">{c.obligation_param_check.mismatches.join('; ')}</p>:null}
           {(c.evidence_ids||[]).map(id=>{
             const m=matches.find(x=>x.link_id===id)

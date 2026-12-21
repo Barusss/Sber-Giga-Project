@@ -4,14 +4,14 @@ import {ComparisonModeControl} from '../components/ComparisonModeControl'
 import type {ComparisonMode} from '../components/ComparisonModeControl'
 import {Link, useParams, useSearchParams} from 'react-router-dom'
 import {json, request} from '../api/client'
-import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats} from '../api/client'
+import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats, AssessmentOutcome} from '../api/client'
 import {ComparisonPair, RunSummary} from './ComparisonsPage'
 import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} from '../components/AnalysisQuality'
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
 import {reasonLabel} from '../components/uiLabels'
-import {compact,conditionLabel} from '../components/requirementProblem'
+import {compact,conditionLabel,conditionConfirmed,assessmentOutcomes,assessmentLabels,assessmentOutcome,humanDecided,needsEngineerDecision,requirementPriority} from '../components/requirementProblem'
 import {SourceText,SourceOpen} from '../components/SourceViewer'
 
 type AnalysisResult = {
@@ -20,20 +20,9 @@ type AnalysisResult = {
   trace_info?: AnalysisTrace|null
 }
 type RunDetail = {run: RunSummary; result: AnalysisResult}
-type ReviewFilter = 'all' | Status | 'local_covered_pending' | 'local_incomplete_pending'
-
-function needsDecision(item:VerificationItem) {
-  return item.status === 'needs_review' || (item.status === 'missing' && !item.is_confirmed_by_human)
-}
-function locallyCovered(item:VerificationItem) {
-  const conditions = item.validation_details?.obligation_coverage || []
-  return conditions.length > 0 && conditions.every(c => c.status === 'fulfilled' && c.checked !== false)
-}
+type ReviewFilter = 'all' | AssessmentOutcome | 'human_decided'
 function matchesReviewFilter(item:VerificationItem, filter:ReviewFilter) {
-  if (filter === 'all') return true
-  if (filter === 'local_covered_pending') return needsDecision(item) && locallyCovered(item)
-  if (filter === 'local_incomplete_pending') return needsDecision(item) && !locallyCovered(item)
-  return item.status === filter
+  return filter === 'all' || (filter === 'human_decided' ? humanDecided(item) : assessmentOutcome(item) === filter)
 }
 type SourceCoveragePreflight = {
   available: boolean
@@ -226,23 +215,21 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const checkedAtoms = atomResults.filter(atom => atom.model_checked).length
   const filtered = useMemo(() => items.filter(item =>
     matchesReviewFilter(item,status)
-    && (!reviewOnly || needsDecision(item))
+    && (!reviewOnly || needsEngineerDecision(item))
     && (!search.trim() || [item.requirement.text, item.requirement.clause_number,
       item.matched_clause?.text || '', item.reasoning || '']
       .some(text => text.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru'))))
   ), [items, status, search, reviewOnly])
 
   const obligations = items.flatMap(item => item.validation_details?.obligation_coverage || [])
-  const localCovered = obligations.filter(c => c.status === 'fulfilled' && c.checked !== false).length
+  const localCovered = obligations.filter(conditionConfirmed).length
   const modelMeasured = obligations.filter(c => typeof c.model_covered === 'boolean' && typeof c.model_object_consistent === 'boolean').length
   const modelPositive = obligations.filter(c => c.model_covered === true && c.model_object_consistent === true).length
-  const humanDecided = items.filter(item => item.is_confirmed_by_human && item.status !== 'needs_review').length
-  const pending = items.filter(needsDecision)
-  const pendingWithCoverage = pending.filter(locallyCovered)
-  const pendingWithoutCoverage = pending.filter(item => !locallyCovered(item))
-  const reviewQueue = [...pendingWithCoverage,...pendingWithoutCoverage]
-  const humanFulfilled = items.filter(item => item.status === 'fulfilled' && item.is_confirmed_by_human).length
-  const autoFulfilled = items.filter(item => item.status === 'fulfilled' && !item.is_confirmed_by_human).length
+  const decided = items.filter(humanDecided)
+  const pending = items.filter(needsEngineerDecision)
+  const reviewQueue = [...pending].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
+  const count = (outcome:AssessmentOutcome) => items.filter(i=>assessmentOutcome(i)===outcome).length
+  const proposed = count('substantiated')+count('probable')+count('partial')
   const percent = (n:number,total:number) => total ? Math.round(100*n/total) + '%' : '—'
   const showStatus = (value:ReviewFilter) => {
     setPerspective('tu');setStatus(value);setReviewOnly(false);setSearch('');setExpandedRequirement('')
@@ -495,17 +482,15 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           {detail.run.assessment_state === 'incomplete' && <p role="alert" className="workspace-analysis-note">Автоматическая проверка не завершена. Ниже промежуточные данные, а не итог соответствия. Официальные результаты и решения инженера не заменены.</p>}
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
-              <div><h3>Соответствие ЗнП требованиям ТУ</h3><p className="muted">Итоговые статусы целых требований ТУ с учётом решений инженера. Неподтверждённое требование не означает нарушение.</p></div>
-              <div className="pilot-overview-total"><strong>{percent(items.filter(i => i.status === 'fulfilled').length,items.length)}</strong><small>Требований подтверждено</small><small>Автоматически: {autoFulfilled} · инженером: {humanFulfilled}</small></div>
+              <div><h3>Результаты интеллектуальной сверки</h3><p className="muted">ИИ сопоставляет требования и исходные цитаты. Вероятное или частичное соответствие — рекомендация к проверке, а не окончательное решение.</p></div>
+              <div className="pilot-overview-total"><strong>{proposed}/{items.length}</strong><small>Требований с обоснованными или предложенными доказательствами</small><small>Не показатель итогового соответствия</small></div>
             </div>
             <div className="pilot-metrics">
-              <button type="button" onClick={() => showStatus('fulfilled')}><strong>{items.filter(i => i.status === 'fulfilled').length}/{items.length}</strong><span>Соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
-              <button type="button" onClick={() => showStatus('needs_review')}><strong>{items.filter(i => i.status === 'needs_review').length}</strong><span>Нужна проверка инженера</span><small className="pilot-metric-action">Открыть требования →</small></button>
-              <button type="button" onClick={() => showStatus('missing')}><strong>{items.filter(i => i.status === 'missing').length}</strong><span>Не соответствуют</span><small className="pilot-metric-action">Открыть требования →</small></button>
-              <div className="pilot-metric-static"><strong>{humanDecided}/{items.length}</strong><span>Решены инженером</span></div>
+              {assessmentOutcomes.map(value=><button key={value} type="button" className={'assessment-'+value} onClick={()=>showStatus(value)}><strong>{count(value)}</strong><span>{assessmentLabels[value]}</span><small className="pilot-metric-action">Открыть требования →</small></button>)}
+              <button type="button" onClick={()=>showStatus('human_decided')}><strong>{decided.length}/{items.length}</strong><span>Решены инженером</span><small>Подтверждено: {decided.filter(i=>i.status==='fulfilled').length} · Несоответствие: {decided.filter(i=>i.status==='missing').length}</small></button>
             </div>
-            <div className="pilot-progress" aria-label="Распределение итоговых статусов">
-              {(['fulfilled','needs_review','missing'] as Status[]).map(value => <span key={value} className={value} style={{width:percent(items.filter(i => i.status === value).length,items.length) === '—' ? '0%' : 100*items.filter(i => i.status === value).length/items.length+'%'}}/>)}
+            <div className="pilot-progress" aria-label="Распределение оценок ИИ">
+              {assessmentOutcomes.map(value=><span key={value} className={'assessment-'+value} style={{width:items.length?100*count(value)/items.length+'%':'0%'}}/>)}
             </div>
             {obligations.length > 0 && <div className="pilot-layer-metrics">
               <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, подтверждённые моделью и алгоритмом</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
@@ -529,14 +514,6 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               </div>
               {pending.length ? <button type="button" onClick={() => focusRequirement(reviewQueue[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
-            {pending.length > 0 && <div className="pilot-review-queue">
-              <button type="button" className="secondary" disabled={!pendingWithCoverage.length} onClick={() => showStatus('local_covered_pending')}>
-                <strong>{pendingWithCoverage.length}</strong><span>Все условия подтверждены — есть открытые вопросы</span><small>Доказательства проверены, но остались ограничения итоговой сверки или возможные противоречия.</small><span className="pilot-queue-action">Открыть требования для проверки <span aria-hidden="true">→</span></span>
-              </button>
-              <button type="button" className="secondary" disabled={!pendingWithoutCoverage.length} onClick={() => showStatus('local_incomplete_pending')}>
-                <strong>{pendingWithoutCoverage.length}</strong><span>Не все условия ТУ подтверждены</span><small>Нужно проверить недостающие или спорные доказательства.</small><span className="pilot-queue-action">Открыть неподтверждённые требования <span aria-hidden="true">→</span></span>
-              </button>
-            </div>}
           </section>
           {detail.run.test_mode && <p className="workspace-analysis-note">
             Тестовый запуск: выбрано до 10 технических требований ТУ
@@ -803,11 +780,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             <select value={status} aria-label="Фильтр статусов"
               onChange={e => setStatus(e.target.value as typeof status)}>
               <option value="all">Все требования</option>
-              <option value="fulfilled">Соответствуют</option>
-              <option value="missing">Не соответствуют</option>
-              <option value="needs_review">Нужна проверка инженера</option>
-              <option value="local_covered_pending">Все условия подтверждены автоматически, нужно решение</option>
-              <option value="local_incomplete_pending">Не все условия подтверждены, нужно решение</option>
+              {assessmentOutcomes.map(value=><option key={value} value={value}>{assessmentLabels[value]}</option>)}
+              <option value="human_decided">Решены инженером</option>
             </select>
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Только требующие проверки</label>
           </div>

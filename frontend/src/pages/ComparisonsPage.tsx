@@ -4,7 +4,7 @@ import {ComparisonModeControl} from '../components/ComparisonModeControl'
 import type {ComparisonMode} from '../components/ComparisonModeControl'
 import {Link} from 'react-router-dom'
 import {Document, json, request} from '../api/client'
-import type {RequirementStats} from '../api/client'
+import type {RequirementStats, AssessmentOutcome} from '../api/client'
 
 export type RunSummary = {
   id: string
@@ -14,6 +14,7 @@ export type RunSummary = {
   test_mode?: boolean
   comparison_mode?: ComparisonMode|null
   confirmed: number
+  assessment_counts?: Record<AssessmentOutcome,number>
   stats: Partial<RequirementStats>
 }
 
@@ -197,7 +198,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
                     title={`${tu.filename} / ${znp.filename}: ${statusLabels[pair.status]}`}>
                     <span>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : pair.status === 'incomplete' ? 'Открыть диагностику' : pair.status === 'queued' ? 'Открыть и запустить' : pair.status === 'reviewed' ? 'Открыть решения' : 'Открыть результат'}</span>
                     {pair.status === 'incomplete' && <small>Итог не опубликован</small>}
-                    {pair.status !== 'incomplete' && pair.latest && !pair.latest.test_mode && <small>{pair.latest.stats.fulfilled ?? 0}/{pair.latest.stats.total ?? 0} соответствуют · {pair.latest.stats.needs_review ?? 0} требуют решения</small>}
+                    {pair.status !== 'incomplete' && pair.latest && !pair.latest.test_mode && <small>{pair.latest.assessment_counts ? `Обосновано ИИ: ${pair.latest.assessment_counts.substantiated} · Вероятное: ${pair.latest.assessment_counts.probable} · Частичное: ${pair.latest.assessment_counts.partial}` : 'Категории оценки недоступны'} · Решено инженером: {pair.latest.confirmed}</small>}
                   </Link> : <label className={'workspace-matrix-cell new '+(selected.includes(key) ? 'selected' : '')}>
                     <input type="checkbox" checked={selected.includes(key)} disabled={busy || approved}
                       onChange={() => toggle(key)} aria-label={`Добавить сверку ${tu.filename} и ${znp.filename}`}/>

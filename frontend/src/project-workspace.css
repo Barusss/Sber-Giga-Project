@@ -688,3 +688,23 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .projects-workspace .panel,
 .normatives-workspace .panel,
 .expertise-logs .panel { margin-bottom:16px; }
+
+/* AI recommendations are independent of final engineer decisions. */
+.pilot-progress span.assessment-substantiated { background:#39936b; }
+.workspace-status.assessment-substantiated { color:#1d6948; background:#f3f5f7; }
+.pilot-metrics button.assessment-substantiated { border-left:3px solid #39936b; }
+.pilot-progress span.assessment-probable { background:#76a8c6; }
+.workspace-status.assessment-probable { color:#245e86; background:#f3f5f7; }
+.pilot-metrics button.assessment-probable { border-left:3px solid #76a8c6; }
+.pilot-progress span.assessment-partial { background:#d3a357; }
+.workspace-status.assessment-partial { color:#83591b; background:#f3f5f7; }
+.pilot-metrics button.assessment-partial { border-left:3px solid #d3a357; }
+.pilot-progress span.assessment-contradiction { background:#bd6363; }
+.workspace-status.assessment-contradiction { color:#9e3737; background:#f3f5f7; }
+.pilot-metrics button.assessment-contradiction { border-left:3px solid #bd6363; }
+.pilot-progress span.assessment-no_evidence { background:#939ba6; }
+.workspace-status.assessment-no_evidence { color:#53606c; background:#f3f5f7; }
+.pilot-metrics button.assessment-no_evidence { border-left:3px solid #939ba6; }
+.pilot-progress span.assessment-incomplete { background:#b8a2c9; }
+.workspace-status.assessment-incomplete { color:#665080; background:#f3f5f7; }
+.pilot-metrics button.assessment-incomplete { border-left:3px solid #b8a2c9; }
