@@ -67,10 +67,14 @@ def _sibling_source_risks(requirement, quote, items, fragments):
             or "\n".join(s.get("text", "") for s in requirement.sources) != requirement.text):
         return ()
     from app.documents.parser import TABLE_REVIEW, OCR_OPERATOR_REVIEW, ocr_operator_requires_review
+    if not {TABLE_REVIEW, OCR_OPERATOR_REVIEW}.intersection(requirement.warnings):
+        return ()
 
     def fragment_of(source):
         fragment = fragments.get(source.get("fragment_id"))
-        if fragment is None:
+        # Replay snapshots can have only text/provenance, without the
+        # extraction metadata needed to localize an OCR/table warning.
+        if fragment is None or isinstance(fragment, dict):
             return None
         lo, hi = source.get("start_offset"), source.get("end_offset")
         if (type(lo) is not int or type(hi) is not int or not 0 <= lo < hi <= len(fragment.text)
@@ -547,6 +551,41 @@ def approval_not_obtained(required, stated):
     return bool(expects_result and reports_missing)
 
 
+# Distinct, explicitly named conjuncts are not interchangeable. This is
+# a small domain vocabulary, not a generic word-overlap threshold: recognize
+# conventional abbreviations and grammatical variants. Do not demand every
+# branch of a logical alternative. Unknown paraphrases are reviewable, not
+# classified as contradictions.
+_CONJUNCTIVE_FACETS = {
+    "starting_reserve_transformer": re.compile(
+        r"\bПРТ\b|\bпуско[- ]?резервн\w*\s+трансформатор\w*|"
+        r"\bтрансформатор\w*\s+пусков\w*\s*[/и]\s*резервн\w*\s+питани\w*", re.I),
+    "diesel_generation": re.compile(r"\bДЭС\b|\bдизель[- ]?генератор\w*|"
+                                    r"\bдизельн\w*\s+электростанци\w*", re.I),
+    "balance_ownership": re.compile(r"\bбалансов\w*\s+принадлежност\w*", re.I),
+    "operational_responsibility": re.compile(
+        r"\bэксплуатационн\w*\s+ответственност\w*|"
+        r"\bответственност\w*\s+за\s+эксплуатаци\w*", re.I),
+}
+
+
+def missing_conjunctive_facets(required: str, stated: str) -> list[str]:
+    """Local positive-proof guard for distinct, expressly required facets.
+
+    A single term is left to ordinary semantic validation. Only a compound
+    statement naming multiple known facets with an explicit conjunction is
+    checked here. A missing facet is not evidence of conflict.
+    """
+    if (not re.search(r"\bи\b", required, re.I)
+            or re.search(r"\b(?:или|либо|кроме|исключая|при наличии|если)\b", required, re.I)):
+        return []
+    facets = [(name, pattern) for name, pattern in _CONJUNCTIVE_FACETS.items()
+              if pattern.search(required)]
+    if len(facets) < 2:
+        return []
+    return [name for name, pattern in facets if not pattern.search(stated)]
+
+
 def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
     """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
@@ -604,6 +643,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     )
     party_mismatch = approval_party_mismatch(obligation.text, selected_text)
     missing_approval = approval_not_obtained(obligation.text, selected_text)
+    missing_facets = missing_conjunctive_facets(obligation.text, selected_text)
     reasons = []
     if not chosen:
         reasons.append("evidence_incomplete")
@@ -628,9 +668,10 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         reasons.append("approval_party_mismatch")
     if missing_approval:
         reasons.append("approval_not_obtained")
+    reasons.extend("missing_required_facet:" + facet for facet in missing_facets)
     safe = (safe and obligation_params["supports_safe"] and not scope_conflict
             and not action_mismatch and not subject_mismatch
-            and not party_mismatch and not missing_approval)
+            and not party_mismatch and not missing_approval and not missing_facets)
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True

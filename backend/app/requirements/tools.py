@@ -2092,10 +2092,18 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
                 scoped_families.add("voltage")
 
     # 3. Категория надёжности
-    cat_re = r"\b(I{1,3}|1|2|3)\s*(?:-?[аяе]?\s*)?категори"
     cat_map = {"1": "I", "2": "II", "3": "III", "i": "I", "ii": "II", "iii": "III"}
-    tu_cat = {cat_map.get(c.lower(), c.upper()) for c in re.findall(cat_re, tu_text, re.IGNORECASE)}
-    znp_cat = {cat_map.get(c.lower(), c.upper()) for c in re.findall(cat_re, znp_text, re.IGNORECASE)}
+    def categories(text):
+        # Both conventional "II категория" and field notation
+        # "Категория электроснабжения собственных нужд — II".
+        # Do not scan arbitrarily far for a Roman numeral or a number.
+        before = r"\b(I{1,3}|[123])\s*(?:-?[аяе]?\s*)?категори"
+        after = (r"\bкатегори[яиюе]\b(?:[ \t]+(?:над[её]жност\w*|электроснабжени\w*|"
+                 r"электропри[её]мник\w*|собственных|нужд|питания)){0,5}"
+                 r"[ \t]*(?:[:—–-][ \t]*|[ \t]+)(I{1,3}|[123])\b(?![.,]\d)")
+        return {cat_map[c.lower()] for pattern in (before, after)
+                for c in re.findall(pattern, text, re.I)}
+    tu_cat, znp_cat = categories(tu_text), categories(znp_text)
     if tu_cat and not znp_cat:
         mismatches.append(f"В ЗнП не указана категория надёжности из ТУ ({tu_cat})")
         mismatch_types.append("missing")

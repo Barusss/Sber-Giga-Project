@@ -45,7 +45,7 @@ from app.requirements.coverage import (
     conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, route_reference_catalog_audit, COMPACT_CONFLICT_PROMPT, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
-    protective_target_mismatch, technical_subject_disjoint,
+    protective_target_mismatch, technical_subject_disjoint, missing_conjunctive_facets,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -875,6 +875,7 @@ class ZnPFirstAgent:
             # Retain exact quotes for review, not as accepted partial evidence.
             keep_for_review("technical_action_target_mismatch")
             return None
+        missing_quote_facets = missing_conjunctive_facets(tu_quote, znp_quote)
         if relation == "supports":
             # A support link certifies its own pair of quotes, not every
             # other condition in the parent TU/atom. Coverage and the audit
@@ -890,7 +891,8 @@ class ZnPFirstAgent:
             exact_pair = (_normalize_quote_text(_strip_clause_number(tu_quote))
                           == _normalize_quote_text(_strip_clause_number(znp_quote)))
             local_proof = quote_params["comparison_status"] == "match" or exact_pair
-            if (not quote_params["supports_safe"] or confidence < 0.7 or support_blockers
+            if (not quote_params["supports_safe"] or missing_quote_facets
+                    or confidence < 0.7 or support_blockers
                     or (required_type and type_status != "match")
                     or ((warnings or not params["supports_safe"]) and not local_proof)
                     or not scope_consistent or not coverage_scope_consistent):
@@ -932,6 +934,7 @@ class ZnPFirstAgent:
             "param_check": params,
             "quote_comparison_status": quote_params["comparison_status"],
             "quote_mismatch_types": quote_params["mismatch_types"],
+            **({"missing_quote_facets": missing_quote_facets} if missing_quote_facets else {}),
             "scope_consistent": scope_consistent,
             "coverage_scope_consistent": coverage_scope_consistent,
             "scope_context_available": scope_context_available(requirement, atom),
