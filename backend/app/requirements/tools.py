@@ -1181,7 +1181,7 @@ def _verification_text(text: str) -> str:
 
 _SIGNED_NUMBER = r"[+-]?\d+(?:[.,]\d+)?"
 _EQUIPMENT_DESIGNATION_RE = re.compile(
-    r"(?<!\w)[А-ЯЁA-Z]{2,8}[-–]\d+(?:[-/]\d+[А-ЯЁA-Z]?\d*)*(?!\w)", re.I,
+    r"(?<!\w)[А-ЯЁA-Z]{1,8}[-–]\d+(?:[-/]\d+[А-ЯЁA-Z]?\d*)*(?!\w)", re.I,
 )
 _EQUIPMENT_TYPE_RE = re.compile(
     r"^\s*(?:\d+(?:\.\d+)*[.)]?\s*(?:\|\s*)?)?"
@@ -1229,7 +1229,7 @@ _YEARS_RE = re.compile(
     r"(?P<value>" + _NUMBER_VALUE_RE + r")\s*(?:лет|год(?:а|ов)?)(?!\w)", re.I,
 )
 _VERIFICATION_RANGE_RE = re.compile(
-    r"(?<![\w.])(?:от\s*)?(?P<lower>" + _SIGNED_NUMBER + r")"
+    r"(?<![\w.])(?<![А-ЯЁA-Za-zа-яё][-–—])(?:от\s*)?(?P<lower>" + _SIGNED_NUMBER + r")"
     r"\s*(?:до|\.{2,}|…|[–—-])\s*(?P<upper>" + _SIGNED_NUMBER + r")"
     r"(?!\d|[.,]\d)"
     r"(?:\s*(?P<unit>о\.?\s*е\.?|" + _UNIT_SRC + r")(?![а-яёa-z0-9]))?",
@@ -1832,7 +1832,15 @@ def _value_in_unit(value, source, target):
 
 def _converted_context_matches(left, right):
     """Prove the same parameter and scope before crediting conversion."""
-    if not _same_parameter_context(left, right):
+    # Named equipment plus the same characteristic and dimension is a
+    # stronger anchor than identical surrounding words.
+    same_named_rating = (
+        left.get("object") and left.get("object") == right.get("object")
+        and left.get("object_id") and left.get("object_id") == right.get("object_id")
+        and left.get("parameter") and left.get("parameter") == right.get("parameter")
+        and left.get("characteristic") and left.get("characteristic") == right.get("characteristic")
+    )
+    if not same_named_rating and not _same_parameter_context(left, right):
         return False
     if _normalize_quote_text(left.get("suffix", "")) != _normalize_quote_text(right.get("suffix", "")):
         return False
@@ -2320,6 +2328,8 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     return {
         "params_match": comparison_status == "match",
         "comparison_status": comparison_status,
+        "verification_status": ("not_applicable" if not numeric_required and not mismatches and not checked
+                                else comparison_status),
         "numeric_required": numeric_required,
         "equipment_type_status": type_status,
         "numeric_applicability": ('not_applicable' if not numeric_required else
