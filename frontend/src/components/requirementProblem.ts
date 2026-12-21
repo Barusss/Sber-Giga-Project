@@ -1,12 +1,52 @@
-import type {RequirementCheckItem as Item} from '../api/client'
+import type {RequirementCheckItem as Item, AssessmentOutcome} from '../api/client'
 
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
 type Condition = NonNullable<NonNullable<Item['validation_details']>['obligation_coverage']>[number]
 
-export const conditionConfirmed = (c:Condition) => c.status==='fulfilled' && c.checked!==false
-export const conditionLabel = (c:Condition) => c.checked===false ? 'Автоматическая проверка не завершена' :
-  c.status==='fulfilled' ? 'Подтверждено моделью и алгоритмом' :
-  c.status==='uncovered' ? 'Не найдено подтверждение' : 'Нужна проверка инженера'
+export const assessmentLabels: Record<AssessmentOutcome,string> = {
+  substantiated:'Соответствие обосновано', probable:'Вероятное соответствие',
+  partial:'Частичное соответствие', contradiction:'Выявлено противоречие',
+  no_evidence:'Доказательства не найдены', incomplete:'Проверка не завершена',
+}
+export const assessmentOutcomes = Object.keys(assessmentLabels) as AssessmentOutcome[]
+export const assessmentOutcome = (item:Item):AssessmentOutcome => item.assessment?.outcome || 'incomplete'
+export const humanDecided = (item:Item) => item.is_confirmed_by_human && item.status !== 'needs_review'
+// Preserve the existing automatic acceptance policy. Non-positive and questionable
+// results always stay in the review queue, even for older stored fulfilled rows.
+export const needsEngineerDecision = (item:Item) => !humanDecided(item) &&
+  (item.status !== 'fulfilled' || assessmentOutcome(item) !== 'substantiated')
+export const conditionConfirmed = (c:Condition) => c.status==='fulfilled' && c.checked===true &&
+  !(c.blocking_reasons?.length) && !c.semantic_diagnostics?.includes('approval_party_mismatch')
+export const conditionLabel = (c:Condition) => c.checked!==true ? 'Автоматическая проверка не завершена' :
+  conditionConfirmed(c) ? 'Подтверждено автоматически' :
+  c.status==='uncovered' ? 'Не найдено подтверждение' :
+  c.model_covered && c.model_object_consistent ? 'Модель нашла соответствие — требуется проверка' : 'Нужна проверка условия'
+
+const reasons:Record<string,string> = {
+  approval_party_mismatch:'Различаются согласующие организации — сравните требование ТУ и цитату ЗнП.',
+  approval_not_obtained:'Требуемое согласование не получено.',
+  conflict_detected:'Обнаружено расхождение — сравните исходные цитаты.',
+  possible_conflict:'Есть непроверенное возможное расхождение.',
+  analysis_incomplete:'Не все этапы или исходные фрагменты проверены.',
+  insufficient_diagnostics:'Недостаточно сохранённых данных для достоверной оценки.',
+  semantic_review_required:'Релевантные цитаты найдены. Проверьте применимость и смысл оставшихся условий.',
+  insufficient_coverage:'Доказательства покрывают часть требования. Проверьте оставшиеся условия.',
+  no_grounded_evidence:'В проверенном материале не найдено достаточных доказательств. Это не доказывает нарушение.',
+  object_mismatch:'Не подтверждено совпадение объекта проверки.',
+  scope_unresolved:'Уточните область действия условия по исходному разделу.',
+  evidence_incomplete:'Не хватает подтверждающих цитат.',
+  model_rejected:'Модель не подтвердила полное выполнение условия.',
+  link_scope_or_relation_invalid:'Цитата не подтверждает область действия или смысл требования.',
+  invalid_evidence_ids:'Не удалось подтвердить принадлежность доказательств.',
+  semantic_scope_uncertain:'Уточните контекст и область действия.',
+  different_technical_subject:'Технический предмет или его применимость требуют уточнения.',
+  technical_action_target_mismatch:'Проверьте назначение технического мероприятия.',
+}
+export function assessmentReason(code:string):string {
+  if(code.startsWith('parameter:')) return 'Уточните числовой параметр, единицу измерения или условия сравнения.'
+  if(code.startsWith('missing_required_facet:')) return 'Не подтверждена одна из обязательных частей условия.'
+  return reasons[code] || 'Уточните исходные данные и сохранённую диагностику.'
+}
 
 export function compact(text?:string|null, max=200) {
   const clean=(text||'').replace(/\s+/g,' ').trim()
@@ -19,79 +59,24 @@ export function requirementProblem(item:Item) {
   const matches=d?.matches || []
   const gaps=conditions.filter(c=>!conditionConfirmed(c))
   const conflicts=matches.filter(m=>m.relation==='conflicts')
-  const suspected=matches.filter(m=>m.relation!=='conflicts' && m.proposed_relation==='conflicts')
-  const audit=d?.contradiction_audit
-  const auditConflict=audit?.confirmed?.[0]
-  const conflict=conflicts[0] || matches.find(m=>m.atom_id===auditConflict?.atom_id)
-  const partial=matches.filter(m=>m.relation==='partial')
-  const incomplete=Boolean(d?.partial_result?.matching_unreviewed || d?.matching_pending_atom_ids?.length || d?.model_error || d?.candidate_limit_reached ||
-    d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete || d?.condition_review_incomplete ||
-    (d?.targeted_diagnostics && (d.targeted_diagnostics.unchecked_candidates??0)>0) ||
-    audit?.complete===false)
-  const human=item.is_confirmed_by_human && item.status!=='needs_review'
-  let title:string
-  let reason:string
-  let evidence:Match|undefined
-  let tone:'ok'|'warn'|'danger' = 'warn'
-  if(human){
-    title=item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером'
-    reason=item.human_comment || 'Окончательное решение сохранено.'
-    tone=item.status==='fulfilled'?'ok':'danger'
-  }else if(item.status==='fulfilled'){
-    title=item.method==='deterministic'?'Подтверждено алгоритмом':item.method==='llm'?'Подтверждено моделью и алгоритмом':'Подтверждено автоматически'
-    reason=conditions.length ? 'Модель и алгоритм подтвердили все '+conditions.length+' обязательных условий ТУ.' : 'Сохранён положительный результат проверки.'
-    tone='ok'
-  }else if(conflicts.length || auditConflict){
-    title='Возможное противоречие'
-    evidence=conflict
-    reason=conflict?.param_check?.mismatches?.join('; ') || conflict?.reasoning || auditConflict?.reasoning ||
-      'Обнаружено различие в требованиях; проверьте цитаты.'
-    tone='danger'
-  }else if(suspected.length){
-    title='Возможное расхождение'
-    evidence=suspected[0]
-    reason=evidence.param_check?.mismatches?.join('; ') || evidence.reasoning ||
-      'Модель предложила противоречие, но автоматическая проверка его не подтвердила.'
-  }else if(item.status==='missing'){
-    title='Автоматически выявлено несоответствие'
-    reason=item.reasoning || 'В сохранённой проверке зафиксировано несоответствие.'
-    tone='danger'
-  }else if(d?.review_only_matches?.length){
-    title='Нужна проверка цитат инженером'
-    reason='Модель нашла исходные цитаты, но автоматические правила не подтвердили их смысловую связь.'
-  }else if(d?.condition_review_incomplete){
-    title='Не завершена проверка составного положения ЗнП'
-    reason='Модель проверила не все части связанного положения. Найденные цитаты сохранены; остальные условия требуют проверки инженера.'
-  }else if(gaps.length){
-    const checkedGap=gaps.find(c=>c.checked!==false && c.status==='uncovered')
-    title=checkedGap ? 'Не найдено подтверждение условия ТУ' : 'Нужна проверка условий инженером'
-    const first=checkedGap || gaps[0]
-    reason=first.obligation_param_check?.mismatches?.join('; ') ||
-      (first.text ? (checkedGap?'Не подтверждено: ':'Нужно проверить: ')+first.text : first.reasoning) ||
-      'Не хватает подтверждения отдельного условия.'
-    evidence=matches.find(m=>first.evidence_ids?.includes(m.link_id||''))
-    // Do not display an unrelated partial match as evidence for this gap.
-  }else if(incomplete){
-    title='Проверка не завершена'
-    reason=(d?.partial_result?.matching_unreviewed || d?.matching_pending_atom_ids?.length) ? 'Не завершена проверка связанных положений ЗнП. Найденные доказательства сохранены; итог требует решения инженера.' : d?.source_coverage_incomplete||d?.tu_source_coverage_incomplete ? 'Не подтверждены связанные исходные фрагменты или происхождение доказательств.' :
-      audit?.complete===false ? 'Не завершён контроль возможных противоречий.' :
-      d?.model_error ? 'ИИ-проверка прервана; итог требует уточнения.' :
-      'Поиск или дополнительная проверка ограничены.'
-  }else if(partial.length){
-    title='Подтверждена только часть требования'
-    evidence=partial[0]
-    reason=evidence.reasoning || 'Найдены доказательства только части требования.'
-  }else if(!matches.length && !item.znp_quote && d){
-    title='Доказательств не найдено'
-    reason='В проверенном материале нет достаточного подтверждения. Это не доказывает отсутствие требования.'
-  }else{
-    title='Требуется решение инженера'
-    reason=item.reasoning || 'Сопоставьте исходные условия и примите решение.'
-  }
-  return {title,reason:compact(reason),tone,evidence,conditions,gaps,conflicts,incomplete,human}
+  const auditConflict=d?.contradiction_audit?.confirmed?.[0]
+  const outcome=assessmentOutcome(item)
+  const human=humanDecided(item)
+  const incomplete=outcome==='incomplete'
+  const codes=item.assessment?.reasons || []
+  const evidence:Match|undefined = conflicts[0] || matches.find(m=>m.atom_id===auditConflict?.atom_id)
+    || matches.find(m=>gaps.some(c=>c.evidence_ids?.includes(m.link_id||'')))
+    || matches.find(m=>m.relation==='supports'||m.relation==='partial')
+  const reason = human ? item.human_comment || 'Окончательное решение сохранено.' :
+    outcome==='substantiated' ? 'Все обязательные условия обоснованы автоматически. Это аналитический результат.' :
+    (codes.length ? assessmentReason(codes[0]) : assessmentReason('insufficient_diagnostics'))
+  const title = human ? (item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером') : assessmentLabels[outcome]
+  const tone:'ok'|'warn'|'danger' = human ? (item.status==='fulfilled'?'ok':'danger') :
+    outcome==='substantiated'?'ok':outcome==='contradiction'?'danger':'warn'
+  return {title,reason:compact(reason),tone,evidence,conditions,gaps,conflicts,incomplete,human,outcome,
+    reasons: Array.from(new Set(codes.map(assessmentReason)))}
 }
 
 export function requirementPriority(item:Item) {
-  const problem=requirementProblem(item)
-  return problem.tone==='danger'?0:problem.tone==='warn'?1:2
+  return ({contradiction:0, incomplete:1, partial:2, probable:3, no_evidence:4, substantiated:5})[assessmentOutcome(item)]
 }
