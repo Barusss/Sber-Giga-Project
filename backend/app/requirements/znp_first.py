@@ -445,24 +445,36 @@ class ZnPFirstAgent:
         candidate_sets = [[r["clause_id"] for r in plans[k][1]] for k in keys]
         results = {}
         # Bound each selection wave, choosing it by actual overlap.
-        for group in related_index_groups(candidate_sets, limit=6):
-            wave = {keys[i]: plans[keys[i]] for i in group}
-            if len({req.id for req, _ in wave.values()}) > 1:
+        ordered = [i for group in related_index_groups(candidate_sets, limit=6) for i in group]
+        for offset in range(0, len(ordered), 6):
+            wave = {keys[i]: plans[keys[i]] for i in ordered[offset:offset + 6]}
+            if len(wave) > 1:
                 results.update(self._targeted_wave(wave, points, atoms))
         return results
 
     def _targeted_wave(self, plans, points, atoms):
-        from app.requirements.matching_tools import prepare_targeted
+        from app.requirements.matching_tools import prepare_targeted, grouped_targeted_selections
         from app.requirements.stage_batching import related_targeted_jobs, stage_batches, batch_prompt
         from app.requirements.compact_payload import ID_PROMPT, POOL_PROMPT
 
         jobs, scopes, results = defaultdict(list), {}, {}
+        selectors = {
+            key: (lambda rows, req=req: self._targeted_payload(req, rows, atoms),
+                  batch, atoms, {o.id: o.text for o in build_obligations(req)})
+            for key, (req, batch) in plans.items()
+        }
+        try:
+            selections = grouped_targeted_selections(self.ai, selectors)
+        except (LLMCallLimitExceeded, DeepSeekResponseError):
+            # Leave this wave to the existing bounded adaptive path.
+            return {}
         for key, (req, batch) in plans.items():
             try:
                 system, packet, selected = prepare_targeted(
                     self.ai, self._targeted_prompt(),
                     lambda rows: self._targeted_payload(req, rows, atoms), batch, atoms,
-                    {o.id: o.text for o in build_obligations(req)})
+                    {o.id: o.text for o in build_obligations(req)},
+                    selection_reply=selections.get(key))
             except (LLMCallLimitExceeded, DeepSeekResponseError) as exc:
                 if isinstance(exc, DeepSeekResponseError) and "truncated" in str(exc).casefold():
                     continue  # retain adaptive splitting for oversized selections

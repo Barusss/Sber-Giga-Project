@@ -691,13 +691,7 @@ def complete_targeted(ai, prompt, build_packet, ranked, atoms, claims):
     return ai.complete_json(system_prompt=system, user_prompt=json.dumps(packet, ensure_ascii=False)), selected
 
 
-def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims):
-    """Select evidence in the scope of one requirement before any shared finalization."""
-    from app.ai.deepseek import DeepSeekResponseError
-    from app.core.config import settings
-    from app.requirements.checkpoints import estimate_reservation
-    from app.ai import diagnostics
-
+def targeted_selection_packet(build_packet, ranked, atoms, claims):
     counts = {}
     initial = []
     for row in ranked:
@@ -708,9 +702,89 @@ def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims):
                 ids.append(oid)
         if ids:
             initial.append({**row, "obligation_ids": ids})
-    dispatcher = TargetedTools(ranked, atoms, claims, initial)
-    config = getattr(ai, "config", settings)
+    allowed_claims = {oid for row in ranked for oid in row["obligation_ids"]}
+    dispatcher = TargetedTools(ranked, atoms, {oid: text for oid, text in claims.items()
+                                               if oid in allowed_claims}, initial)
     base_packet = {**build_packet(initial), "more_candidate_claim_ids": dispatcher.more_candidate_claim_ids()}
+    return dispatcher, base_packet
+
+
+def grouped_targeted_selections(ai, plans):
+    """Select native functions across independent jobs in one bounded request.
+
+    Claim IDs stay original. Each call is routed to its own job and subsequently
+    validated by that job's dispatcher. Overlapping claims stay separate.
+    """
+    from app.ai import diagnostics
+    from app.core.config import settings
+    from app.requirements.checkpoints import estimate_reservation
+    from app.requirements.compact_payload import pool_records, encode_json, POOL_PROMPT
+
+    config = getattr(ai, "config", settings)
+    prompt = TARGETED_SELECTION_PROMPT + POOL_PROMPT + """
+В stage_jobs несколько независимых заданий. Рассмотри каждый пакет отдельно;
+claim_id определяет задание. Не переносить кандидатов между заданиями.
+Один общий список нативных вызовов либо no_tools для всех заданий.
+"""
+    replies = {}
+    pending = []
+
+    def encoded(items):
+        return encode_json(pool_records({"phase": "targeted", "stage_jobs": [packet for _, _, packet in items]}))
+
+    def flush():
+        if len(pending) < 2:
+            pending.clear()
+            return
+        message = validate_targeted_selection(ai.complete_tool_selection(
+            system_prompt=prompt, user_prompt=encoded(pending), tools=TARGETED_TOOLS))
+        owners = {oid: key for key, claims, _ in pending for oid in claims}
+        calls = {key: [] for key, _, _ in pending}
+        for call in message.get("tool_calls", []):
+            try:
+                oid = json.loads(call["function"]["arguments"]).get("claim_id")
+                owner = owners.get(oid)
+            except (ValueError, TypeError, AttributeError):
+                owner = None
+            if owner is None:
+                diagnostics.record("targeted.tool", tool="unknown", origin="model",
+                                   success=False, skipped=False, error="unknown_claim")
+            else:
+                calls[owner].append(call)
+        for key, _, _ in pending:
+            replies[key] = ({"tool_calls": calls[key]} if calls[key] else
+                            {"content": '{"no_tools":true}'})
+        diagnostics.record("targeted.selection.batch", jobs=len(pending),
+                           calls=len(message.get("tool_calls", [])))
+        pending.clear()
+
+    for key, (builder, ranked, atoms, claims) in plans.items():
+        dispatcher, packet = targeted_selection_packet(builder, ranked, atoms, claims)
+        if not dispatcher.more_candidate_claim_ids() and not targeted_gap_calls(
+                packet, dispatcher, [], MAX_TOOL_CALLS):
+            continue
+        ids = set(dispatcher.claims)
+        entry = (key, ids, packet)
+        if pending and (len(pending) >= 6 or
+                ids.intersection(set().union(*(row[1] for row in pending))) or
+                sum(len(row[1]) for row in pending) + len(ids) > MAX_TOOL_CALLS or
+                estimate_reservation(prompt, encoded([*pending, entry]), config=config,
+                                     tools=TARGETED_TOOLS) > config.requirements_grouped_context_tokens):
+            flush()
+        pending.append(entry)
+    flush()
+    return replies
+
+
+def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims, *, selection_reply=None):
+    """Select evidence in the scope of one requirement before any shared finalization."""
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.core.config import settings
+    from app.requirements.checkpoints import estimate_reservation
+    from app.ai import diagnostics
+
+    config = getattr(ai, "config", settings)
+    dispatcher, base_packet = targeted_selection_packet(build_packet, ranked, atoms, claims)
     base = json.dumps(base_packet, ensure_ascii=False)
     selection = TARGETED_SELECTION_PROMPT
     skip_reason = None
@@ -726,8 +800,9 @@ def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims):
             raise DeepSeekResponseError("Targeted direct finalization exceeds context budget (truncated).")
         diagnostics.record("targeted.tools.skipped", reason=skip_reason)
         return prompt, packet, ranked
-    first = validate_targeted_selection(ai.complete_tool_selection(
-        system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS))
+    first = (selection_reply if selection_reply is not None else
+             validate_targeted_selection(ai.complete_tool_selection(
+                 system_prompt=selection, user_prompt=base, tools=TARGETED_TOOLS)))
     outputs = []
     for call in first.get("tool_calls", []):
         function = call["function"]
