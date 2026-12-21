@@ -709,6 +709,23 @@ def targeted_selection_packet(build_packet, ranked, atoms, claims):
     return dispatcher, base_packet
 
 
+def targeted_planner_payload(packet):
+    """The selector needs candidates and scope, not the final quote catalog.
+
+    Keep full candidate/claim text and context. Only duplicate literal spans
+    and final-answer range metadata are omitted from this preliminary call.
+    """
+    result = {k: v for k, v in packet.items()
+              if k not in {"evidence_version", "evidence_ranges", "range_sources"}}
+    def compact_row(row):
+        return {k: v for k, v in row.items() if k != "source_fragments"}
+    if isinstance(result.get("tu_requirement"), dict):
+        result["tu_requirement"] = compact_row(result["tu_requirement"])
+    if isinstance(result.get("znp_candidates"), list):
+        result["znp_candidates"] = [compact_row(row) for row in result["znp_candidates"]]
+    return result
+
+
 def grouped_targeted_selections(ai, plans):
     """Select native functions across independent jobs in one bounded request.
 
@@ -764,7 +781,7 @@ claim_id определяет задание. Не переносить канд
                 packet, dispatcher, [], MAX_TOOL_CALLS):
             continue
         ids = set(dispatcher.claims)
-        entry = (key, ids, packet)
+        entry = (key, ids, targeted_planner_payload(packet))
         if pending and (len(pending) >= 6 or
                 ids.intersection(set().union(*(row[1] for row in pending))) or
                 sum(len(row[1]) for row in pending) + len(ids) > MAX_TOOL_CALLS or
@@ -785,7 +802,7 @@ def prepare_targeted(ai, prompt, build_packet, ranked, atoms, claims, *, selecti
 
     config = getattr(ai, "config", settings)
     dispatcher, base_packet = targeted_selection_packet(build_packet, ranked, atoms, claims)
-    base = json.dumps(base_packet, ensure_ascii=False)
+    base = json.dumps(targeted_planner_payload(base_packet), ensure_ascii=False, separators=(",", ":"))
     selection = TARGETED_SELECTION_PROMPT
     skip_reason = None
     if (not dispatcher.more_candidate_claim_ids()
