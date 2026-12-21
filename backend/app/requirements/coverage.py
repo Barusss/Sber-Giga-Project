@@ -239,6 +239,14 @@ context_sources помогают понять объект и ограничен
 covered=false. Если поддержка состоит из нескольких
 отрывков, укажи минимальный достаточный набор использованных link_id. Старайся не полагаться на
 похожую лексику вместо фактического выполнения требования.
+Если алгоритмическое сравнение затруднено или условие составное, при covered=true
+дополнительно верни parameters_verified=true, all_required_parts_covered=true,
+uncovered_parts=[] и checks — список проверенных существенных частей.
+Каждый check содержит tu_quote (дословная часть obligation.text), evidence_ids
+(один или несколько ID из выбранных), znp_quote (дословная цитата из одного из
+этих доказательств), reasoning (почему это подтверждает именно данную часть).
+Укажи отдельные checks для независимых действий и параметров; для альтернатив
+объясни допустимость выбранной ветви. Если части не подтверждены, covered=false.
 Возвращай только JSON:
 {"covered":false,"evidence_ids":[],"object_consistent":false,"reasoning":"..."}
 """
@@ -424,6 +432,14 @@ obligation.id отдельно проверь объект, условия, ис
 znp_quote, а не ко всем фактам из znp_text. Используй полный текст только
 для понимания применимости. Если доказательств недостаточно, covered=false;
 это не означает, что требование нарушено или отсутствует в документе.
+Если алгоритмическое сравнение затруднено или условие составное, при covered=true
+дополнительно верни parameters_verified=true, all_required_parts_covered=true,
+uncovered_parts=[] и checks — список проверенных существенных частей.
+Каждый check содержит tu_quote (дословная часть obligation.text), evidence_ids
+(один или несколько ID из выбранных), znp_quote (дословная цитата из одного из
+этих доказательств), reasoning (почему это подтверждает именно данную часть).
+Укажи отдельные checks для независимых действий и параметров; для альтернатив
+объясни допустимость выбранной ветви. Если части не подтверждены, covered=false.
 Верни ровно один результат для каждого obligation.id, строго JSON:
 {"results":[{"obligation_id":"...","covered":false,"evidence_ids":[],
 "object_consistent":false,"reasoning":"кратко почему"}]}.
@@ -478,7 +494,7 @@ def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evide
         # Same conservative UTF-8 reservation as grouped matching.
         return (len(GROUP_COVERAGE_PROMPT.encode("utf-8")) + len(encode(batch).encode("utf-8"))
                 + 256 + settings.deepseek_max_tokens <= settings.requirements_grouped_context_tokens
-                and 100 + 220 * len(batch) <= settings.deepseek_max_tokens)
+                and 100 + 420 * len(batch) <= settings.deepseek_max_tokens)
 
     def evaluate(batch):
         if not fits(batch):
@@ -586,6 +602,37 @@ def missing_conjunctive_facets(required: str, stated: str) -> list[str]:
     return [name for name, pattern in facets if not pattern.search(stated)]
 
 
+def grounded_semantic_review(obligation, allowed, chosen, response):
+    """Validate the structure and literal anchors of a model's detailed review.
+
+    The semantic judgement is the model's. These checks only establish that
+    its explanation uses the current obligation and selected evidence.
+    """
+    if (response.get("parameters_verified") is not True
+            or response.get("all_required_parts_covered") is not True
+            or response.get("uncovered_parts") != []):
+        return False
+    checks = response.get("checks")
+    if not isinstance(checks, list) or not checks:
+        return False
+    used = set()
+    for check in checks:
+        if not isinstance(check, dict):
+            return False
+        ids = check.get("evidence_ids")
+        tu = check.get("tu_quote")
+        zn = check.get("znp_quote")
+        why = check.get("reasoning")
+        if (not isinstance(ids, list) or not ids
+                or not all(isinstance(i, str) and i in chosen for i in ids)
+                or not all(isinstance(v, str) and v.strip() for v in (tu, zn, why))
+                or not _quote_in_text(obligation.text, tu)
+                or not any(_quote_in_text(allowed[i].get("quote", ""), zn) for i in ids)):
+            return False
+        used.update(i for i in ids if _quote_in_text(allowed[i].get("quote", ""), zn))
+    return used == set(chosen)
+
+
 def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
     """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
@@ -615,7 +662,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     # entries without a quote retain the previous explicit text input.
     selected_text = "\n".join(allowed[key].get("quote", allowed[key]["atom_text"])
                               for key in chosen)
-    from app.requirements.tools import tool_verify_engineering_params
+    from app.requirements.tools import tool_verify_engineering_params, explicit_equipment_scope_conflict
     obligation_params = tool_verify_engineering_params(obligation.text, selected_text)
     required_scope = "\n".join([obligation.text, obligation.scope,
                                 *(str(s.get("text", "")) for s in requirement.context_sources)])
@@ -634,6 +681,16 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         return semantic_scope_conflict(required_scope, stated_scope)
 
     scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
+    explicit_scope_conflict = any(
+        explicit_object_ids_disjoint(obligation.text, allowed[key].get("quote", allowed[key]["atom_text"]))
+        or explicit_equipment_scope_conflict(obligation.text, allowed[key].get("quote", allowed[key]["atom_text"]))
+        or ((CONTEXT_REVIEW in allowed[key].get("warnings", []) or CONTEXT_REVIEW in requirement.warnings)
+            and explicit_object_ids_disjoint(required_scope, "\n".join([
+                allowed[key]["atom_text"],
+                *(str(src.get("text", "")) for src in allowed[key].get("context_sources", [])),
+            ])))
+        for key in chosen
+    )
     action_mismatch = protective_target_mismatch(obligation.text, selected_text)
     subject_mismatch = any(
         technical_subject_disjoint(obligation.text, allowed[key].get("quote", allowed[key]["atom_text"]))
@@ -644,34 +701,49 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
     party_mismatch = approval_party_mismatch(obligation.text, selected_text)
     missing_approval = approval_not_obtained(obligation.text, selected_text)
     missing_facets = missing_conjunctive_facets(obligation.text, selected_text)
+    detailed_review = grounded_semantic_review(obligation, allowed, chosen, response)
+    # A missing known value, unverified table, equipment count or proven
+    # mismatch cannot be waived by a model assertion. Ambiguous context or
+    # unparsed semantics can be resolved with a cited detailed judgement.
+    hard_parameter_error = (
+        obligation_params["comparison_status"] == "mismatch"
+        or bool({"missing", "table_column_scope_unknown", "equipment_count_unknown"}
+                & set(obligation_params["mismatch_types"]))
+    )
+    parameter_safe = obligation_params["supports_safe"] or (detailed_review and not hard_parameter_error)
+    diagnostic_reasons = []
+    if scope_conflict:
+        diagnostic_reasons.append("semantic_scope_uncertain")
+    if action_mismatch:
+        diagnostic_reasons.append("technical_action_target_mismatch")
+    if subject_mismatch:
+        diagnostic_reasons.append("different_technical_subject")
+    diagnostic_reasons.extend("missing_required_facet:" + facet for facet in missing_facets)
     reasons = []
     if not chosen:
         reasons.append("evidence_incomplete")
     if response.get("covered") is not True:
         reasons.append("model_rejected")
-    if response.get("object_consistent") is not True or scope_conflict:
+    if response.get("object_consistent") is not True or explicit_scope_conflict or (scope_conflict and not detailed_review):
         reasons.append("object_mismatch")
     if any(not coverage_scope_allows(allowed[key]) for key in chosen):
         reasons.append("link_scope_or_relation_invalid")
     reasons.extend(sorted({w for key in chosen
                            for w in blocking_coverage_warnings(allowed[key], obligation)}))
-    if not obligation_params["supports_safe"]:
+    if not parameter_safe:
         reasons.extend("parameter:" + kind for kind in
                        (obligation_params["mismatch_types"] or ["unparsed"]))
     if obligation.uncertain_scope:
         reasons.append("scope_unresolved")
-    if action_mismatch:
-        reasons.append("technical_action_target_mismatch")
-    if subject_mismatch:
-        reasons.append("different_technical_subject")
+    if not detailed_review:
+        reasons.extend(diagnostic_reasons)
     if party_mismatch:
         reasons.append("approval_party_mismatch")
     if missing_approval:
         reasons.append("approval_not_obtained")
-    reasons.extend("missing_required_facet:" + facet for facet in missing_facets)
-    safe = (safe and obligation_params["supports_safe"] and not scope_conflict
-            and not action_mismatch and not subject_mismatch
-            and not party_mismatch and not missing_approval and not missing_facets)
+    safe = (safe and parameter_safe and not explicit_scope_conflict
+            and (detailed_review or not diagnostic_reasons)
+            and not party_mismatch and not missing_approval)
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
@@ -687,6 +759,10 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         reasons.append("universal_candidate_limit")
     return {
         "blocking_reasons": list(dict.fromkeys(reasons)),
+        "semantic_diagnostics": diagnostic_reasons,
+        **({"semantic_review": {k: response[k] for k in (
+            "parameters_verified", "all_required_parts_covered", "uncovered_parts", "checks"
+        )}} if detailed_review else {}),
         "obligation_id": obligation.id, "text": obligation.text,
         "status": "fulfilled" if complete else "needs_review",
         "evidence_ids": chosen, "checked": True,
@@ -718,7 +794,8 @@ def retain_confirmed_coverage(requirement, obligations, supports, previous):
         ):
             continue
         response = {"covered": row.get("model_covered"), "object_consistent": row.get("model_object_consistent"),
-                    "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning")}
+                    "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning"),
+                    **row.get("semantic_review", {})}
         if validate_coverage_response(requirement, obligation, supports, response)["status"] == "fulfilled":
             retained[obligation.id] = row
     return retained
@@ -737,7 +814,8 @@ def retain_unchanged_coverage(requirement, obligations, before, after, previous)
                    coverage_payload(requirement, obligation, after)):
             continue
         reply = {"covered": row["model_covered"], "object_consistent": row["model_object_consistent"],
-                 "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning")}
+                 "evidence_ids": row.get("evidence_ids"), "reasoning": row.get("reasoning"),
+                    **row.get("semantic_review", {})}
         checked = validate_coverage_response(requirement, obligation, after, reply)
         if checked["checked"] and checked["status"] == row["status"]:
             retained[obligation.id] = checked

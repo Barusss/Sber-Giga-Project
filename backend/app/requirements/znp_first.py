@@ -1465,7 +1465,7 @@ class ZnPFirstAgent:
                     continue
                 for obligation in pending_obligations(requirement):
                     jobs.append(StageJob(obligation.id, requirement,
-                                         coverage_payload(requirement, obligation, evidence), 220))
+                                         coverage_payload(requirement, obligation, evidence), 420))
             replies = run_stage_jobs("coverage", jobs, points, COVERAGE_PROMPT,
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             for requirement, evidence in rows:
