@@ -4,7 +4,7 @@ from datetime import datetime
 from dataclasses import dataclass
 from typing import List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, computed_field
 
 
 from app.core.types import RequirementCategory, RequirementStatus
@@ -80,6 +80,17 @@ class RequirementCheckItem(BaseModel):
     channels: List[str] = Field(default_factory=list)
     method: Optional[str] = None
     validation_details: Optional[dict] = None
+
+
+    @computed_field
+    @property
+    def assessment(self) -> dict:
+        from app.requirements.assessment import classify_assessment
+        return classify_assessment({
+            "status": self.status, "automatic_status": self.automatic_status,
+            "is_confirmed_by_human": self.is_confirmed_by_human,
+            "validation_details": self.validation_details,
+        })
 
 
 class CheckRequirementsRequest(BaseModel):

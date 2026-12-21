@@ -49,11 +49,21 @@ export type ZNPClause = {
   warnings?: string[]
 }
 
+export type AssessmentOutcome = 'substantiated' | 'probable' | 'partial' | 'contradiction' | 'no_evidence' | 'incomplete'
+export type RequirementAssessment = {
+  outcome: AssessmentOutcome
+  reasons: string[]
+  covered_conditions: number
+  total_conditions: number
+  relevant_evidence_count: number
+}
+
 export type RequirementCheckItem = {
   id: string
   requirement: TURequirement
   status: RequirementStatus
   automatic_status?: RequirementStatus | null
+  assessment?: RequirementAssessment
   confidence_score: number
   matched_clause?: ZNPClause | null
   tu_quote?: string | null
@@ -97,6 +107,7 @@ export type RequirementCheckItem = {
       obligation_id: string; text: string; status: string; reasoning: string
       evidence_ids?: string[]; checked?: boolean
       model_covered?: boolean; model_object_consistent?: boolean
+      blocking_reasons?: string[]; semantic_diagnostics?: string[];
       selected_blocking_warnings?: string[]; obligation_scope_uncertain?: boolean; scope_resolved_by_model?: boolean
       obligation_param_check?: {supports_safe?: boolean; mismatches?: string[]}
     }>

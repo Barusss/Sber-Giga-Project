@@ -33,6 +33,7 @@ from app.requirements.source_coverage import (
 from app.requirements.checkpoints import CheckpointedDeepSeek
 from app.ai.deepseek import DeepSeekClient
 from app.requirements.operation_profile import profile_config
+from app.requirements.assessment import with_assessments, assessment_counts
 from app.requirements.schemas import (
     requirement_stats,
     AnalyzeProjectRequirementsRequest, ConfirmRequirementRequest, RequirementStatus,
@@ -75,16 +76,18 @@ def _summary(run: ComparisonRun) -> dict:
     result = run.result or {}
     items = result.get("checked_requirements") or []
     stats = result.get("stats") or {}
+    assessed = with_assessments(result)["checked_requirements"]
     return {
         "id": run.id,
         "created_at": run.created_at,
         "is_current": run.is_current,
         "stats": stats,
+        "assessment_counts": assessment_counts(assessed),
         "assessment_state": (result.get("trace_info") or {}).get("assessment_state")
             or ("incomplete" if (result.get("trace_info") or {}).get("partial_result") else "unknown"),
         "test_mode": bool((result.get("trace_info") or {}).get("test_mode", {}).get("enabled")),
         "comparison_mode": ((result.get("trace_info") or {}).get("llm_profile") or {}).get("mode"),
-        "confirmed": sum(bool(item.get("is_confirmed_by_human")) for item in items),
+        "confirmed": sum(bool(item.get("is_confirmed_by_human")) and item.get("status") != "needs_review" for item in items),
     }
 
 
@@ -245,7 +248,7 @@ def run_comparison(
             ComparisonRun.operation_job_id == checkpoint_job_id,
         ))
         if finished is not None:
-            return {"run": _summary(finished), "result": finished.result}
+            return {"run": _summary(finished), "result": with_assessments(finished.result)}
     model = DeepSeekClient(config=profile_config(llm_profile)) if llm_profile else DeepSeekClient()
     if checkpoint_job_id:
         model = CheckpointedDeepSeek(
@@ -328,7 +331,7 @@ def run_comparison(
                 if run is None:
                     raise RuntimeError("Comparison published without snapshot")
             db.refresh(run)
-            return {"run": _summary(run), "result": run.result}
+            return {"run": _summary(run), "result": with_assessments(run.result)}
     finally:
         if hasattr(agent.ai, "close"):
             agent.ai.close()
@@ -381,7 +384,7 @@ def list_runs(project_id: str, pair_id: str, db: Session = Depends(get_db)):
 def get_run(project_id: str, pair_id: str, run_id: str, db: Session = Depends(get_db)):
     pair = _pair(db, project_id, pair_id)
     run = _run(db, pair, run_id)
-    return {"run": _summary(run), "result": run.result}
+    return {"run": _summary(run), "result": with_assessments(run.result)}
 
 
 @router.get("/projects/{project_id}/comparisons/{pair_id}/runs/{run_id}/atom-reviews")
@@ -430,7 +433,7 @@ def confirm_run_item(project_id: str, pair_id: str, run_id: str,
         stored["stats"] = requirement_stats(v["status"] for v in stored["checked_requirements"])
         run.result = stored
         db.commit()
-    return {"run": _summary(run), "result": run.result}
+    return {"run": _summary(run), "result": with_assessments(run.result)}
 
 
 @router.delete("/projects/{project_id}/comparisons/{pair_id}/runs/{run_id}", status_code=204)
