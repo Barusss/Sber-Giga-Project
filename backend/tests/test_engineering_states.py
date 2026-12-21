@@ -124,6 +124,10 @@ def test_explicit_equipment_rows_do_not_mix_ratings():
 def test_explicit_diesel_count_word_is_verified():
     from app.requirements.tools import tool_verify_engineering_params as check
     assert check("ДЭС 2×630 кВт", "два дизель-генератора 630 кВт")["supports_safe"]
+    assert check("ДЭС 2×630 кВт", "два ДЭС 630 кВт")["supports_safe"]
+    assert check("два ДЭС 630 кВт", "ДЭС 2×630 кВт")["supports_safe"]
+    assert not check("два ДЭС 630 кВт", "ДЭС 630 кВт")["supports_safe"]
+    assert not check("ДЭС 2×630 кВт", "три ДЭС 630 кВт")["supports_safe"]
 
 
 def test_data_retention_years_are_not_unknown_lifetime():

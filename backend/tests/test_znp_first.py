@@ -135,6 +135,42 @@ def test_ambiguous_atom_warning_never_confirms():
     assert result.checked_requirements[0].validation_details["matches"][0]["relation"] == "partial"
 
 
+def test_local_match_does_not_inherit_missing_sibling_parameters():
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    tu = requirement("Предусмотреть ДЭС 2×630 кВт; СОПТ 220 В.")
+    zn = atom(1, "два ДЭС 630 кВт")
+    tu.warnings = ["context_scope_requires_review"]
+    tu.context_sources = [{"fragment_id": "parent", "text": "Электроснабжение собственных нужд."}]
+    proposal = {"relation": "supports", "confidence": .95,
+                "tu_quote": "ДЭС 2×630 кВт", "znp_quote": zn.text}
+    link = ZnPFirstAgent._validated_link(zn, tu, proposal, 1)
+    assert link["relation"] == "supports"
+    assert not link["param_check"]["supports_safe"]
+    assert "context_scope_requires_review" in link["warnings"]
+    assert link["quote_comparison_status"] == "match"
+    for obligation in build_obligations(tu):
+        if "220 В" in obligation.text:
+            row = validate_coverage_response(tu, obligation, [link],
+                {"covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]]})
+            assert row["status"] != "fulfilled"
+            break
+    else:
+        pytest.fail("The independent voltage obligation was lost")
+    tu.warnings.append("table_structure_unverified")
+    assert ZnPFirstAgent._validated_link(zn, tu, proposal, 1)["relation"] == "partial"
+
+
+def test_generic_approval_is_not_positive_local_proof():
+    tu = requirement("Согласование технических условий с оператором сети.")
+    zn = atom(1, "Должны быть получены согласования.")
+    tu.warnings = ["context_scope_requires_review"]
+    tu.context_sources = [{"fragment_id": "parent", "text": "Проектные согласования."}]
+    link = ZnPFirstAgent._validated_link(zn, tu, {
+        "relation": "supports", "confidence": .95,
+        "tu_quote": tu.text, "znp_quote": zn.text}, 1)
+    assert link["relation"] == "partial"
+
+
 def test_matching_prompt_uses_retrieved_source_fragments():
     from app.requirements.retrieval import RequirementRetriever
 

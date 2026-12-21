@@ -1960,16 +1960,20 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     mismatch_types: list[str] = []
     # Multiplicity is a separate requirement from the equipment unit rating.
     count_pattern = r"(?<!\d)(\d+)\s*[×хx*]\s*(\d+(?:[.,]\d+)?)\s*(кВт|МВт)\b"
-    for count, value, unit in re.findall(count_pattern, tu_text, re.I):
-        stated = re.findall(count_pattern, znp_text, re.I)
-        # Explicit count wording for diesel generators is equivalent to 2×.
+    def counts(text):
+        explicit = re.findall(count_pattern, text, re.I)
+        # Equivalent count notation for a named diesel source, on either
+        # side. Do not equate aggregate ratings or unspecified multiplicity.
+        words = {"один": "1", "два": "2", "три": "3", "четыре": "4"}
+        spelled = re.findall(
+            r"\b(один|два|три|четыре|\d+)\s+(?:ДЭС|дизель[- ]генератор\w*)"
+            r"\s+(?:мощностью\s+)?(?:по\s+)?(\d+(?:[.,]\d+)?)\s*(кВт|МВт)\b",
+            text, re.I)
         if re.search(r"\bДЭС\b|дизель[- ]генератор", tu_text, re.I):
-            words = {"один": "1", "два": "2", "три": "3", "четыре": "4"}
-            spelled = re.findall(
-                r"\b(один|два|три|четыре|\d+)\s+дизель[- ]генератор\w*"
-                r"\s+(?:мощностью\s+)?(?:по\s+)?(\d+(?:[.,]\d+)?)\s*(кВт|МВт)\b",
-                znp_text, re.I)
-            stated.extend((words.get(c.casefold(), c), v, u) for c,v,u in spelled)
+            explicit.extend((words.get(c.casefold(), c), v, u) for c, v, u in spelled)
+        return explicit
+    stated = counts(znp_text)
+    for count, value, unit in counts(tu_text):
         if not any((c, _normalize_number(v), u.casefold()) ==
                    (count, _normalize_number(value), unit.casefold()) for c, v, u in stated):
             mismatches.append("Количество единиц оборудования не подтверждено")

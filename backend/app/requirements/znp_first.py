@@ -865,10 +865,24 @@ class ZnPFirstAgent:
             coverage_scope_consistent = False
             warnings.append("technical_action_target_mismatch")
         if relation == "supports":
-            if (not params["supports_safe"] or confidence < 0.7 or warnings
-                    or "object_scope_unknown" in quote_params["mismatch_types"]
+            # A support link certifies its own pair of quotes, not every
+            # other condition in the parent TU/atom. Coverage and the audit
+            # still examine the whole obligation and governing context.
+            scope_available = scope_context_available(requirement, atom)
+            support_blockers = blocking_coverage_warnings({
+                "warnings": warnings, "scope_context_available": scope_available,
+            })
+            # A relaxed whole-clause gate needs positive local proof, not
+            # merely absence of parsed numbers (e.g. a generic promise to
+            # obtain approvals does not identify the required approving party).
+            from app.requirements.tools import _normalize_quote_text, _strip_clause_number
+            exact_pair = (_normalize_quote_text(_strip_clause_number(tu_quote))
+                          == _normalize_quote_text(_strip_clause_number(znp_quote)))
+            local_proof = quote_params["comparison_status"] == "match" or exact_pair
+            if (not quote_params["supports_safe"] or confidence < 0.7 or support_blockers
                     or (required_type and type_status != "match")
-                    or not scope_consistent):
+                    or ((warnings or not params["supports_safe"]) and not local_proof)
+                    or not scope_consistent or not coverage_scope_consistent):
                 relation = "partial"
         if relation == "conflicts":
             if quote_params["comparison_status"] != "mismatch":
