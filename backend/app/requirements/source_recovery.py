@@ -21,7 +21,8 @@ PROMPT = """Определи роль ОДНОГО целевого фрагме
 technical: содержит техническое положение, параметр, ограничение, условие
 применимости, исключение или обязательную отсылку, даже внутри приложения.
 metadata: только служебные сведения или библиографическая запись без
-собственных требований, условий и ограничений.
+собственных требований, условий и ограничений. Простая навигационная ссылка
+на таблицу, описывающая где приведены параметры, не является отдельным требованием.
 uncertain: недостаточно контекста, неоднозначная роль, зависимость от соседнего
 текста, возможное техническое условие, которое нельзя уверенно выделить.
 Соседние фрагменты даны для понимания контекста, а не для классификации.
@@ -52,7 +53,9 @@ def _local_role(fragment, text, *, layout_unverified, hard):
     """
     if hard or layout_unverified or fragment.block_type != "paragraph":
         return None
-    from app.requirements.extraction import _NUMBER_PREFIX_RE, _STRUCTURAL_DIRECTIVE
+    from app.requirements.extraction import _NUMBER_PREFIX_RE, _STRUCTURAL_DIRECTIVE, is_table_description
+    if is_table_description(text):
+        return "metadata"
     body = _NUMBER_PREFIX_RE.sub("", text, count=1)
     if (_STRUCTURAL_DIRECTIVE.match(body) and body.endswith((".", "!"))
             and len(body.split()) >= 3
@@ -159,7 +162,8 @@ def review_candidates(candidates, model, *, parallelism):
 GROUP_PROMPT = """Классифицируй каждый целевой фрагмент инженерного документа отдельно.
 technical: техническое положение, параметр, обязательное условие, ограничение
 или обязательная отсылка. metadata: исключительно служебный текст без таких
-условий. uncertain: неоднозначная роль или недостаток контекста.
+условий. Навигационная отсылка к таблице без собственного предписания — metadata.
+uncertain: неоднозначная роль или недостаток контекста.
 У каждого targets[].fragment_id свой исходный текст, сторона (ТУ/ЗнП)
 и neighbor_ids; соседние тексты находятся в neighbor_pool. Не переносить
 условия между фрагментами. Не исправлять и не сокращать исходный текст.

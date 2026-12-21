@@ -434,10 +434,7 @@ def apply_source_coverage_guard(response, ledger: dict | None, *, side: str = "z
             elif object_ids & _object_ids(fragment_text):
                 affected.add(fid)
             elif scope_overlap(requirement_text, fragment_text):
-                if _nearby_source(fragment, dependencies, fragments_by_id, same_container=True):
-                    affected.add(fid)
-                else:
-                    candidates.add(fid)
+                candidates.add(fid)
         if candidates:
             details = dict(item.validation_details or {})
             details[f"{key}_candidate_fragment_ids"] = sorted(candidates)
