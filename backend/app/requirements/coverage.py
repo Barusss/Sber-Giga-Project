@@ -1,7 +1,7 @@
 """Conservative TU obligation register and source-grounded evidence coverage.
 
 An obligation retains its parent TU clause, including conditional language.
-Splitting is restricted to explicit, independently enumerated items. A source
+Splitting is restricted to explicit lists and independently stated prescriptions. A source
 quote is always rechecked against the original TU text.
 """
 from __future__ import annotations
@@ -120,15 +120,27 @@ _INDEPENDENT_ACTION = re.compile(
 )
 
 
+# A labelled engineering statement is a prescription in a TU even without
+# an imperative: e.g. "Напряжение питания — 10 кВ. Степень защиты — IP54."
+# Require an explicit field separator in EACH non-imperative sentence.
+_INDEPENDENT_FIELD = re.compile(
+    r"^[А-ЯЁ][а-яёА-ЯЁ\w]*(?:[ \t]+[а-яёА-ЯЁ\w-]+){0,8}"
+    r"[ \t]+[—–][ \t]+\S", re.I
+)
+
+
 def _independent_prescriptions(text):
-    """Split only complete repeated prescriptions; never split logical alternatives."""
-    if re.search(r"\b(?:если|либо|или|кроме|исключая|при условии|иначе|в случае)\b", text, re.I):
+    """Split only complete prescriptions; never split logical alternatives."""
+    if re.search(r"\b(?:если|либо|или|кроме|исключая|при условии|иначе|в случае|при этом|в противном случае)\b", text, re.I):
         return []
     literal = text.strip()
     prefix = re.match(r"^\d+(?:\.\d+)*[.)]?\s+", literal)
     start = prefix.end() if prefix else 0
     parts = re.split(r"(?<=[.!?;])\s+(?=[А-ЯЁ])", literal[start:])
-    if len(parts) < 2 or not all(_INDEPENDENT_ACTION.match(part) for part in parts):
+    if len(parts) < 2 or not all(
+        _INDEPENDENT_ACTION.match(part) or _INDEPENDENT_FIELD.match(part)
+        for part in parts
+    ):
         return []
     if prefix:
         parts[0] = literal[:start] + parts[0]
