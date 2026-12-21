@@ -225,12 +225,23 @@ def merge_related_groups(groups, fit_reason):
     entries, rows, previous = [], [], set()
     for block, items in groups:
         direct = {c["requirement_id"] for _, candidates, _ in items for c in candidates}
-        if entries and (not previous.intersection(direct) or fit_reason(rows + items)):
+        if not items:
+            if entries:
+                yield entries, rows
+            yield block, items
+            entries, rows, previous = [], [], set()
+            continue
+        if entries and not previous.intersection(direct):
             yield entries, rows
             entries, rows = [], []
-        entries.extend(block)
-        rows.extend(items)
-        # An oversized singleton has no rows and forms a hard boundary.
+        # Fill the unused room of the preceding related packet even if the
+        # whole next section packet cannot fit. Preserve each row and rank.
+        for entry, row in zip(block, items, strict=True):
+            if rows and fit_reason([*rows, row]):
+                yield entries, rows
+                entries, rows = [], []
+            entries.append(entry)
+            rows.append(row)
         previous = direct
     if entries:
         yield entries, rows

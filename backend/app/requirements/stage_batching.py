@@ -157,15 +157,34 @@ def batch_prompt(single_prompt):
 """
 
 
+def related_index_groups(candidate_sets, limit=12):
+    """Bounded, deterministic affinity groups using all shared IDs."""
+    sets = [set(ids) for ids in candidate_sets]
+    index = defaultdict(set)
+    for i, ids in enumerate(sets):
+        for aid in ids:
+            index[aid].add(i)
+    remaining = set(range(len(sets)))
+    for i in range(len(sets)):
+        if i not in remaining:
+            continue
+        remaining.remove(i)
+        group, shared = [i], set(sets[i])
+        while shared and len(group) < limit:
+            neighbors = set().union(*(index[aid] for aid in shared)) & remaining
+            if not neighbors:
+                break
+            best = max(neighbors, key=lambda j: (len(shared & sets[j]), -j))
+            remaining.remove(best)
+            group.append(best)
+            shared.update(sets[best])
+        yield group
+
+
 def related_candidate_jobs(jobs, candidate_field):
-    """Prefer a common ZnP atom while keeping every job and its scope intact."""
+    """Prefer actual overlap, even when jobs have different most-frequent IDs."""
     atoms = [[c["atom_id"] for c in job.payload[candidate_field]] for job in jobs]
-    frequency = Counter(a for ids in atoms for a in set(ids))
-    groups = defaultdict(list)
-    for job, ids in zip(jobs, atoms):
-        anchor = max(ids, key=frequency.get, default=None)
-        groups[anchor].append(job)
-    return groups.values()
+    return [[jobs[i] for i in group] for group in related_index_groups(atoms)]
 
 
 def related_targeted_jobs(jobs):

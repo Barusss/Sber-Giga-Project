@@ -167,3 +167,20 @@ def test_reference_catalog_routes_numbers_but_keeps_negations_and_signals():
     assert result[1:] == rows[2:4]
     req.text += "\nПредусмотреть насос."
     assert route_reference_catalog_audit(req, rows) == rows
+
+
+def test_matching_fills_remaining_space_across_related_packets():
+    def block(ids):
+        return ids, [(i, [{"requirement_id": "shared"}], []) for i in ids]
+    groups = [block([1, 2]), block([3, 4, 5]), block([6])]
+    merged = list(merge_related_groups(groups, lambda rows: "budget" if len(rows) > 3 else None))
+    assert [entries for entries, _ in merged] == [[1, 2, 3], [4, 5, 6]]
+    assert [row for _, rows in merged for row in rows] == [row for _, rows in groups for row in rows]
+
+
+def test_affinity_groups_use_all_candidate_ids():
+    from app.requirements.stage_batching import related_index_groups
+    sets = [["a", "b"], ["b", "c"], ["c"], ["d"], ["a"]]
+    groups = list(related_index_groups(sets, limit=3))
+    assert groups == [[0, 1, 2], [3], [4]]
+    assert sorted(i for group in groups for i in group) == list(range(5))

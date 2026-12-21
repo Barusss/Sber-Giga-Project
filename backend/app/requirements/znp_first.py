@@ -429,19 +429,15 @@ class ZnPFirstAgent:
             if target and target[0]:
                 for index, batch in enumerate(self._targeted_batches(target[0])):
                     plans[f"{req.id}:targeted:{index}"] = (req, batch)
-        frequency = Counter(row["clause_id"] for _, batch in plans.values() for row in batch)
-        related = defaultdict(dict)
-        for key, (req, batch) in plans.items():
-            anchor = max((r["clause_id"] for r in batch), key=frequency.get)
-            related[anchor][key] = (req, batch)
+        from app.requirements.stage_batching import related_index_groups
+        keys = list(plans)
+        candidate_sets = [[r["clause_id"] for r in plans[k][1]] for k in keys]
         results = {}
-        # Finish bounded waves before spending more of the phase budget on selection.
-        for group in related.values():
-            keys = list(group)
-            for start in range(0, len(keys), 6):
-                wave = {k: group[k] for k in keys[start:start + 6]}
-                if len({req.id for req, _ in wave.values()}) > 1:
-                    results.update(self._targeted_wave(wave, points, atoms))
+        # Bound each selection wave, choosing it by actual overlap.
+        for group in related_index_groups(candidate_sets, limit=6):
+            wave = {keys[i]: plans[keys[i]] for i in group}
+            if len({req.id for req, _ in wave.values()}) > 1:
+                results.update(self._targeted_wave(wave, points, atoms))
         return results
 
     def _targeted_wave(self, plans, points, atoms):
