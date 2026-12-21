@@ -332,6 +332,43 @@ def add_evidence_catalog(payload, fragments, documents, catalog):
     return payload
 
 
+def _deduplicate_point_sources(payload):
+    """Reuse richer source entries for identical read-only point context.
+
+    Never merge direct or context source IDs: they carry provenance and
+    evidence permissions. A full point entry may reference an existing
+    entry only when every one of its original fields is preserved.
+    """
+    sources = payload["source_pool"]
+    owners = [*payload["znp_atoms"], *payload["tu_candidates"].values()]
+    protected = {sid for owner in owners
+                 for field in ("source_ids", "context_source_ids")
+                 for sid in owner.get(field, ())}
+    by_fragment = {}
+    for sid, source in sources.items():
+        if sid in protected and source.get("fragment_id"):
+            key = (source["fragment_id"], source["text_id"], source.get("page"))
+            by_fragment.setdefault(key, []).append(sid)
+    aliases = {}
+    for sid, source in sources.items():
+        if sid in protected or not source.get("fragment_id"):
+            continue
+        key = (source["fragment_id"], source["text_id"], source.get("page"))
+        for target in by_fragment.get(key, ()):
+            if all(k in sources[target] and sources[target][k] == v
+                   for k, v in source.items()):
+                aliases[sid] = target
+                break
+    if not aliases:
+        return
+    for owner in owners:
+        if "point_source_ids" in owner:
+            owner["point_source_ids"] = list(dict.fromkeys(
+                aliases.get(sid, sid) for sid in owner["point_source_ids"]))
+    for sid in aliases:
+        del sources[sid]
+
+
 def build_payload(rows, fragments_by_id=None, *, promote_points=False,
                   range_documents=None, range_catalog=None):
     """rows: (atom, ranked candidates, neighboring candidates)."""
@@ -391,6 +428,7 @@ def build_payload(rows, fragments_by_id=None, *, promote_points=False,
                 tu[rid]["point_source_ids"] = refs(item["point_sources"])
     payload = {"phase": "matching", "znp_atoms": atoms,
                "tu_candidates": tu, "source_pool": source_pool, "text_pool": text_pool}
+    _deduplicate_point_sources(payload)
     if range_documents is not None:
         add_evidence_catalog(payload, fragments_by_id or {}, range_documents,
                              {} if range_catalog is None else range_catalog)

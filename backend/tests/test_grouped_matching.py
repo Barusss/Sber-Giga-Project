@@ -100,6 +100,33 @@ def test_repeated_large_sources_are_losslessly_interned(monkeypatch):
     assert fit_reason(rows) == "context_budget"
 
 
+def test_point_source_aliases_preserve_direct_permissions_and_distinct_provenance():
+    a = scoped(1)
+    full = {"fragment_id": "tu-f", "page": 2, "text": "Напряжение 10 кВ"}
+    direct = {**full, "start_offset": 0, "end_offset": len(full["text"])}
+    other_slice = {**full, "start_offset": 30, "end_offset": 30 + len(full["text"])}
+    other_page = {**full, "page": 3}
+    other_text = {**full, "text": "Напряжение 20 кВ"}
+    other_metadata = {**full, "role": "heading"}
+    candidate = {"requirement_id": "tu", "clause_number": "1.1",
+                 "text": full["text"], "sources": [direct, other_slice],
+                 "context_sources": [],
+                 "point_sources": [full, other_page, other_text, other_metadata]}
+    payload = build_payload([(a, [candidate], [])])
+    c = payload["tu_candidates"]["tu"]
+    pool = payload["source_pool"]
+    assert len(set(c["source_ids"])) == 2
+    assert c["point_source_ids"][0] == c["source_ids"][0]
+    assert pool[c["source_ids"][0]]["start_offset"] == 0
+    assert pool[c["source_ids"][1]]["start_offset"] == 30
+    assert not set(c["point_source_ids"][1:]) & set(c["source_ids"])
+    assert pool[c["point_source_ids"][1]]["page"] == 3
+    assert payload["text_pool"][pool[c["point_source_ids"][2]]["text_id"]] == other_text["text"]
+    assert pool[c["point_source_ids"][3]]["role"] == "heading"
+    assert len([s for s in pool.values()
+                if s.get("fragment_id") == "tu-f"]) == 5
+
+
 def test_estimated_output_budget_not_fixed_atom_count(monkeypatch):
     monkeypatch.setattr(settings, "requirements_grouped_context_tokens", 512_000)
     candidate = {"requirement_id": "tu-1", "clause_number": "1", "text": "Текст"}
