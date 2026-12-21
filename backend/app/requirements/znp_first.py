@@ -42,7 +42,7 @@ from app.requirements.coverage import (
     retain_confirmed_coverage, retain_unchanged_coverage,
     build_obligations, assess_coverage, assess_grouped_coverage, all_obligations_covered, blocking_coverage_warnings,
     COVERAGE_PROMPT, CONFLICT_PROMPT, coverage_payload, validate_coverage_response,
-    conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, scope_overlap, semantic_scope_conflict,
+    conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, route_reference_catalog_audit, COMPACT_CONFLICT_PROMPT, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
     protective_target_mismatch,
@@ -1924,6 +1924,11 @@ class ZnPFirstAgent:
                         "fragment_id": atom.fragment_id, "page": atom.page,
                         "mismatches": [], "shared_subject_tokens": 0, "object_ids": [],
                     })
+            if self.compact_format:
+                original = len(candidates)
+                candidates = route_reference_catalog_audit(requirement, candidates, signaled)
+                if len(candidates) != original:
+                    diagnostics.record("contradictions.reference_catalog", before=original, after=len(candidates))
             return sorted(candidates, key=lambda row: row["atom_id"] not in signaled)
 
         def batched_audit_inputs():
@@ -1954,6 +1959,8 @@ class ZnPFirstAgent:
                     jobs.append(StageJob(f"{requirement.id}:{offset}", requirement,
                                          payload, 100 + 180 * (pair_count if self.compact_format else len(batch))))
             prompt = CONFLICT_PROMPT + (REVIEW_RANGE_PROMPT if self._range_documents() else "")
+            if self.compact_format:
+                prompt += COMPACT_CONFLICT_PROMPT
             replies = run_stage_jobs("contradictions", jobs, points, prompt,
                                      self.ai, self.parallelism, compact_format=self.compact_format)
             scheduled = {j.id for j in jobs}

@@ -1016,6 +1016,57 @@ def conflict_candidates(requirement: TURequirement, atoms: list[Any]) -> list[di
     return candidates
 
 
+def route_reference_catalog_audit(requirement, candidates, signaled=()):
+    """A pure list of legal citations has no independent technical prescriptions.
+
+    Missing or additional references alone cannot contradict a bibliography.
+    Preserve all explicitly signaled, exclusion/replacement or ambiguous items.
+    For a shared number, retain the pair even when the date or issuing body differs.
+    """
+    obligations = build_obligations(requirement)
+    if len(obligations) < 2:
+        return candidates
+    header = obligations[0].scope.strip()
+    if not re.fullmatch(r"(?:[\d.]+\s+)?(?:Постановления Правительства[^:\n]*|"
+                        r"Приказы и нормативные акты[^:\n]*):", header, re.I):
+        return candidates
+    citation = re.compile(r"^(?:(?:приказ|постановление|распоряжение|решение)\s+[^;\n]*?\s+)?"
+                          r"от\s+\d{1,2}\.\d{1,2}\.\d{4}\s+№\s*([\w./-]+)"
+                          r"\s*[«\"][^»\"]+[»\"]\s*[;.]?$", re.I)
+    numbers = {}
+    for obligation in obligations:
+        match = citation.fullmatch(obligation.text.strip())
+        if not match:
+            return candidates
+        numbers[obligation.id] = match.group(1).rstrip(".").casefold()
+    exclusion = re.compile(r"\b(?:не|без|вместо|замен\w*|отмен\w*|исключ\w*|"
+                           r"запрещ\w*|утрат\w*|недейств\w*|только|противореч\w*)\b", re.I)
+    routed = []
+    for row in candidates:
+        literal = " ".join([row["text"], *(str(c.get("text", "")) for c in row.get("context_sources", [])
+                                             if isinstance(c, dict))])
+        if row["atom_id"] in signaled or row.get("qualitative_opposition") or exclusion.search(literal):
+            routed.append(row)
+            continue
+        cited = {n.rstrip(".").casefold() for n in re.findall(r"№\s*([\w./-]+)", literal)}
+        # No explicit conflicting reference can be inferred from unrelated
+        # technical wording. The independent technical requirements still
+        # receive their ordinary contradiction audit.
+        owners = [oid for oid, number in numbers.items() if number in cited]
+        if owners:
+            routed.append({**row, "obligation_ids": owners})
+    return routed
+
+
+COMPACT_CONFLICT_PROMPT = """
+Для decisions используй краткое обоснование (до 12 слов). Для not_applicable
+приводи кратчайшие дословные цитаты, достаточные для различения предметов.
+Не повторяй полный перечень нормативов, весь контекст или исходные абзацы.
+Сохраняй решение каждой пары, при неясности используй uncertain.
+Для подтверждённых противоречий сохраняй все необходимые доказательства.
+"""
+
+
 CONFLICT_PROMPT = """Независимая проверка возможных ПРОТИВОРЕЧИЙ между требованием ТУ
 и положениями ЗнП. Список сформирован отдельно от поиска подтверждений.
 Разные объекты, разные условия, исключения и альтернативы нельзя смешивать.

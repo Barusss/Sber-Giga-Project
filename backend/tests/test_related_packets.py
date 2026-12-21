@@ -148,3 +148,22 @@ def test_reuse_negative_coverage_only_for_unchanged_obligation():
     assert retained[pump.id]["status"] == "needs_review"
     previous[0]["checked"] = False
     assert not retain_unchanged_coverage(req, [pump, sensor], before, after, previous)
+
+
+def test_reference_catalog_routes_numbers_but_keeps_negations_and_signals():
+    from app.requirements.coverage import build_obligations, route_reference_catalog_audit
+    from test_znp_first import requirement
+    req = requirement('Постановления Правительства РФ:\nот 01.01.2020 № 101 «Правила устройства»;\nот 02.02.2021 № 202 «Правила эксплуатации».')
+    obligations = build_obligations(req)
+    assert len(obligations) == 2
+    rows = [{"atom_id": str(i), "text": t} for i, t in enumerate([
+        "Применяется постановление от 01.01.2019 № 101.",
+        "Учитывается постановление № 303.",
+        "Постановления не применяются.",
+        "Сигнал модели.", "Дополнительный пункт."])]
+    result = route_reference_catalog_audit(req, rows, {"3"})
+    assert [r["atom_id"] for r in result] == ["0", "2", "3"]
+    assert result[0]["obligation_ids"] == [obligations[0].id]
+    assert result[1:] == rows[2:4]
+    req.text += "\nПредусмотреть насос."
+    assert route_reference_catalog_audit(req, rows) == rows
