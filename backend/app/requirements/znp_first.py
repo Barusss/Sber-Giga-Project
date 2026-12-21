@@ -1846,11 +1846,10 @@ class ZnPFirstAgent:
             elif model_available:
                 retained_coverage[requirement.id] = retain_confirmed_coverage(
                     requirement, obligations[requirement.id], evidence, initial)
-                if self.compact_format:
-                    unchanged = retain_unchanged_coverage(requirement, obligations[requirement.id],
-                                                         initial_supports, evidence, initial)
-                    retained_coverage[requirement.id].update(unchanged)
-                    diagnostics.record("coverage.reused_unchanged", count=len(unchanged))
+                unchanged = retain_unchanged_coverage(requirement, obligations[requirement.id],
+                                                     initial_supports, evidence, initial)
+                retained_coverage[requirement.id].update(unchanged)
+                diagnostics.record("coverage.reused_unchanged", count=len(unchanged))
                 if self.parallelism > 1 or self.batch_stages:
                     deferred_coverage.append((requirement, evidence))
                 else:
