@@ -2214,18 +2214,24 @@ class ZnPFirstAgent:
             coverage = tool_check_list_coverage(requirement.text, evidence_text)
             linked_ids = {entry["atom_id"] for entry in matches
                           if entry["link_id"] in approved_evidence_ids}
+            # Retrieval similarity does not create an evidence dependency.
+            # Unexamined contradictions are handled by the independent audit.
             local_pending = [atom.id for atom in pending_atoms
                              if atom.id in linked_ids
-                             or scope_overlap(requirement.text, atom.text)]
+                             or (requirement.id, atom.id) in self._conflict_signals
+                             or (scope_overlap(requirement.text, atom.text)
+                                 and tool_verify_engineering_params(
+                                     requirement.text, atom.text)["comparison_status"] == "mismatch")]
             cleared_signals = set(audit["cleared_signal_atom_ids"])
             unresolved_manual = [entry for entry in manual_evidence[requirement.id]
-                                 if entry["atom_id"] not in cleared_signals]
+                                 if entry["atom_id"] not in cleared_signals
+                                 and entry.get("proposed_relation") == "conflicts"]
             complete = (
                 all_obligations_covered(obligation_checks)
                 and bool(supported or partial)
                 and not local_pending
-                and requirement.id not in incomplete_targeted_requirements
-                and requirement.id not in review_pending_requirements
+                # Optional search and ZnP part-review diagnostics cannot
+                # invalidate independently covered TU conditions.
                 # Each obligation was checked against its OWN cited evidence.
                 # Rechecking the concatenated text of different objects as one
                 # parameter set incorrectly rejects valid compound requirements.
@@ -2239,9 +2245,8 @@ class ZnPFirstAgent:
                 # have their own mandatory gates.
                 and not any(blocking_coverage_warnings(entry)
                             for entry in matches
-                            if entry["link_id"] in approved_evidence_ids
-                            or (entry.get("proposed_relation") == "conflicts"
-                                and entry["atom_id"] not in cleared_signals))
+                            if entry.get("proposed_relation") == "conflicts"
+                            and entry["atom_id"] not in cleared_signals)
                 # A demoted contradiction is not proof of absence of a
                 # contradiction. Leave semantically plausible opposition
                 # for explicit review rather than silently accepting it.
@@ -2258,12 +2263,12 @@ class ZnPFirstAgent:
                 reason = f"Контроль противоречий не завершён ({remaining_audit} кандидатов)."
             elif unresolved_manual:
                 reason = "Есть дословные цитаты, смысл которых автоматическая проверка не подтвердила; требуется решение инженера."
-            elif requirement.id in review_pending_requirements:
-                reason = "Модель не завершила проверку всех частей связанного положения ЗнП; требуется решение инженера."
             elif local_pending:
                 reason = "Не завершена проверка связанных положений ЗнП."
             elif complete:
                 reason = f"Все {len(obligation_checks)} обязательных условия ТУ подтверждены и проверены."
+            elif requirement.id in review_pending_requirements:
+                reason = "Некоторые условия ТУ не покрыты; проверка положений ЗнП не завершена."
             elif requirement.id in incomplete_targeted_requirements:
                 reason = "Дополнительная проверка ТУ → ЗнП завершена не полностью; требуется проверка инженера."
             else:
