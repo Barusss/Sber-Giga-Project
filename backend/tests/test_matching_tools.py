@@ -196,6 +196,62 @@ def test_parent_source_pool_never_retransmitted(packet):
         assert tools.text(tools.sources["extra-source-299"]).endswith("299")
 
 
+@pytest.mark.parametrize("decision", ["irrelevant", "unread_link", "tool"])
+def test_native_matching_defers_large_point_context_without_losing_evidence(packet, decision):
+    from app.requirements.matching_tools import (
+        complete_matching, expand_records, POINT_PREVIEW_PROMPT,
+    )
+    payload = packet["payload"]
+    text = "Дополнительное исходное положение " * 300
+    payload["text_pool"]["deferred-text"] = text
+    payload["source_pool"]["deferred-source"] = {"text_id": "deferred-text"}
+    payload["tu_candidates"]["tu-1"]["point_source_ids"].append("deferred-source")
+    # A range and explicit context remain in the initial request even if
+    # also listed as part of the full point.
+    payload["tu_candidates"]["tu-1"]["context_source_ids"] = ["s4"]
+    payload["evidence_ranges"] = {"e1": ["s1", 0, 5]}
+    payload["tu_candidates"]["tu-1"]["range_ids"] = ["e1"]
+    encoded, aliases = compact_request(payload, records=True)
+    rid, aid = aliases.forward["tu-1"], aliases.forward["znp-1"]
+    calls = []
+
+    class Model:
+        config = Settings(_env_file=None, requirements_grouped_context_tokens=512000)
+
+        def complete_tool_selection(self, *, system_prompt, user_prompt, tools):
+            calls.append("selection")
+            assert POINT_PREVIEW_PROMPT in system_prompt
+            data = expand_records(json.loads(user_prompt))
+            c = data["tu_candidates"][rid]
+            assert c["point_context_deferred"] is True
+            assert c["source_ids"] == ["s1"]
+            assert c["context_source_ids"] == ["s4"]
+            assert c["range_ids"] == ["e1"]
+            assert data["evidence_ranges"] == payload["evidence_ranges"]
+            assert "deferred-source" not in data["source_pool"]
+            assert "deferred-text" not in data["text_pool"]
+            if decision == "tool":
+                return {"tool_calls": [{"id": "one", "type": "function",
+                        "function": {"name": "get_candidate_context",
+                                     "arguments": json.dumps({"atom_id": aid, "requirement_ids": [rid]})}}]}
+            links = [{"requirement_id": rid, "relation": "supports"}] if decision == "unread_link" else []
+            return {"content": json.dumps({"links": [{"atom_id": aid, "links": links}]})}
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            calls.append("final")
+            data = expand_records(json.loads(user_prompt))
+            assert data["text_pool"]["deferred-text"] == text
+            assert data["source_pool"]["deferred-source"] == {"text_id": "deferred-text"}
+            assert data["tu_candidates"][rid]["source_ids"] == ["s1"]
+            if decision == "tool":
+                result = data["tool_results"][0]["result"]["tu"][0]
+                assert "deferred-source" in result["point_source_ids"]
+            return {"links": []}
+
+    complete_matching(Model(), packet["prompt"], encoded)
+    assert calls == (["selection"] if decision == "irrelevant" else ["selection", "final"])
+
+
 def test_saved_first_round_dry_run_and_continuation_use_no_extra_initial_call(packet, tmp_path):
     plan = {"request_sha256": "same", "model": "deepseek-flash", "thinking": "disabled",
             "clause": "10.5", "atoms": 2, "initial_bytes": 1000}

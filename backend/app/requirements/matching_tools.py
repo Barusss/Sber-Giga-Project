@@ -169,6 +169,65 @@ tool_results содержит дополнительные результаты 
 Верни один JSON-объект по исходной схеме.
 """
 
+# This path is used only when native matching tools are already enabled.
+# Direct evidence, explicit applicability context and ranges are never deferred.
+POINT_PREVIEW_MIN_SAVING = 4096
+POINT_PREVIEW_PROMPT = """
+Поле point_context_deferred означает, что дополнительный полный контекст
+пункта ТУ доступен через get_candidate_context. Собственные source_ids,
+context_source_ids и диапазоны доказательств уже доступны целиком.
+Если такой кандидат действительно относится к проверяемому условию, запроси
+его контекст до вывода, особенно для объекта, режима, оговорок и отрицаний.
+Не запрашивай контекст заведомо нерелевантных кандидатов. Если невозможно
+решить по доступным данным, не утверждай отсутствие доказательств: search_more=true.
+"""
+
+
+def matching_point_preview(packet):
+    """Keep local IDs and all quote permissions; defer only point-only records."""
+    from app.requirements.compact_payload import encode_json, pool_records
+
+    preview = expand_records(packet)
+    owners = [*preview["znp_atoms"], *preview["tu_candidates"].values()]
+    keep = {sid for row in owners
+            for key in ("source_ids", "context_source_ids")
+            for sid in row.get(key, ())}
+    keep.update(value[0] for value in preview.get("evidence_ranges", {}).values())
+    deferred = set()
+    for rid, row in preview["tu_candidates"].items():
+        if any(sid not in keep for sid in row.get("point_source_ids", ())):
+            deferred.add(rid)
+            row["point_context_deferred"] = True
+            row["point_source_ids"] = [sid for sid in row["point_source_ids"] if sid in keep]
+    if not deferred:
+        return None, set()
+    preview["source_pool"] = {sid: value for sid, value in preview["source_pool"].items()
+                              if sid in keep}
+    text_ids = {row["text_id"] for row in owners}
+    text_ids.update(s["text_id"] for s in preview["source_pool"].values())
+    preview["text_pool"] = {tid: value for tid, value in preview["text_pool"].items()
+                            if tid in text_ids}
+    plain, pooled = encode_json(preview), encode_json(pool_records(preview))
+    encoded = min((plain, pooled), key=lambda s: len(s.encode("utf-8")))
+    return encoded, deferred
+
+
+def _preview_requires_final(answer, deferred):
+    """Never accept a proposal about an unread deferred point as final evidence."""
+    for row in answer["links"]:
+        if not isinstance(row, dict):
+            continue
+        links = row.get("links")
+        # A malformed grouped row is handled by the existing validator.
+        if isinstance(links, list) and any(isinstance(link, dict)
+                                         and isinstance(link.get("requirement_id"), str)
+                                         and link["requirement_id"] in deferred
+                                         for link in links):
+            return True
+        if isinstance(row.get("requirement_id"), str) and row["requirement_id"] in deferred:
+            return True
+    return False
+
 
 def validate_selection(message):
     """Validate the reusable selection envelope; discard hidden reasoning."""
@@ -215,18 +274,34 @@ def complete_matching(ai, prompt, encoded):
     from app.requirements.checkpoints import estimate_reservation
 
     config = getattr(ai, "config", settings)
+    packet = json.loads(encoded)
+    preview, deferred = matching_point_preview(packet)
     selection = prompt + TOOL_PROMPT + "\nИтоговый ответ должен быть одним JSON-объектом без Markdown." + SELECTION_PROMPT
-    if estimate_reservation(selection, encoded, config=config, tools=MATCHING_TOOLS) > config.requirements_grouped_context_tokens:
+    selection_payload = encoded
+    if preview is not None and (len(encoded.encode("utf-8")) - len(preview.encode("utf-8"))
+                                - len(POINT_PREVIEW_PROMPT.encode("utf-8")) >= POINT_PREVIEW_MIN_SAVING):
+        selection_payload = preview
+        selection += POINT_PREVIEW_PROMPT
+        diagnostics.record("matching.point_context.deferred", candidates=len(deferred),
+                           saved_input_bytes=len(encoded.encode("utf-8")) - len(preview.encode("utf-8")))
+    else:
+        deferred = set()
+    if estimate_reservation(selection, selection_payload, config=config, tools=MATCHING_TOOLS) > config.requirements_grouped_context_tokens:
         # The original packet fits without tool definitions. Preserve all
         # evidence and avoid an unnecessary selection request.
         diagnostics.record("matching.tools.skipped", reason="context_budget")
         return ai.complete_json(system_prompt=prompt, user_prompt=encoded)
     first = validate_selection(ai.complete_tool_selection(
-        system_prompt=selection, user_prompt=encoded, tools=MATCHING_TOOLS,
+        system_prompt=selection, user_prompt=selection_payload, tools=MATCHING_TOOLS,
     ))
     if "tool_calls" not in first:
-        return json.loads(first["content"])
-    packet = json.loads(encoded)
+        answer = json.loads(first["content"])
+        if deferred and _preview_requires_final(answer, deferred):
+            # The selector ignored the request to read governing context.
+            # Use the original full packet, never silently accept that proposal.
+            diagnostics.record("matching.point_context.full_fallback", reason="unread_proposal")
+            return ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+        return answer
     dispatcher = MatchingTools(packet)
     outputs = []
     total_bytes = 0
