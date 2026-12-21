@@ -56,3 +56,47 @@ def test_detailed_review_cannot_override_proven_mismatch():
                  "Установлены две ДЭС.")["status"] == "needs_review"
     assert check("Мощность генератора Г-1 — 2 МВт.",
                  "Мощность генератора Г-2 — 2 МВт.")["status"] == "needs_review"
+
+
+@pytest.mark.parametrize("stated_party,expected", [
+    ("АО «СО ЕЭС»", "needs_review"),
+    ("Ростехнадзором", "fulfilled"),
+])
+def test_detailed_review_cannot_waive_different_approval_party(stated_party, expected):
+    """Reproduce the acceptance failure with actual, independently grounded quotes."""
+    from types import SimpleNamespace
+    from app.requirements.schemas import TURequirement, ZNPClause
+    from app.requirements.tools import classify_requirement_category
+    from app.requirements.znp_first import ZnPFirstAgent
+
+    tu = "Уставки РЗА согласовываются с Ростехнадзором."
+    zn = f"Уставки РЗА согласовываются с {stated_party}."
+
+    def source(fid, text):
+        return {"fragment_id": fid, "page": 1, "start_offset": 0,
+                "end_offset": len(text), "text": text}
+
+    req = TURequirement(id="t", clause_number="1", category=classify_requirement_category(tu),
+                        text=tu, fragment_id="tf", fragment_text=tu, sources=[source("tf", tu)])
+    atom = ZNPClause(id="z", clause_number="1", text=zn, fragment_id="zf",
+                     fragment_text=zn, sources=[source("zf", zn)])
+    fragments = {
+        fid: SimpleNamespace(id=fid, document_id=doc, page=1, text=text, block_type="paragraph")
+        for fid, doc, text in [("tf", "tu", tu), ("zf", "znp", zn)]
+    }
+    link = ZnPFirstAgent._validated_link(
+        atom, req, {"relation": "supports", "confidence": .95, "tu_quote": tu, "znp_quote": zn},
+        .9, fragments_by_id=fragments, znp_document_id="znp", distinct_evidence=True)
+    assert link is not None
+    obligation, = build_obligations(req)
+    reply = {
+        "covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]],
+        "parameters_verified": True, "all_required_parts_covered": True, "uncovered_parts": [],
+        "checks": [{"tu_quote": tu, "evidence_ids": [link["link_id"]],
+                    "znp_quote": zn, "reasoning": "Сопоставление цитат"}],
+    }
+    result = validate_coverage_response(req, obligation, [link], reply)
+    assert result["status"] == expected
+    assert ("approval_party_mismatch" in result["blocking_reasons"]) == (expected == "needs_review")
+    assert result["model_covered"] is True
+    assert result["evidence_ids"] == [link["link_id"]]
