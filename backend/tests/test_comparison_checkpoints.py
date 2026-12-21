@@ -432,6 +432,53 @@ def test_parallel_token_budget_never_admits_more_than_reserved(database, monkeyp
     assert model.calls == 3
 
 
+def test_parallel_token_budget_waits_for_known_usage_and_keeps_cumulative_cap(database, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.requirements.checkpoints import estimate_reservation
+
+    Factory, job_id = database
+    monkeypatch.setattr(settings, "deepseek_max_tokens", 100)
+    monkeypatch.setattr(settings, "requirements_llm_max_calls", 100)
+    payloads = ['{"znp_atom":{"id":"a%02d"}}' % i for i in range(4)]
+    reserve = estimate_reservation("compare", payloads[0])
+    budget = reserve + 3
+    with Factory() as db:
+        job = db.get(OperationJob, job_id)
+        job.params = {**job.params, "llm_token_budget": budget}
+        db.commit()
+    release = Event()
+    entered = Event()
+
+    class Model(Spy):
+        def complete_json(self, **kwargs):
+            self.calls += 1
+            counts = checkpoint_counts(job_id, Factory)
+            assert counts["tokens_used"] + counts["tokens_reserved"] + counts["tokens_uncertain"] <= budget
+            entered.set()
+            assert release.wait(5)
+            return {"links": []}
+
+        def last_usage_total(self):
+            return 1
+
+    model = Model()
+    wrapper = CheckpointedDeepSeek(job_id, model, Factory)
+    def call(payload):
+        return wrapper.complete_json(system_prompt="compare", user_prompt=payload)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futures = [pool.submit(call, payload) for payload in payloads]
+        assert entered.wait(5)
+        assert model.calls == 1
+        release.set()
+        assert [f.result(timeout=5) for f in futures] == [{"links": []}] * 4
+    totals = checkpoint_counts(job_id, Factory)
+    assert totals["tokens_used"] == 4
+    assert totals["tokens_reserved"] == totals["tokens_uncertain"] == 0
+    assert totals["requests_attempted"] == 4
+
+
 @pytest.mark.parametrize("failure", ["402", "429", "timeout", "invalid_json"])
 def test_provider_failure_keeps_uncertain_reserve_without_automatic_retry(database, failure):
     import httpx

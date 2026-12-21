@@ -33,6 +33,17 @@ def test_group_boundaries_and_size():
     assert [len(g) for g in section_groups([atom(1), atom(2)])] == [2]
 
 
+def test_related_packet_merges_only_when_pending_packet_has_shared_candidates():
+    from app.requirements.grouped_matching import merge_related_groups
+    def block(*pairs):
+        return [i for i, _ in pairs], [
+            (i, [{"requirement_id": rid}], []) for i, rid in pairs]
+    groups = [block((1, "a"), (2, "b"), (3, "c")), block((4, "a")), block((5, "a"))]
+    result = list(merge_related_groups(groups, lambda rows: "budget" if len(rows) > 2 else None))
+    assert [entries for entries, _ in result] == [[1, 2], [3], [4, 5]]
+    assert [r for _, rows in result for r in rows] == [r for _, rows in groups for r in rows]
+
+
 def test_nested_sections_and_tables_share_root_not_semantic_scope():
     a, b, c, d = [scoped(i) for i in range(1, 5)]
     a.section_path = "2. Оборудование / 2.1. Электрика"

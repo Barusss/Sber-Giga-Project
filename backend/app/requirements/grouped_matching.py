@@ -222,27 +222,29 @@ def _explicit_root_heading(atom):
 
 def merge_related_groups(groups, fit_reason):
     """Coalesce adjacent packets without changing atom order or evidence permissions."""
-    entries, rows, previous = [], [], set()
+    entries, rows, current = [], [], set()
     for block, items in groups:
-        direct = {c["requirement_id"] for _, candidates, _ in items for c in candidates}
         if not items:
             if entries:
                 yield entries, rows
             yield block, items
-            entries, rows, previous = [], [], set()
+            entries, rows, current = [], [], set()
             continue
-        if entries and not previous.intersection(direct):
+        # A previous section may have been split into several packets. Only
+        # candidates in the actual pending packet can reduce the next request.
+        first = {c["requirement_id"] for c in items[0][1]}
+        if entries and not current.intersection(first):
             yield entries, rows
-            entries, rows = [], []
+            entries, rows, current = [], [], set()
         # Fill the unused room of the preceding related packet even if the
         # whole next section packet cannot fit. Preserve each row and rank.
         for entry, row in zip(block, items, strict=True):
             if rows and fit_reason([*rows, row]):
                 yield entries, rows
-                entries, rows = [], []
+                entries, rows, current = [], [], set()
             entries.append(entry)
             rows.append(row)
-        previous = direct
+            current.update(c["requirement_id"] for c in row[1])
     if entries:
         yield entries, rows
 

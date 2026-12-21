@@ -10,7 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from threading import RLock
+from threading import Condition, RLock
 
 from sqlalchemy import case, func, select
 
@@ -59,6 +59,10 @@ class ComparisonPause(BaseException):
 
 class ComparisonTokenBudget(ComparisonPause):
     """User can increase the cumulative budget and resume the same operation."""
+
+
+class _ReservationPending(Exception):
+    """An active reservation may be released; no request was admitted."""
 
 
 class ComparisonGenerationLimit(ComparisonPause):
@@ -204,8 +208,8 @@ class CheckpointedDeepSeek:
         self.session_factory = session_factory or SessionLocal
         self.ledger = None
         self._lock = RLock()
+        self._capacity = Condition(self._lock)
         self._active: set[str] = set()
-        self._budget_stop = False
         self._generation_stop = None
 
     @property
@@ -330,83 +334,104 @@ class CheckpointedDeepSeek:
     def complete_tool_selection(self, *, system_prompt: str, user_prompt: str, tools) -> dict:
         return self._complete(system_prompt=system_prompt, user_prompt=user_prompt, tools=tools)
 
-    def _complete(self, *, system_prompt: str, user_prompt: str, tools=None) -> dict:
-        with self._lock:
-            cached = self.checkpoint_lookup(
-                system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
+    def _reserve_request(self, *, system_prompt, user_prompt, tools):
+        cached = self.checkpoint_lookup(
+            system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
+        )
+        if cached is not None:
+            return cached, None
+        with self.session_factory() as db:
+            job = _control(db, self.job_id)
+            expert = self._expert(job)
+            if expert and self._generation_stop is not None:
+                raise self._generation_pause(self._generation_stop)
+            fingerprint, phase, config, row, superseded = self._request_row(
+                db, job, system_prompt, user_prompt, tools,
             )
-            if cached is not None:
-                return cached
-            with self.session_factory() as db:
-                job = _control(db, self.job_id)
-                expert = self._expert(job)
-                if expert and self._generation_stop is not None:
-                    raise self._generation_pause(self._generation_stop)
-                fingerprint, phase, config, row, superseded = self._request_row(
-                    db, job, system_prompt, user_prompt, tools,
+            reserve = estimate_reservation(system_prompt, user_prompt, config=config, tools=tools)
+            if expert and reserve > config.requirements_grouped_context_tokens:
+                raise ComparisonInterrupted("Повышенный лимит генерации не помещается вместе с исходным контекстом. Запрос не отправлен.")
+            attempted = db.scalar(select(
+                func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
+            ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
+            if attempted >= self.config.requirements_llm_max_calls:
+                raise ComparisonInterrupted(
+                    f"Общий лимит платных запросов исчерпан ({attempted}). "
+                    "Увеличьте его осознанно и возобновите работу."
                 )
-                reserve = estimate_reservation(system_prompt, user_prompt, config=config, tools=tools)
-                if expert and reserve > config.requirements_grouped_context_tokens:
-                    raise ComparisonInterrupted("Повышенный лимит генерации не помещается вместе с исходным контекстом. Запрос не отправлен.")
-                attempted = db.scalar(select(
+            if self.ledger is not None:
+                phase_count = db.scalar(select(
                     func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
-                ).where(ComparisonLLMCheckpoint.job_id == self.job_id)) or 0
-                if attempted >= self.config.requirements_llm_max_calls:
+                ).where(
+                    ComparisonLLMCheckpoint.job_id == self.job_id,
+                    ComparisonLLMCheckpoint.phase == phase,
+                )) or 0
+                cap = self.ledger.phase_limits.get(phase)
+                if cap is not None and phase_count >= cap:
                     raise ComparisonInterrupted(
-                        f"Общий лимит платных запросов исчерпан ({attempted}). "
-                        "Увеличьте его осознанно и возобновите работу."
+                        f"Лимит этапа {phase} исчерпан ({phase_count}/{cap})"
                     )
-                if self.ledger is not None:
-                    phase_count = db.scalar(select(
-                        func.coalesce(func.sum(ComparisonLLMCheckpoint.attempts), 0),
-                    ).where(
-                        ComparisonLLMCheckpoint.job_id == self.job_id,
-                        ComparisonLLMCheckpoint.phase == phase,
-                    )) or 0
-                    cap = self.ledger.phase_limits.get(phase)
-                    if cap is not None and phase_count >= cap:
-                        raise ComparisonInterrupted(
-                            f"Лимит этапа {phase} исчерпан ({phase_count}/{cap})"
-                        )
-                if row is None:
-                    row = ComparisonLLMCheckpoint(
-                        job_id=self.job_id, fingerprint=fingerprint, phase=phase,
-                        status="sent", attempts=0,
+            if row is None:
+                row = ComparisonLLMCheckpoint(
+                    job_id=self.job_id, fingerprint=fingerprint, phase=phase,
+                    status="sent", attempts=0,
+                )
+                db.add(row)
+            elif not bool(job.params.get("retry_uncertain", False)):
+                raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
+            # The wrapper lock serializes admission and settlement of all
+            # parallel calls within this comparison. Historical unknown
+            # usage is shown separately and is never represented as exact.
+            totals = token_totals(db, self.job_id)
+            if totals["unaccounted_attempts"] > 0:
+                raise ComparisonInterrupted(
+                    "В этом запуске есть старые запросы без учёта токенов. "
+                    "Безопасно продолжить его с бюджетом нельзя; начните новую сверку."
+                )
+            committed = totals["tokens_used"] + totals["tokens_uncertain"]
+            if committed + totals["tokens_reserved"] + reserve > token_budget(job):
+                # If only the in-flight reservation prevents admission, wait
+                # outside the DB session and retry after settlement. Never
+                # release unknown charges or lower the conservative bound.
+                if (self._active and totals["tokens_reserved"] > 0
+                        and committed + reserve <= token_budget(job)):
+                    raise _ReservationPending()
+                raise ComparisonTokenBudget(
+                    "Достигнут бюджет токенов: следующий запрос не помещается в резерв. "
+                    "Увеличьте бюджет и продолжите сверку."
+                )
+            if superseded is not None:
+                # Only retire the old request identity after all admission
+                # checks succeed. Its unknown billing remains reserved.
+                superseded.status = "superseded"
+                superseded.tokens_in_flight = 0
+            row.tokens_reserved = (row.tokens_reserved or 0) + reserve
+            row.tokens_in_flight = reserve
+            row.reserved_attempts = (row.reserved_attempts or 0) + 1
+            row.status = "sent"
+            row.response = None
+            row.last_error = None
+            row.attempts += 1
+            db.commit()
+        self._active.add(fingerprint)
+        return None, (fingerprint, phase, config, reserve, expert)
+
+    def _complete(self, *, system_prompt: str, user_prompt: str, tools=None) -> dict:
+        with self._capacity:
+            while True:
+                try:
+                    cached, admitted = self._reserve_request(
+                        system_prompt=system_prompt, user_prompt=user_prompt, tools=tools,
                     )
-                    db.add(row)
-                elif not bool(job.params.get("retry_uncertain", False)):
-                    raise ComparisonUncertain("Неизвестен результат ранее отправленного вызова")
-                # The wrapper lock serializes admission and settlement of all
-                # parallel calls within this comparison. Historical unknown
-                # usage is shown separately and is never represented as exact.
-                totals = token_totals(db, self.job_id)
-                if totals["unaccounted_attempts"] > 0:
-                    raise ComparisonInterrupted(
-                        "В этом запуске есть старые запросы без учёта токенов. "
-                        "Безопасно продолжить его с бюджетом нельзя; начните новую сверку."
-                    )
-                if (self._budget_stop or
-                        totals["tokens_used"] + totals["tokens_reserved"]
-                        + totals["tokens_uncertain"] + reserve > token_budget(job)):
-                    self._budget_stop = True
-                    raise ComparisonTokenBudget(
-                        "Достигнут бюджет токенов: следующий запрос не помещается в резерв. "
-                        "Увеличьте бюджет и продолжите сверку."
-                    )
-                if superseded is not None:
-                    # Only retire the old request identity after all admission
-                    # checks succeed. Its unknown billing remains reserved.
-                    superseded.status = "superseded"
-                    superseded.tokens_in_flight = 0
-                row.tokens_reserved = (row.tokens_reserved or 0) + reserve
-                row.tokens_in_flight = reserve
-                row.reserved_attempts = (row.reserved_attempts or 0) + 1
-                row.status = "sent"
-                row.response = None
-                row.last_error = None
-                row.attempts += 1
-                db.commit()
-            self._active.add(fingerprint)
+                except _ReservationPending:
+                    # Timed wait also observes external pause/cancel changes.
+                    # Condition releases the wrapper lock while HTTP calls settle.
+                    self._capacity.wait(timeout=0.5)
+                    continue
+                if cached is not None:
+                    return cached
+                fingerprint, phase, config, reserve, expert = admitted
+                break
         try:
             diagnostics.record(
                 "checkpoint.sent", fingerprint=fingerprint[:16], phase=phase,
@@ -480,8 +505,9 @@ class CheckpointedDeepSeek:
             self.check_control()
             return result
         finally:
-            with self._lock:
+            with self._capacity:
                 self._active.discard(fingerprint)
+                self._capacity.notify_all()
 
     def _settle_usage(self, row, reserve: int) -> None:
         row.tokens_in_flight = 0
