@@ -34,3 +34,16 @@ body:has(.source-dialog[open]) {overflow:hidden;}
 .source-atom-card>.pilot-atom {margin-bottom:0;}
 .source-atom-card {margin-bottom:12px;}
 .source-atom-card>.source-card-action {padding:5px 12px;}
+
+.original-page { min-width:0; display:flex; flex-direction:column; gap:8px; }
+.original-page-tools {display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:12px;}
+.original-page-tools button,.original-page-tools select {min-height:28px;padding:4px 8px;font-size:12px;}
+.original-page-tools label {display:flex;align-items:center;gap:4px;}
+.original-page-note {font-size:12px;color:#526677;margin:0;}
+.original-image-scroll {overflow:auto;max-height:62vh;background:#e4e9ed;padding:8px;border:1px solid #d5dde3;overscroll-behavior:contain;}
+.original-image {position:relative;margin:0 auto;min-width:0;line-height:0;}
+.original-image img {width:100%;height:auto;display:block;}
+.original-mark {position:absolute;background:#ffe17d60;outline:1px solid #ac7900;pointer-events:none;}
+.original-mark.fragment {background:#ffe17d30;outline:2px solid #ac7900;}
+
+.original-filename {flex-basis:100%;overflow-wrap:anywhere;}

@@ -4,6 +4,7 @@ import {API,request} from '../api/client'
 import type {Document,Fragment} from '../api/client'
 import {locateSource} from './sourceLocation'
 import type {SourceTarget,LocatedSource} from './sourceLocation'
+import {OriginalPage} from './OriginalPage'
 import './source-viewer.css'
 
 const SourceContext=createContext<(target:SourceTarget)=>void>(()=>{})
@@ -49,6 +50,7 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
   const [loading,setLoading]=useState(true)
   const [error,setError]=useState('')
   const [retry,setRetry]=useState(0)
+  const [view,setView]=useState<'original'|'text'>('original')
   const location=locations[index]
   useEffect(()=>{
     const node=dialog.current
@@ -83,7 +85,7 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
     const top=anchor.getBoundingClientRect().top-container.getBoundingClientRect().top+container.scrollTop
     container.scrollTop=Math.max(0,top-container.clientHeight/3)
   }
-  useLayoutEffect(()=>{if(!loading&&location)jump()},[loading,location])
+  useLayoutEffect(()=>{if(view==='text'&&!loading&&location)jump()},[loading,location,view])
   const physical=doc?.pagination_kind==='physical'
   const original=doc?API+'/documents/'+encodeURIComponent(doc.id)+'/original'+
     (physical&&location?'#page='+location.fragment.page:''):''
@@ -107,13 +109,16 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
             <button type="button" className="secondary" disabled={index===0} onClick={()=>setIndex(i=>i-1)}>Предыдущее</button>
             <button type="button" className="secondary" disabled={index===locations.length-1} onClick={()=>setIndex(i=>i+1)}>Следующее</button>
           </>}
-          {location&&<button type="button" className="secondary" onClick={jump}>К цитате</button>}
+          <button type="button" className={view==='original'?'':'secondary'} aria-pressed={view==='original'} onClick={()=>setView('original')}>Оригинал</button>
+          <button type="button" className={view==='text'?'':'secondary'} aria-pressed={view==='text'} onClick={()=>setView('text')}>Извлечённый текст</button>
+          {view==='text'&&location&&<button type="button" className="secondary" onClick={jump}>К цитате</button>}
           {doc&&<a href={original} target="_blank" rel="noopener noreferrer">{physical?'Открыть PDF':'Скачать оригинал'}</a>}
         </div>
       </div>}
       <div className="source-dialog-scroll" ref={scroll} tabIndex={0} aria-label="Текст документа, прокрутка">
         {loading?<p className="muted" role="status">Загружается исходный текст…</p>:
           error?<div className="error">{error}<p><button className="secondary" onClick={()=>setRetry(n=>n+1)}>Повторить</button></p></div>:
+          view==='original'?<OriginalPage key={location?.fragment.id||'original'} target={{...target,fragmentId:location?.fragment.id||target.fragmentId}}/>:
           <>
             <div className="source-disclaimer">Текст исходника в сохранённом порядке извлечения. Для сканов используется сохранённый результат OCR; оригинальное оформление доступно в файле.</div>
             {locations.length>1&&<p className="source-warning">Найдено несколько возможных фрагментов. Выберите нужное место по контексту.</p>}
@@ -135,7 +140,7 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
             })}
           </>}
       </div>
-      <footer className="source-dialog-footer">Прокручивайте вверх и вниз, чтобы посмотреть соседние абзацы. Esc — закрыть.</footer>
+      <footer className="source-dialog-footer"> {view==='original'?'Листайте страницы или увеличьте масштаб.':'Прокручивайте вверх и вниз, чтобы посмотреть соседние абзацы.'} Esc — закрыть.</footer>
     </div>
   </dialog>
 }
