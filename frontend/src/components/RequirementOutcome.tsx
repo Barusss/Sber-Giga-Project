@@ -2,7 +2,7 @@ import type {RequirementCheckItem as Item} from '../api/client'
 import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentLabels,assessmentReason} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
 import {ManualCandidates} from './ManualCandidates'
-import {SourceText} from './SourceViewer'
+import {SourceText,SourceCompare} from './SourceViewer'
 import type {SourceTarget} from './sourceLocation'
 import './requirement-outcomes.css'
 
@@ -24,6 +24,8 @@ function Evidence({match,item,znpPhysical,tuId,znpId}:{match:Match;item:Item;znp
       <Citation title={'ТУ '+item.requirement.clause_number} text={match.tu_quote} target={{documentId:tuId,fragmentId:match.tu_fragment_id,sources:item.requirement.sources,quote:match.tu_quote||''}}/>
       <Citation title={'ЗнП '+match.clause_number} text={match.quote} target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}} location={znpPhysical&&match.page!=null?'Стр. '+match.page:undefined}/>
     </div>
+    <SourceCompare tu={{documentId:tuId,fragmentId:match.tu_fragment_id,quote:match.tu_quote||''}}
+      znp={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}}/>
     {match.param_check?.mismatches?.length ? <p className="outcome-note">{match.param_check.mismatches.join('; ')}</p>:null}
     {match.reasoning&&<p className="outcome-note">{match.reasoning}</p>}
     <details className="outcome-more"><summary>Полный фрагмент ЗнП и данные проверки</summary>
@@ -57,6 +59,8 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       <Citation title="Требуется по ТУ" text={compact(primary.tu_quote,220)||'Цитата не сохранена'} target={{documentId:tuId,fragmentId:primary.tu_fragment_id,sources:item.requirement.sources,quote:primary.tu_quote||''}}/>
       <Citation title={'Найдено в ЗнП '+primary.clause_number} text={compact(primary.quote,220)||'Цитата не сохранена'} target={{documentId:znpId,fragmentId:primary.fragment_id,quote:primary.quote}}/>
     </div>}
+    {primary&&<SourceCompare tu={{documentId:tuId,fragmentId:primary.tu_fragment_id,quote:primary.tu_quote||''}}
+      znp={{documentId:znpId,fragmentId:primary.fragment_id,quote:primary.quote}}/>}
     <details className="pilot-report-entry outcome-more">
       <summary>Условия, исходные цитаты и решение {p.gaps.length>0?' · не подтверждено '+p.gaps.length:''}</summary>
       <h4>Полное требование ТУ</h4><p><SourceText target={tuTarget}/></p>

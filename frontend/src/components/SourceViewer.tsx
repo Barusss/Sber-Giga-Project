@@ -144,3 +144,45 @@ function SourceViewer({target,onClose}:{target:SourceTarget;onClose:()=>void}){
     </div>
   </dialog>
 }
+
+/** One deliberate click loads only the two source pages for the selected link. */
+export function SourceCompare({tu,znp}:{tu:SourceTarget;znp:SourceTarget}){
+  const [open,setOpen]=useState(false)
+  if(!tu.documentId||!znp.documentId||(!tu.quote&&!tu.fragmentId)||(!znp.quote&&!znp.fragmentId))return null
+  return <>
+    <button type="button" className="source-open no-print" onClick={()=>setOpen(true)}>Сравнить оригиналы ТУ и ЗнП ↗</button>
+    {open&&<SourceCompareDialog tu={tu} znp={znp} onClose={()=>setOpen(false)}/>}
+  </>
+}
+
+function SourceCompareDialog({tu,znp,onClose}:{tu:SourceTarget;znp:SourceTarget;onClose:()=>void}){
+  const dialog=useRef<HTMLDialogElement>(null)
+  const [view,setView]=useState<'original'|'text'>('original')
+  useEffect(()=>{
+    const node=dialog.current
+    if(!node)return
+    const previous=document.activeElement instanceof HTMLElement?document.activeElement:null
+    node.showModal()
+    return ()=>{if(node.open)node.close();previous?.focus({preventScroll:true})}
+  },[])
+  return <dialog ref={dialog} className="source-dialog source-compare-dialog no-print" aria-label="Сопоставление оригиналов"
+    onCancel={event=>{event.preventDefault();onClose()}} onClick={event=>{if(event.target===event.currentTarget)onClose()}}>
+    <div className="source-dialog-inner">
+      <header className="source-dialog-header"><h2>Сопоставление ТУ и ЗнП</h2><button type="button" className="secondary source-close" onClick={onClose} autoFocus>Закрыть ×</button></header>
+      <div className="source-dialog-toolbar">
+        <div className="horizontal">
+          <button type="button" className={view==='original'?'':'secondary'} aria-pressed={view==='original'} onClick={()=>setView('original')}>Оригиналы</button>
+          <button type="button" className={view==='text'?'':'secondary'} aria-pressed={view==='text'} onClick={()=>setView('text')}>Извлечённые цитаты</button>
+        </div>
+      </div>
+      <div className="source-dialog-scroll source-compare-grid">
+        {([{label:'Технические условия (ТУ)',target:tu},{label:'Задание на проектирование (ЗнП)',target:znp}]).map(side=>
+          <section key={side.label} className="source-compare-side">
+            <h3>{side.label}</h3>
+            {view==='original'?<OriginalPage target={side.target}/>:<blockquote className="source-fragment-text">{side.target.quote||'Цитата не сохранена'}</blockquote>}
+          </section>)}
+      </div>
+      <footer className="source-dialog-footer">Сопоставьте оригинальные формулировки, затем вернитесь к решению инженера. Esc — закрыть.</footer>
+    </div>
+  </dialog>
+}

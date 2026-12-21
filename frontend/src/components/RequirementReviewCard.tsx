@@ -3,7 +3,7 @@ import {AnalysisConfidence} from './AnalysisQuality'
 import {requirementProblem,conditionLabel,conditionConfirmed,assessmentLabels,assessmentReason,needsEngineerDecision} from './requirementProblem'
 import {reasonLabel} from './uiLabels'
 import {ManualCandidates} from './ManualCandidates'
-import {SourceText,SourceOpen} from './SourceViewer'
+import {SourceText,SourceOpen,SourceCompare} from './SourceViewer'
 import './requirement-outcomes.css'
 
 export const reviewStatusLabels: Record<Status,string> = {
@@ -63,6 +63,8 @@ function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Ma
       <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote?<SourceText target={{documentId:tuId,fragmentId:match.tu_fragment_id,sources:item.requirement.sources,quote:match.tu_quote}}/>:'Цитата не сохранена'}</blockquote></div>
       <div><h4>Что указано в ЗнП · цитата</h4><blockquote>{match.quote?<SourceText target={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}}/>:'Цитата не сохранена'}</blockquote></div>
     </div>
+    <SourceCompare tu={{documentId:tuId,fragmentId:match.tu_fragment_id,quote:match.tu_quote||''}}
+      znp={{documentId:znpId,fragmentId:match.fragment_id,quote:match.quote}}/>
     {match.reasoning && <p><strong>Объяснение ИИ:</strong> {match.reasoning}</p>}
     {resolvedConditions.length > 0 && <p className="muted">Доказательство принято для {resolvedConditions.length} условий ТУ.</p>}
     {!!warnings.length && <p className="pilot-caution">{warnings.map(w => sourceWarningLabel(w,[match])).join(' · ')}</p>}
@@ -121,7 +123,10 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       </div>
       <span className="pilot-chevron" aria-hidden="true">{expanded ? '−' : '+'}</span>
     </button>
-    <div className="source-card-action"><SourceOpen target={tuTarget}/></div>
+    <div className="source-card-action"><SourceOpen target={tuTarget}/>
+      {problem.evidence&&<SourceCompare tu={{documentId:tuId,fragmentId:problem.evidence.tu_fragment_id,quote:problem.evidence.tu_quote||''}}
+        znp={{documentId:znpId,fragmentId:problem.evidence.fragment_id,quote:problem.evidence.quote}}/>}
+    </div>
     {expanded && <div className="pilot-requirement-body">
       <div className="pilot-verdict">
         {item.is_confirmed_by_human && !pending ? <>
