@@ -36,3 +36,23 @@ Matching/Coverage/Source Recovery batching and checkpoints are retained.
 Offline measurements of request size are byte counts, not provider token usage
 or evidence of semantic quality. A limited live pilot is necessary to validate
 the grouped tool selection format and actual savings on unseen documents.
+
+## AI-assisted review results
+
+The six automated categories are analytical outcomes, not engineering approval.
+A probable or partial match remains a review recommendation. Incomplete runs
+retain available evidence and are not counted as successful executions. Explicit
+conflicts must never be treated as positive confirmations. Human decisions
+are stored separately and do not rewrite the automatic category.
+
+From `backend/`, run the offline viewer on a saved result:
+`PYTHONPATH=. python scripts/benchmark_assisted_review.py result.json`.
+Optionally add `--reference reference.json`. The reference maps stable TU
+requirement IDs to independently annotated expected `outcome` (one of
+substantiated, probable, partial, contradiction, no_evidence, incomplete) and
+`evidence_relevant` (boolean, reviewed against the actual citations for every
+positive prediction). Freeze expected outcomes before running the model; judge
+the actual citations independently afterwards. Missing reference cases or
+unjudged positive evidence leave task success unavailable. Rates are fractions
+0–1. Proposed evidence rate is descriptive, not a quality metric. Report the
+original end-to-end/task and tool benchmarks, latency, and usage alongside it.

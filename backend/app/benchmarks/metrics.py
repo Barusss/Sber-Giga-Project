@@ -245,3 +245,57 @@ def aggregate_results(
             list(provider_latency_samples or []),
         ),
     }
+
+def assisted_review_metrics(result: dict, reference: dict | None = None) -> dict:
+    """Report recommendation coverage separately from independently judged quality.
+
+    A reference maps requirement IDs to an expected automatic outcome and,
+    for positive predictions, a reviewer assessment of the actual cited evidence.
+    An unlabelled or unevaluated case cannot count as a successful task.
+    """
+    from app.requirements.assessment import OUTCOMES, assessment_counts, with_assessments
+
+    items = with_assessments(result)["checked_requirements"]
+    positive = {"substantiated", "probable", "partial"}
+    counts = assessment_counts(items)
+    total = len(items)
+    proposed = sum(counts[k] for k in positive)
+    decided = sum(bool(i.get("is_confirmed_by_human")) and i.get("status") != "needs_review"
+                  for i in items)
+    metrics = {
+        "total": total, "assessment_counts": counts,
+        "proposed_evidence_rate": proposed / total if total else None,
+        "engineer_decision_count": decided,
+        "reference_cases": 0, "evaluated_cases": 0, "task_success": None,
+        "false_confirmations": None, "false_confirmation_rate": None,
+    }
+    if reference is None:
+        return metrics
+    if not isinstance(reference, dict) or any(
+        not isinstance(label, dict) or label.get("outcome") not in OUTCOMES
+        for label in reference.values()
+    ):
+        raise ValueError("Reference must map requirement IDs to annotated outcomes")
+    ids = [i["requirement"]["id"] for i in items]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate requirement IDs")
+    metrics["reference_cases"] = len(reference)
+    evaluated = successes = confirmations = false_confirmations = 0
+    for i, rid in zip(items, ids):
+        label = reference.get(rid)
+        if label is None:
+            continue
+        actual = i["assessment"]["outcome"]
+        relevant = label.get("evidence_relevant")
+        if actual in positive and not isinstance(relevant, bool):
+            continue
+        evaluated += 1
+        successes += actual == label["outcome"] and (actual not in positive or relevant is True)
+        if actual == "substantiated":
+            confirmations += 1
+            false_confirmations += label["outcome"] != "substantiated" or relevant is not True
+    metrics.update(evaluated_cases=evaluated,
+                   task_success=successes / len(reference) if reference and evaluated == len(reference) else None,
+                   false_confirmations=false_confirmations if evaluated else None,
+                   false_confirmation_rate=false_confirmations / confirmations if confirmations else None)
+    return metrics
