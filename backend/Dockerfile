@@ -5,7 +5,7 @@ WORKDIR /code
 # Tesseract 5 + official LSTM models from tessdata_best (not distro tessdata_fast).
 ENV TESSDATA_PREFIX=/usr/local/share/tessdata
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends tesseract-ocr curl ca-certificates \
+    && apt-get install -y --no-install-recommends tesseract-ocr curl ca-certificates libreoffice-writer fonts-liberation fonts-dejavu-core \
     && mkdir -p "$TESSDATA_PREFIX" \
     && curl --fail --location --retry 3 --output "$TESSDATA_PREFIX/rus.traineddata" \
       https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/rus.traineddata \

@@ -14,6 +14,7 @@ from app.core.models import Chunk, ChunkSource, Document, DocumentKind, Fragment
 from app.core.schemas import DocumentOut, FragmentOut, ProjectCreate, ProjectOut
 from app.documents.parser import extract_blocks, pdf_layout_version
 from app.documents.chunking import build_chunks, CHUNKING_VERSION
+from app.documents.preview import PreviewRequest, render_preview
 from app.documents.storage import require_project, read_upload, save_document, write_chunk_index
 
 router = APIRouter(tags=["documents"])
@@ -207,3 +208,21 @@ def get_original_document(document_id: str, db: Session = Depends(get_db)):
         content_disposition_type="inline" if suffix == ".pdf" else "attachment",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )
+
+
+@router.post("/documents/{document_id}/preview")
+def get_document_preview(document_id: str, query: PreviewRequest, db: Session = Depends(get_db)):
+    """Render a page of the stored source, scoped to this document."""
+    document = db.get(Document, document_id)
+    if document is None:
+        raise HTTPException(404, "Document not found")
+    path = Path(document.stored_path).resolve()
+    if (not path.is_relative_to(settings.upload_dir.resolve()) or
+            path.suffix.lower() not in {".pdf", ".docx"} or not path.is_file()):
+        raise HTTPException(404, "Original document unavailable")
+    fragment = db.get(Fragment, query.fragment_id) if query.fragment_id else None
+    if query.fragment_id and (fragment is None or fragment.document_id != document_id):
+        raise HTTPException(404, "Fragment not found in document")
+    from fastapi.responses import JSONResponse
+    return JSONResponse({**render_preview(path, fragment, query), "filename": document.filename},
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
