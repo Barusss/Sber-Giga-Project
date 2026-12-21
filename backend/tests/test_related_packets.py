@@ -184,3 +184,18 @@ def test_affinity_groups_use_all_candidate_ids():
     groups = list(related_index_groups(sets, limit=3))
     assert groups == [[0, 1, 2], [3], [4]]
     assert sorted(i for group in groups for i in group) == list(range(5))
+
+
+def test_targeted_no_tools_marker_accepts_commentary_not_textual_calls():
+    import pytest
+    from app.ai.deepseek import DeepSeekResponseError
+    from app.requirements.matching_tools import validate_targeted_selection, targeted_selection_status
+    for prose in ("No tools are needed.\n\n", "Источник доступен полностью.\n"):
+        message = {"content": prose + '{"no_tools":true}'}
+        assert targeted_selection_status(message) == "no_tools"
+        assert "tool_calls" not in validate_targeted_selection(message)
+    for content in ('<invoke name="search_claim_evidence">\n{"no_tools":true}',
+                    '{"tool_calls":[]}\n{"no_tools":true}',
+                    'No tools. {"no_tools":false}'):
+        with pytest.raises(DeepSeekResponseError):
+            validate_targeted_selection({"content": content})

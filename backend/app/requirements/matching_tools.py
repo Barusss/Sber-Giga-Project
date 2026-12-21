@@ -287,6 +287,19 @@ relation, links, no_links, supports или needs_review на этом этапе
 """
 
 
+def _targeted_selection_json(content):
+    """Recover only a trailing no-tools marker. Prose is never evidence or a call."""
+    try:
+        return json.loads(content)
+    except (TypeError, ValueError):
+        if not isinstance(content, str):
+            raise
+        marker = re.search(r'\{\s*"no_tools"\s*:\s*true\s*\}\s*$', content)
+        if marker and not re.search(r'[{}<>]', content[:marker.start()]):
+            return {"no_tools": True}
+        raise
+
+
 def validate_targeted_selection(message):
     """Validate native calls; never use selection text as an engineering verdict."""
     from app.ai.deepseek import DeepSeekResponseError
@@ -299,7 +312,7 @@ def validate_targeted_selection(message):
     # A model may disregard the selector contract and return an answer anyway.
     # Preserve its text for diagnostics, but never accept it as final evidence.
     try:
-        if not isinstance(json.loads(message.get("content")), dict):
+        if not isinstance(_targeted_selection_json(message.get("content")), dict):
             raise ValueError
     except (TypeError, ValueError):
         raise DeepSeekResponseError("Targeted selection returned invalid JSON.") from None
@@ -310,7 +323,7 @@ def targeted_selection_status(message):
     if message.get("tool_calls"):
         return "native_calls"
     try:
-        value = json.loads(message.get("content"))
+        value = _targeted_selection_json(message.get("content"))
         if isinstance(value, dict) and set(value) == {"no_tools"} and value["no_tools"] is True:
             return "no_tools"
     except (TypeError, ValueError):
@@ -321,6 +334,12 @@ def targeted_selection_status(message):
 TARGETED_EVIDENCE_RULES = """
 Оценивай именно требуемое действие, объект, условия и числовые параметры.
 Совпадение термина или числа само по себе не доказывает выполнение требования.
+Эквивалентная формулировка действия или состояния достаточна, если объект,
+условия и все обязательные параметры действительно совпадают; дословность
+формулировки самого требования не обязательна. Если предмет релевантен, но
+не хватает действия, объекта, режима или значения, это неопределённость,
+а не доказанное отсутствие связи. При отсутствии релевантных сведений
+не придумывай частичное подтверждение.
 Предварительная запись не доказывает окончательное выполнение. Не выдавай
 отсутствие доказательства или неизвестность за установленное противоречие.
 Подтверждай или опровергай только по доступному дословному источнику в рамках
