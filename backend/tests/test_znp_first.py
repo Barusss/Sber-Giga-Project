@@ -172,7 +172,7 @@ def test_generic_approval_is_not_positive_local_proof():
 
 
 @pytest.mark.parametrize("relation", ["supports", "partial", "conflicts"])
-def test_unrelated_named_systems_are_not_accepted_as_partial(relation):
+def test_unrelated_named_systems_retained_as_semantic_review_candidates(relation):
     from collections import Counter
     tu = requirement("Предусмотреть комплекс средств охраны (ИТСО) и АПС.")
     zn = atom(1, "Система оперативного постоянного тока (СОПТ) 220 В.")
@@ -180,10 +180,11 @@ def test_unrelated_named_systems_are_not_accepted_as_partial(relation):
     link = ZnPFirstAgent._validated_link(zn, tu, {
         "relation": relation, "confidence": .95,
         "tu_quote": tu.text, "znp_quote": zn.text}, 1, counts)
-    assert link is None and counts == {"different_technical_subject": 1}
+    assert link["relation"] == "partial"
+    assert "different_technical_subject" in link["semantic_signals"]
 
 
-def test_different_protection_target_is_review_only_not_partial_evidence():
+def test_different_protection_target_retains_cited_candidate_with_signal():
     from collections import Counter
     tu = requirement("Обеспечить защиту от падения деревьев.")
     zn = atom(1, "Обеспечить защиту от перенапряжений.")
@@ -191,9 +192,10 @@ def test_different_protection_target_is_review_only_not_partial_evidence():
     link = ZnPFirstAgent._validated_link(zn, tu, {
         "relation": "partial", "confidence": .95,
         "tu_quote": tu.text, "znp_quote": zn.text}, 1, counts, review_only=review)
-    assert link is None and counts["technical_action_target_mismatch"] == 1
-    assert review[0]["review_only"] is True
-    assert review[0]["quote"] == zn.text
+    assert link["relation"] == "partial"
+    assert "technical_action_target_mismatch" in link["semantic_signals"]
+    assert link["quote"] == zn.text
+    assert not review
 
 
 def test_matching_prompt_uses_retrieved_source_fragments():

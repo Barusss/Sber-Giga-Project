@@ -851,31 +851,22 @@ class ZnPFirstAgent:
         # Lexical overlap ranks candidates. It is not proof that a semantic
         # paraphrase refers to a different object. Preserve the hard scope
         # conflicts and let independent Coverage decide the rest.
-        coverage_scope_consistent = not (
-            semantic_scope_conflict(tu_scope, znp_scope)
-            or semantic_scope_conflict(tu_quote, znp_quote)
-            or explicit_object_ids_disjoint(tu_quote, znp_quote)
-            or explicit_object_ids_disjoint(tu_scope, znp_scope)
-        )
-        action_mismatch = protective_target_mismatch(tu_quote, znp_quote)
+        # The quotation's explicit object IDs are stronger than a
+        # whole-clause lexical comparison. Other scope signals are reviewed
+        # by Coverage instead of discarding the source pair.
+        coverage_scope_consistent = not explicit_object_ids_disjoint(tu_quote, znp_quote)
+        semantic_signals = []
+        if semantic_scope_conflict(tu_scope, znp_scope) or semantic_scope_conflict(tu_quote, znp_quote):
+            semantic_signals.append("semantic_scope_uncertain")
         if technical_subject_disjoint(tu_quote, znp_quote):
-            # A different named system is neither partial performance nor
-            # opposition to this obligation. Keep rejection diagnostics;
-            # the independent contradiction audit still sees model signals.
-            if rejection_counts is not None:
-                rejection_counts["different_technical_subject"] += 1
-            return None
-        if relation == "partial" and explicit_object_ids_disjoint(tu_quote, znp_quote):
-            warnings.append("different_object_scope")
-            coverage_scope_consistent = False
-        if relation in {"supports", "partial"} and action_mismatch:
-            if rejection_counts is not None:
-                rejection_counts["technical_action_target_mismatch"] += 1
-            # Lexical target comparison can be ambiguous for paraphrases.
-            # Retain exact quotes for review, not as accepted partial evidence.
-            keep_for_review("technical_action_target_mismatch")
-            return None
+            semantic_signals.append("different_technical_subject")
+        if protective_target_mismatch(tu_quote, znp_quote):
+            semantic_signals.append("technical_action_target_mismatch")
         missing_quote_facets = missing_conjunctive_facets(tu_quote, znp_quote)
+        if missing_quote_facets:
+            semantic_signals.append("compound_quote_incomplete")
+        if not coverage_scope_consistent:
+            warnings.append("different_object_scope")
         if relation == "supports":
             # A support link certifies its own pair of quotes, not every
             # other condition in the parent TU/atom. Coverage and the audit
@@ -891,11 +882,11 @@ class ZnPFirstAgent:
             exact_pair = (_normalize_quote_text(_strip_clause_number(tu_quote))
                           == _normalize_quote_text(_strip_clause_number(znp_quote)))
             local_proof = quote_params["comparison_status"] == "match" or exact_pair
-            if (not quote_params["supports_safe"] or missing_quote_facets
+            if (not quote_params["supports_safe"] or semantic_signals
                     or confidence < 0.7 or support_blockers
                     or (required_type and type_status != "match")
                     or ((warnings or not params["supports_safe"]) and not local_proof)
-                    or not scope_consistent or not coverage_scope_consistent):
+                    or not coverage_scope_consistent):
                 relation = "partial"
         if relation == "conflicts":
             if quote_params["comparison_status"] != "mismatch":
@@ -936,6 +927,7 @@ class ZnPFirstAgent:
             "quote_mismatch_types": quote_params["mismatch_types"],
             **({"missing_quote_facets": missing_quote_facets} if missing_quote_facets else {}),
             "scope_consistent": scope_consistent,
+            **({"semantic_signals": semantic_signals} if semantic_signals else {}),
             "coverage_scope_consistent": coverage_scope_consistent,
             "scope_context_available": scope_context_available(requirement, atom),
             "warnings": warnings,
