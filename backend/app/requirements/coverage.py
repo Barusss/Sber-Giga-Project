@@ -718,6 +718,8 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         diagnostic_reasons.append("technical_action_target_mismatch")
     if subject_mismatch:
         diagnostic_reasons.append("different_technical_subject")
+    if party_mismatch:
+        diagnostic_reasons.append("approval_party_mismatch")
     diagnostic_reasons.extend("missing_required_facet:" + facet for facet in missing_facets)
     reasons = []
     if not chosen:
@@ -737,13 +739,11 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         reasons.append("scope_unresolved")
     if not detailed_review:
         reasons.extend(diagnostic_reasons)
-    if party_mismatch:
-        reasons.append("approval_party_mismatch")
     if missing_approval:
         reasons.append("approval_not_obtained")
     safe = (safe and parameter_safe and not explicit_scope_conflict
             and (detailed_review or not diagnostic_reasons)
-            and not party_mismatch and not missing_approval)
+            and not missing_approval)
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
