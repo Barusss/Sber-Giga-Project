@@ -147,6 +147,17 @@ def _proposal_id(requirement_id, atom_id, proposal, distinct):
     return base + ":" + sha256(signature.encode("utf-8")).hexdigest()[:24]
 
 
+def select_display_evidence(matches, approved_ids):
+    """Show an actual coverage-selected citation whenever one exists."""
+    candidates = [m for m in matches if m["link_id"] in approved_ids
+                  and m["relation"] in {"supports", "partial"}]
+    if not candidates:
+        candidates = matches
+    return next((m for m in candidates if m["relation"] == "supports"),
+                next((m for m in candidates if m["relation"] == "partial"),
+                     candidates[0] if candidates else None))
+
+
 class ZnPFirstAgent:
     """End-to-end comparison using conservative ZnP statements as search queries."""
 
@@ -2169,13 +2180,12 @@ class ZnPFirstAgent:
             audit = audits[requirement.id]
             conflicts.extend(audit["confirmed"])
             obligation_checks = coverage_results[requirement.id]
-            matched = supported[0] if supported else (partial[0] if partial else
-                                                     (matches[0] if matches else None))
             approved_evidence_ids = {
                 evidence_id
                 for row in obligation_checks if row["status"] == "fulfilled"
                 for evidence_id in row["evidence_ids"]
             }
+            matched = select_display_evidence(matches, approved_evidence_ids)
             evidence_text = "\n".join(
                 znp_by_id[entry["atom_id"]].text
                 for entry in matches if entry["link_id"] in approved_evidence_ids

@@ -199,3 +199,25 @@ def test_targeted_no_tools_marker_accepts_commentary_not_textual_calls():
                     'No tools. {"no_tools":false}'):
         with pytest.raises(DeepSeekResponseError):
             validate_targeted_selection({"content": content})
+
+
+def test_normative_guidance_numbers_are_not_interchangeable():
+    from app.requirements.tools import tool_verify_engineering_params, _extract_normative_codes
+    tu = "Санитарно-защитная зона устанавливается по МР 1.1.1.03358-24."
+    wrong = "Санитарно-защитная зона устанавливается по МР 2.1.1.0358-24."
+    assert _extract_normative_codes(tu) == {"мр 1.1.1.03358-24"}
+    mismatch = tool_verify_engineering_params(tu, wrong)
+    assert not mismatch["supports_safe"]
+    assert "missing" in mismatch["mismatch_types"]
+    assert tool_verify_engineering_params(tu, tu)["supports_safe"]
+    assert _extract_normative_codes("МУК 4.2.1234-20 и МУ 2.1.1.1234-20") == {
+        "мук 4.2.1234-20", "му 2.1.1.1234-20"}
+
+
+def test_display_uses_coverage_selected_evidence():
+    from app.requirements.znp_first import select_display_evidence
+    wrong = {"link_id": "unselected", "relation": "supports", "quote": "Видеонаблюдение"}
+    good = {"link_id": "selected", "relation": "partial", "quote": "Молниезащита"}
+    assert select_display_evidence([wrong, good], {"selected"}) is good
+    assert select_display_evidence([wrong, good], set()) is wrong
+    assert select_display_evidence([], set()) is None
