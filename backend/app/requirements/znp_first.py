@@ -277,7 +277,7 @@ class ZnPFirstAgent:
                 range_documents=self._range_documents(),
             )
             if self.use_matching_tools and self.compact_format:
-                reply = complete_matching(self.ai, prompt, encoded)
+                reply = complete_matching(self.ai, prompt, encoded, selective=True)
             else:
                 reply = self.ai.complete_json(system_prompt=prompt, user_prompt=encoded)
             if ids is not None:

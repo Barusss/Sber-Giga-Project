@@ -229,6 +229,47 @@ def _preview_requires_final(answer, deferred):
     return False
 
 
+def matching_tool_need(packet, deferred=()):
+    """Conservative admission to the optional native-tool round.
+
+    Full evidence is already available in ordinary Matching. Only a
+    structurally missing governing context or a genuinely ambiguous numeric
+    comparison on a top-ranked relevant pair warrants a selector request.
+    Explicit benchmark calls can still exercise native dispatch directly.
+    """
+    from app.requirements.coverage import scope_overlap, technical_subject_disjoint
+    data = expand_records(packet)
+    texts = data["text_pool"]
+    candidates = data["tu_candidates"]
+    deferred = set(deferred)
+    ambiguous = {"object_scope_unknown", "range_scope_unknown",
+                 "tolerance_scope_unknown", "lifetime_scope_unknown"}
+    for atom in data["znp_atoms"]:
+        stated = texts[atom["text_id"]]
+        # Inspect the top-ranked pairs, not all neighboring/section members.
+        for rid in atom["candidate_ids"][:2]:
+            candidate = candidates[rid]
+            required = texts[candidate["text_id"]]
+            if not scope_overlap(required, stated) or technical_subject_disjoint(required, stated):
+                continue
+            if (rid in deferred
+                    and "context_scope_requires_review" in candidate.get("warnings", ())
+                    and not candidate.get("context_source_ids")):
+                return "missing_governing_context"
+            if not (re.search(r"\d", required) and re.search(r"\d", stated)):
+                continue
+            params = tool_verify_engineering_params(required, stated)
+            if not ambiguous.intersection(params["mismatch_types"]):
+                continue
+            extracted = params["extracted"]
+            numeric_fields = ("quantities", "ranges", "tolerances", "constraints", "lifetimes",
+                              "power", "voltage")
+            if all(any(extracted[side].get(field) for field in numeric_fields)
+                   for side in ("tu", "znp")):
+                return "ambiguous_numeric_pair"
+    return None
+
+
 def validate_selection(message):
     """Validate the reusable selection envelope; discard hidden reasoning."""
     from app.ai.deepseek import DeepSeekResponseError
@@ -262,7 +303,7 @@ def validate_selection(message):
     return {"content": message["content"]}
 
 
-def complete_matching(ai, prompt, encoded):
+def complete_matching(ai, prompt, encoded, *, selective=False):
     """At most one selection HTTP and one independent JSON HTTP.
 
     Both requests go through the same tracking/checkpoint client. The second
@@ -286,6 +327,14 @@ def complete_matching(ai, prompt, encoded):
                            saved_input_bytes=len(encoded.encode("utf-8")) - len(preview.encode("utf-8")))
     else:
         deferred = set()
+    if selective:
+        reason = matching_tool_need(packet, deferred)
+        if reason is None:
+            diagnostics.record("matching.tools.skipped", reason="no_tool_need")
+            # Keep full context in the one-shot verdict; a skipped selector
+            # must not turn a preview into the actual engineering input.
+            return ai.complete_json(system_prompt=prompt, user_prompt=encoded)
+        diagnostics.record("matching.tools.selected", reason=reason)
     if estimate_reservation(selection, selection_payload, config=config, tools=MATCHING_TOOLS) > config.requirements_grouped_context_tokens:
         # The original packet fits without tool definitions. Preserve all
         # evidence and avoid an unnecessary selection request.

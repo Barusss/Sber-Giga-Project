@@ -252,6 +252,50 @@ def test_native_matching_defers_large_point_context_without_losing_evidence(pack
     assert calls == (["selection"] if decision == "irrelevant" else ["selection", "final"])
 
 
+def test_selective_matching_skips_selector_for_clear_pair_with_full_context(packet):
+    from app.requirements.matching_tools import complete_matching
+    payload = packet["payload"]
+    payload["text_pool"]["t1"] = payload["text_pool"]["t2"] = "Частота 50 Гц."
+    encoded, _ = compact_request(payload, records=True)
+    calls = []
+
+    class Model:
+        config = Settings(_env_file=None, requirements_grouped_context_tokens=512000)
+
+        def complete_tool_selection(self, **kwargs):
+            pytest.fail("No paid selector is necessary for the clear pair")
+
+        def complete_json(self, *, system_prompt, user_prompt):
+            calls.append(user_prompt)
+            return {"links": []}
+
+    assert complete_matching(Model(), packet["prompt"], encoded, selective=True) == {"links": []}
+    assert calls == [encoded]
+
+
+def test_selective_matching_retains_native_round_for_ambiguous_numeric_scope(packet):
+    from app.requirements.matching_tools import complete_matching, matching_tool_need
+    payload = packet["payload"]
+    payload["text_pool"]["t1"] = "Давление газа 4,2 МПа."
+    payload["text_pool"]["t2"] = "Давление 4,2 МПа."
+    encoded, _ = compact_request(payload, records=True)
+    assert matching_tool_need(json.loads(encoded)) == "ambiguous_numeric_pair"
+    calls = []
+
+    class Model:
+        config = Settings(_env_file=None, requirements_grouped_context_tokens=512000)
+
+        def complete_tool_selection(self, **kwargs):
+            calls.append("selection")
+            return {"content": '{"links":[]}'}
+
+        def complete_json(self, **kwargs):
+            pytest.fail("An explicit native selection with a direct verdict needs no second call")
+
+    assert complete_matching(Model(), packet["prompt"], encoded, selective=True) == {"links": []}
+    assert calls == ["selection"]
+
+
 def test_saved_first_round_dry_run_and_continuation_use_no_extra_initial_call(packet, tmp_path):
     plan = {"request_sha256": "same", "model": "deepseek-flash", "thinking": "disabled",
             "clause": "10.5", "atoms": 2, "initial_bytes": 1000}
