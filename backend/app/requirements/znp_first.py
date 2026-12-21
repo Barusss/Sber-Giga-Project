@@ -45,7 +45,7 @@ from app.requirements.coverage import (
     conflict_candidates, assess_conflicts, conflict_payload, conflict_batches, route_reference_catalog_audit, COMPACT_CONFLICT_PROMPT, scope_overlap, semantic_scope_conflict,
     parameter_scope_disjoint, operating_mode_conflict, scope_context_available,
     explicit_object_ids_disjoint, coverage_scope_allows, matching_shadow, _quote_in_text, retry_invalid_coverage,
-    protective_target_mismatch,
+    protective_target_mismatch, technical_subject_disjoint,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -858,12 +858,23 @@ class ZnPFirstAgent:
             or explicit_object_ids_disjoint(tu_scope, znp_scope)
         )
         action_mismatch = protective_target_mismatch(tu_quote, znp_quote)
+        if technical_subject_disjoint(tu_quote, znp_quote):
+            # A different named system is neither partial performance nor
+            # opposition to this obligation. Keep rejection diagnostics;
+            # the independent contradiction audit still sees model signals.
+            if rejection_counts is not None:
+                rejection_counts["different_technical_subject"] += 1
+            return None
         if relation == "partial" and explicit_object_ids_disjoint(tu_quote, znp_quote):
             warnings.append("different_object_scope")
             coverage_scope_consistent = False
         if relation in {"supports", "partial"} and action_mismatch:
-            coverage_scope_consistent = False
-            warnings.append("technical_action_target_mismatch")
+            if rejection_counts is not None:
+                rejection_counts["technical_action_target_mismatch"] += 1
+            # Lexical target comparison can be ambiguous for paraphrases.
+            # Retain exact quotes for review, not as accepted partial evidence.
+            keep_for_review("technical_action_target_mismatch")
+            return None
         if relation == "supports":
             # A support link certifies its own pair of quotes, not every
             # other condition in the parent TU/atom. Coverage and the audit

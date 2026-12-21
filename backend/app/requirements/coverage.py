@@ -584,6 +584,12 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
 
     scope_conflict = any(evidence_scope_conflict(allowed[key]) for key in chosen)
     action_mismatch = protective_target_mismatch(obligation.text, selected_text)
+    subject_mismatch = any(
+        technical_subject_disjoint(obligation.text, allowed[key].get("quote", allowed[key]["atom_text"]))
+        or technical_subject_disjoint(allowed[key].get("tu_quote", obligation.text),
+                                     allowed[key].get("quote", allowed[key]["atom_text"]))
+        for key in chosen
+    )
     party_mismatch = approval_party_mismatch(obligation.text, selected_text)
     missing_approval = approval_not_obtained(obligation.text, selected_text)
     reasons = []
@@ -604,11 +610,15 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         reasons.append("scope_unresolved")
     if action_mismatch:
         reasons.append("technical_action_target_mismatch")
+    if subject_mismatch:
+        reasons.append("different_technical_subject")
     if party_mismatch:
         reasons.append("approval_party_mismatch")
     if missing_approval:
         reasons.append("approval_not_obtained")
-    safe = safe and obligation_params["supports_safe"] and not scope_conflict and not action_mismatch and not party_mismatch and not missing_approval
+    safe = (safe and obligation_params["supports_safe"] and not scope_conflict
+            and not action_mismatch and not subject_mismatch
+            and not party_mismatch and not missing_approval)
     complete = (
         response.get("covered") is True
         and response.get("object_consistent") is True
@@ -872,6 +882,26 @@ def protective_target_mismatch(required, stated):
         return False
     a, b = _content_tokens(left[0]), _content_tokens(right[0])
     return bool(a and b and a.isdisjoint(b))
+
+
+# Explicit system designations, not a lexical-similarity threshold. A
+# multi-system statement can establish an interface between those systems;
+# only mutually disjoint, explicitly named subjects are rejected here.
+_TECHNICAL_SYSTEMS = (
+    re.compile(r"\bИТСО\b|\bинженерно[- ]техническ\w*\s+средств\w*\s+охран\w*|\bохранн\w*\s+сигнализац\w*", re.I),
+    re.compile(r"\bАПС\b|\b(?:автоматическ\w*\s+)?пожарн\w*\s+сигнализац\w*", re.I),
+    re.compile(r"\bСОПТ\b|\bсистем\w*\s+оперативн\w*\s+постоянн\w*\s+ток\w*", re.I),
+    re.compile(r"\bХВО\b|\bхимводоочист\w*|\bхимическ\w*\s+водоподготов\w*", re.I),
+    re.compile(r"\bсистем\w*\s+(?:приточн\w*\s+|вытяжн\w*\s+)?вентиляц\w*", re.I),
+    re.compile(r"\bАСУ\s+ТП\b|\bавтоматизированн\w*\s+систем\w*\s+управлен\w*\s+технологическ\w*\s+процесс\w*", re.I),
+)
+
+
+def technical_subject_disjoint(required: str, stated: str) -> bool:
+    """Reject explicit different system subjects, not unknown/paraphrased ones."""
+    left = {i for i, pattern in enumerate(_TECHNICAL_SYSTEMS) if pattern.search(required)}
+    right = {i for i, pattern in enumerate(_TECHNICAL_SYSTEMS) if pattern.search(stated)}
+    return bool(left and right and left.isdisjoint(right))
 
 
 def semantic_scope_conflict(tu_text: str, znp_text: str) -> bool:

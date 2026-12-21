@@ -171,6 +171,31 @@ def test_generic_approval_is_not_positive_local_proof():
     assert link["relation"] == "partial"
 
 
+@pytest.mark.parametrize("relation", ["supports", "partial", "conflicts"])
+def test_unrelated_named_systems_are_not_accepted_as_partial(relation):
+    from collections import Counter
+    tu = requirement("Предусмотреть комплекс средств охраны (ИТСО) и АПС.")
+    zn = atom(1, "Система оперативного постоянного тока (СОПТ) 220 В.")
+    counts = Counter()
+    link = ZnPFirstAgent._validated_link(zn, tu, {
+        "relation": relation, "confidence": .95,
+        "tu_quote": tu.text, "znp_quote": zn.text}, 1, counts)
+    assert link is None and counts == {"different_technical_subject": 1}
+
+
+def test_different_protection_target_is_review_only_not_partial_evidence():
+    from collections import Counter
+    tu = requirement("Обеспечить защиту от падения деревьев.")
+    zn = atom(1, "Обеспечить защиту от перенапряжений.")
+    counts, review = Counter(), []
+    link = ZnPFirstAgent._validated_link(zn, tu, {
+        "relation": "partial", "confidence": .95,
+        "tu_quote": tu.text, "znp_quote": zn.text}, 1, counts, review_only=review)
+    assert link is None and counts["technical_action_target_mismatch"] == 1
+    assert review[0]["review_only"] is True
+    assert review[0]["quote"] == zn.text
+
+
 def test_matching_prompt_uses_retrieved_source_fragments():
     from app.requirements.retrieval import RequirementRetriever
 

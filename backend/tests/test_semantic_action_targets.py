@@ -27,3 +27,21 @@ def test_numbered_independent_measures_keep_literal_text_and_alternatives():
     assert len(build_obligations(req)) == 2
     alternative = requirement("1. Установить насос или разработать схему.")
     assert len(build_obligations(alternative)) == 1
+
+
+def test_explicit_different_system_rejected_even_with_optimistic_coverage():
+    from app.requirements.coverage import technical_subject_disjoint
+    required = "Предусмотреть автоматическую пожарную сигнализацию."
+    stated = "Предусмотреть СОПТ 220 В."
+    assert technical_subject_disjoint(required, stated)
+    assert not technical_subject_disjoint(required, "Предусмотреть АПС с питанием от СОПТ.")
+    assert not technical_subject_disjoint(required, "Установить датчики дыма.")
+    req = requirement(required)
+    obligation, = build_obligations(req)
+    link = {"link_id": "e", "relation": "partial", "atom_text": stated,
+            "tu_quote": required, "quote": stated, "scope_consistent": True,
+            "coverage_scope_consistent": True, "warnings": [], "confidence": .99}
+    result = validate_coverage_response(req, obligation, [link],
+        {"covered": True, "object_consistent": True, "evidence_ids": ["e"]})
+    assert result["status"] == "needs_review"
+    assert "different_technical_subject" in result["blocking_reasons"]
