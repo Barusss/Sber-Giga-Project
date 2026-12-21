@@ -34,6 +34,25 @@ def merge_rankings(primary, contextual):
     return result
 
 
+def _same_source_prescription(requirement, other):
+    """Only expand proven structural siblings, never a whole heading subtree."""
+    if requirement.section_path != other.section_path:
+        return False
+    own_fragments = {s.get("fragment_id") for s in _serialize_sources(requirement.sources)
+                     if s.get("fragment_id")}
+    if own_fragments.intersection(
+            s.get("fragment_id") for s in _serialize_sources(other.sources)):
+        return True
+    # Atomization marks subdivisions of one numbered prescription with #N.
+    # A mere common numeric prefix is not an original point.
+    own_number, own_split, _ = (requirement.clause_number or "").partition("#")
+    other_number, other_split, _ = (other.clause_number or "").partition("#")
+    own_number = own_number.strip().rstrip(".")
+    other_number = other_number.strip().rstrip(".")
+    return bool((own_split or other_split) and own_number == other_number
+                and all(part.isdecimal() for part in own_number.split(".")))
+
+
 class RequirementRetriever:
     def __init__(self, requirements, embedder: EmbeddingService, *, batch_size=10,
                  neighbor_window=2, semantic_weight=0.6, max_section_size=20):
@@ -151,8 +170,9 @@ class RequirementRetriever:
             known_ids=by_id.keys(),
         ) if candidates else []
         if point_context is not None:
-            # Include all extracted requirements of each selected original point.
-            # Full source text is separate context, not a quote permission.
+            # Keep full original-point context for scope/negations, but do not
+            # convert an entire heading subtree into evidence candidates.
+            # Separate prescriptions remain searchable in the normal ranking.
             seen = set(by_id) | {item["requirement_id"] for item in context}
             for candidate in candidates:
                 requirement = point_context.by_id[candidate["requirement_id"]]
@@ -162,6 +182,8 @@ class RequirementRetriever:
                     rid = member["id"]
                     if rid not in seen:
                         other = point_context.by_id[rid]
+                        if not _same_source_prescription(requirement, other):
+                            continue
                         context.append({"requirement_id": rid, "clause_number": other.clause_number,
                                         "text": other.text, **_source_metadata(other),
                                         "point_sources": point["source_fragments"]})

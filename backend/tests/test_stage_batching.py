@@ -60,6 +60,40 @@ def test_point_context_includes_raw_heading_but_not_other_document():
                    for r in payload["tu_candidates"][a.id]["source_ids"])
 
 
+def test_matching_context_does_not_promote_independent_heading_members():
+    selected, sibling, independent, shared = [
+        tu(i, text) for i, text in enumerate(
+            ["Мощность 150 МВт.", "Частота 50 Гц.", "Защита кабелей.", "Режим генератора."], 1)]
+    selected.clause_number = "2.4.3.1#1"
+    sibling.clause_number = "2.4.3.1#2"
+    independent.clause_number = "2.4.3.2"
+    shared.clause_number = "2.4.3.3"
+    shared.sources = [dict(selected.sources[0])]
+    items = [selected, sibling, independent, shared]
+    points = PointContext(items)
+    assert len(points.context(selected)["requirements"]) == 4
+    retriever = RequirementRetriever(items, EmbeddingService(enabled=False),
+                                     batch_size=1, neighbor_window=0)
+    zn = atom(1, selected.text)
+    page, ranking = retriever.prepare(zn)
+    candidates = page["candidates"]
+    assert candidates[0]["requirement_id"] == selected.id
+    adjacent, allowed = retriever.matching_context(candidates, points)
+    assert set(allowed) == {selected.id, sibling.id, shared.id}
+    payload = build_payload([(zn, candidates, adjacent)])
+    assert independent.id not in payload["tu_candidates"]
+    # Full governing context remains available but does not confer quote rights.
+    c = payload["tu_candidates"][selected.id]
+    assert any(payload["text_pool"][payload["source_pool"][sid]["text_id"]] ==
+               independent.text for sid in c["point_source_ids"])
+    assert not any(payload["source_pool"][sid]["fragment_id"] ==
+                   independent.sources[0]["fragment_id"] for sid in c["source_ids"])
+    # An omitted sibling is still available through ordinary retrieval.
+    remaining = [retriever.search(zn, offset=i, ranking=ranking)["candidates"][0]
+                 for i in range(1, 4)]
+    assert independent.id in {r["requirement_id"] for r in remaining}
+
+
 @pytest.mark.parametrize("phase", ["coverage","targeted","contradictions"])
 def test_stage_envelope_deduplicates_and_retries_only_missing(phase, monkeypatch):
     monkeypatch.setattr(settings, "deepseek_max_tokens", 6000)
