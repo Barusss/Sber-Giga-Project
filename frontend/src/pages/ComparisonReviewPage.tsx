@@ -11,7 +11,7 @@ import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
 import {reasonLabel} from '../components/uiLabels'
-import {compact,conditionLabel,conditionConfirmed,assessmentOutcomes,assessmentLabels,assessmentOutcome,humanDecided,needsEngineerDecision,requirementPriority} from '../components/requirementProblem'
+import {compact,conditionLabel,conditionConfirmed,assessmentOutcomes,assessmentLabels,assessmentOutcome,humanDecided,needsEngineerDecision,requirementPriority,hasSavedQuotePair,reviewSummary} from '../components/requirementProblem'
 import {SourceText,SourceOpen} from '../components/SourceViewer'
 
 type AnalysisResult = {
@@ -20,9 +20,9 @@ type AnalysisResult = {
   trace_info?: AnalysisTrace|null
 }
 type RunDetail = {run: RunSummary; result: AnalysisResult}
-type ReviewFilter = 'all' | AssessmentOutcome | 'human_decided'
+type ReviewFilter = 'all' | AssessmentOutcome | 'human_decided' | 'with_quotes'
 function matchesReviewFilter(item:VerificationItem, filter:ReviewFilter) {
-  return filter === 'all' || (filter === 'human_decided' ? humanDecided(item) : assessmentOutcome(item) === filter)
+  return filter === 'all' || (filter === 'with_quotes' ? hasSavedQuotePair(item) : filter === 'human_decided' ? humanDecided(item) : assessmentOutcome(item) === filter)
 }
 type SourceCoveragePreflight = {
   available: boolean
@@ -229,7 +229,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const pending = items.filter(needsEngineerDecision)
   const reviewQueue = [...pending].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
   const count = (outcome:AssessmentOutcome) => items.filter(i=>assessmentOutcome(i)===outcome).length
-  const proposed = count('substantiated')+count('probable')+count('partial')
+  const summary = reviewSummary(items)
   const percent = (n:number,total:number) => total ? Math.round(100*n/total) + '%' : '—'
   const showStatus = (value:ReviewFilter) => {
     setPerspective('tu');setStatus(value);setReviewOnly(false);setSearch('');setExpandedRequirement('')
@@ -482,20 +482,24 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
           {detail.run.assessment_state === 'incomplete' && <p role="alert" className="workspace-analysis-note">Автоматическая проверка не завершена. Ниже промежуточные данные, а не итог соответствия. Официальные результаты и решения инженера не заменены.</p>}
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
-              <div><h3>Результаты интеллектуальной сверки</h3><p className="muted">ИИ сопоставляет требования и исходные цитаты. Вероятное или частичное соответствие — рекомендация к проверке, а не окончательное решение.</p></div>
-              <div className="pilot-overview-total"><strong>{proposed}/{items.length}</strong><small>Требований с обоснованными или предложенными доказательствами</small><small>Не показатель итогового соответствия</small></div>
+              <div><h3>Результаты сверки</h3><p className="muted">Найденные цитаты, автоматическая оценка и решение инженера — отдельные этапы.</p></div>
             </div>
+            <div className="pilot-metrics pilot-stage-metrics">
+              <button type="button" onClick={()=>showStatus('with_quotes')}><strong>{summary.withQuotes}/{summary.total}</strong><span>Есть пары цитат ТУ и ЗнП</span><small>Для проверки условий выбраны цитаты по {summary.withSelected} требованиям. Остальные пары также могут включать кандидатов и спорные связи.</small></button>
+              <button type="button" onClick={()=>showStatus('substantiated')}><strong>{summary.substantiated}/{summary.total}</strong><span>Соответствие обосновано автоматически</span><small>Оценка ИИ и алгоритма</small></button>
+              <button type="button" onClick={()=>showStatus('human_decided')}><strong>{summary.decided}/{summary.total}</strong><span>Решены инженером</span><small>Подтверждено: {decided.filter(i=>i.status==='fulfilled').length} · Несоответствие: {decided.filter(i=>i.status==='missing').length}</small></button>
+            </div>
+            <h4 className="pilot-stage-heading">Распределение автоматических оценок</h4>
             <div className="pilot-metrics">
               {assessmentOutcomes.map(value=><button key={value} type="button" className={'assessment-'+value} onClick={()=>showStatus(value)}><strong>{count(value)}</strong><span>{assessmentLabels[value]}</span><small className="pilot-metric-action">Открыть требования →</small></button>)}
-              <button type="button" onClick={()=>showStatus('human_decided')}><strong>{decided.length}/{items.length}</strong><span>Решены инженером</span><small>Подтверждено: {decided.filter(i=>i.status==='fulfilled').length} · Несоответствие: {decided.filter(i=>i.status==='missing').length}</small></button>
             </div>
             <div className="pilot-progress" aria-label="Распределение оценок ИИ">
               {assessmentOutcomes.map(value=><span key={value} className={'assessment-'+value} style={{width:items.length?100*count(value)/items.length+'%':'0%'}}/>)}
             </div>
-            {obligations.length > 0 && <div className="pilot-layer-metrics">
+            {obligations.length > 0 && <details className="workspace-evidence-details"><summary>Подробная статистика отдельных условий</summary><div className="pilot-layer-metrics">
               <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, подтверждённые моделью и алгоритмом</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
               <div><strong>{modelMeasured ? modelPositive+'/'+modelMeasured+' · '+percent(modelPositive,modelMeasured) : 'Нет данных'}</strong><span>Условия, которые модель считает выполненными</span><small>{modelMeasured ? 'Оценены '+modelMeasured+' из '+obligations.length+' условий. Это не итоговое соответствие.' : (detail.run.assessment_state === 'incomplete' ? 'Этап подтверждения условий не завершён.' : 'В этом запуске отдельные решения модели не сохранены.')}</small></div>
-            </div>}
+            </div></details>}
             {(() => {
               const trace = detail.result.trace_info
               const tu = trace?.tu_source_coverage, znp = trace?.source_coverage
@@ -781,6 +785,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               onChange={e => setStatus(e.target.value as typeof status)}>
               <option value="all">Все требования</option>
               {assessmentOutcomes.map(value=><option key={value} value={value}>{assessmentLabels[value]}</option>)}
+              <option value="with_quotes">Есть пары цитат ТУ и ЗнП</option>
               <option value="human_decided">Решены инженером</option>
             </select>
             <label className="pilot-check"><input type="checkbox" checked={reviewOnly} onChange={e => setReviewOnly(e.target.checked)}/> Только требующие проверки</label>

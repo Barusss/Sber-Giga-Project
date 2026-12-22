@@ -708,3 +708,9 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .pilot-progress span.assessment-incomplete { background:#b8a2c9; }
 .workspace-status.assessment-incomplete { color:#665080; background:#f3f5f7; }
 .pilot-metrics button.assessment-incomplete { border-left:3px solid #b8a2c9; }
+
+.pilot-stage-metrics {grid-template-columns:repeat(3,minmax(0,1fr));}
+.pilot-stage-metrics button {border-top:3px solid #7b9bad;}
+.pilot-stage-metrics button small {color:#587080;line-height:1.45;font-weight:400;}
+.pilot-stage-heading {margin:4px 0 0;font-size:14px;}
+@media(max-width:720px){.pilot-stage-metrics {grid-template-columns:1fr;}}

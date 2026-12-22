@@ -15,6 +15,28 @@ export const humanDecided = (item:Item) => item.is_confirmed_by_human && item.st
 // results always stay in the review queue, even for older stored fulfilled rows.
 export const needsEngineerDecision = (item:Item) => !humanDecided(item) &&
   (item.status !== 'fulfilled' || assessmentOutcome(item) !== 'substantiated')
+// Counts describe the presence of stored source pairs, independently of status.
+export const hasQuotePair = (match:{tu_quote?:string|null;quote?:string|null}) =>
+  Boolean(match.tu_quote?.trim() && match.quote?.trim())
+export const selectedEvidenceIds = (item:Item) =>
+  new Set((item.validation_details?.obligation_coverage || []).flatMap(c=>c.evidence_ids || []))
+export function hasSavedQuotePair(item:Item) {
+  const d=item.validation_details
+  return [...(d?.matches || []),...(d?.review_only_matches || [])].some(hasQuotePair)
+}
+export function reviewSummary(items:Item[]) {
+  return {
+    total:items.length,
+    withQuotes:items.filter(hasSavedQuotePair).length,
+    withSelected:items.filter(item=>{
+      const ids=selectedEvidenceIds(item)
+      return item.validation_details?.matches?.some(m=>m.link_id && ids.has(m.link_id) && hasQuotePair(m))
+    }).length,
+    substantiated:items.filter(item=>assessmentOutcome(item)==='substantiated').length,
+    pending:items.filter(needsEngineerDecision).length,
+    decided:items.filter(humanDecided).length,
+  }
+}
 export const conditionConfirmed = (c:Condition) => c.status==='fulfilled' && c.checked===true &&
   !(c.blocking_reasons?.length) && !c.semantic_diagnostics?.includes('approval_party_mismatch')
 export const conditionLabel = (c:Condition) => c.checked!==true ? 'Автоматическая проверка не завершена' :
