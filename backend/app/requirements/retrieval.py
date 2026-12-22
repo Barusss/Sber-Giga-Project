@@ -260,25 +260,27 @@ def diversify_gap_candidates(rankings, limit):
     return result
 
 
-def plan_targeted_batches(rankings_by_obligation, atom_limit, pair_limit):
-    """Round-robin every ranked pair; limits apply per batch, never per search."""
-    batches = []
-    current = {}
-    count = 0
-    for rank in range(max((len(rows) for rows in rankings_by_obligation.values()), default=0)):
-        for oid, rows in rankings_by_obligation.items():
-            if rank >= len(rows):
-                continue
-            row = rows[rank]
+# Reverse search is a single ranked pass, not an exhaustive Cartesian product.
+TARGETED_CANDIDATES_PER_OBLIGATION = 6
+
+
+def targeted_shortlist(rankings_by_obligation):
+    """Keep the best candidates for each gap; send a shared atom only once.
+
+    Ranking omissions are normal retrieval, not incomplete model execution.
+    No requirement-wide quota: every obligation receives its own shortlist.
+    """
+    candidates = {}
+    for oid, rows in rankings_by_obligation.items():
+        seen = set()
+        for row in rows:
             aid = row["clause_id"]
-            if count >= pair_limit or (aid not in current and len(current) >= atom_limit):
-                batches.append(list(current.values()))
-                current = {}
-                count = 0
-            entry = current.setdefault(aid, {**row, "obligation_ids": []})
-            if oid not in entry["obligation_ids"]:
-                entry["obligation_ids"].append(oid)
-                count += 1
-    if current:
-        batches.append(list(current.values()))
-    return batches
+            if aid in seen:
+                continue
+            seen.add(aid)
+            entry = candidates.setdefault(aid, {**row, "obligation_ids": []})
+            entry["obligation_ids"].append(oid)
+            entry["similarity_score"] = max(entry["similarity_score"], row["similarity_score"])
+            if len(seen) == TARGETED_CANDIDATES_PER_OBLIGATION:
+                break
+    return list(candidates.values())

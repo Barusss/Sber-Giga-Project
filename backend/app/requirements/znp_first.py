@@ -1445,34 +1445,21 @@ class ZnPFirstAgent:
                                          clause_embeddings=znp_vectors if semantic else None)
 
         def select_targeted(requirement, gaps):
-            candidate_by_id: dict[str, dict[str, Any]] = {}
-            rankings = []
+            from app.requirements.retrieval import scoped_query, merge_rankings, targeted_shortlist
+            rankings = {}
             compound = len(obligations[requirement.id]) > 1
-            from app.requirements.retrieval import scoped_query, merge_rankings
             for obligation in gaps:
                 query = obligation.text
-                # Rankings are shared, but exclusions and allowed claim pairs
-                # are always rebuilt against the current requirement.
                 ranked = ranked_query(query, True)
                 scoped = scoped_query(query, obligation.scope)
                 if scoped != query:
                     ranked = merge_rankings(ranked, ranked_query(scoped, False))
-                eligible = [row for row in ranked
+                rankings[obligation.id] = [row for row in ranked
                             if compound or (row["clause_id"], requirement.id) not in seen]
-                rankings.append(eligible)
-                for suggestion in eligible:
-                    aid = suggestion["clause_id"]
-                    previous = candidate_by_id.get(aid)
-                    if previous is None or suggestion["similarity_score"] > previous["similarity_score"]:
-                        candidate_by_id[aid] = suggestion
-            from app.requirements.retrieval import plan_targeted_batches
-            from app.core.config import settings
-            config = getattr(self.ai, "config", settings)
-            limit = max(8, self.batch_size * 2)
-            pair_limit = max(1, (config.grouped_output_target - 200) // 180)
-            groups = plan_targeted_batches(dict(zip((g.id for g in gaps), rankings)), limit, pair_limit)
-            planned = [row for group in groups for row in group]
-            return planned, len(candidate_by_id)
+            # Rank locally, then ask the model once about the best candidates for
+            # every gap. The existing transport batches this unique candidate set.
+            total = len({row["clause_id"] for rows in rankings.values() for row in rows})
+            return targeted_shortlist(rankings), total
 
         def batched_coverage(rows):
             jobs = []
@@ -1833,6 +1820,8 @@ class ZnPFirstAgent:
             targeted_diagnostics[requirement.id] = {
                 "candidates": targeted_candidates_count,
                 "candidates_total": targeted_candidates_total,
+                "search_scope": "ranked_shortlist",
+                "selected_pairs": len(pair_states),
                 "checked": targeted_model_checked,
                 "skip_reason": targeted_skipped_reason,
                 "checked_candidates": targeted_checked_count,
@@ -2195,6 +2184,8 @@ class ZnPFirstAgent:
             "limit_reached": targeted_limit_hit,
             "truncated_responses": targeted_truncated_responses,
             "incomplete_requirements": len(incomplete_targeted_requirements),
+            "search_scope": "ranked_shortlist",
+            "selected_pairs": sum(row["selected_pairs"] for row in targeted_diagnostics.values()),
         }
 
         # Missing primary decisions are document-level incompleteness.

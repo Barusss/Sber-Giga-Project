@@ -254,9 +254,10 @@ def test_targeted_payload_contains_only_planned_pairs():
 
 
 def test_twenty_two_distinct_top_candidates_are_scheduled():
-    from app.requirements.retrieval import plan_targeted_batches
+    from app.requirements.retrieval import targeted_shortlist
     rankings = {str(i): [{"clause_id": str(i), "similarity_score": 1.0}] for i in range(22)}
-    batches = plan_targeted_batches(rankings, 12, 30)
+    selected = targeted_shortlist(rankings)
+    batches = ZnPFirstAgent(ai_client=NoLinks())._targeted_batches(selected)
     assert [len(batch) for batch in batches] == [12, 10]
     assert {oid for batch in batches for row in batch for oid in row["obligation_ids"]} == set(rankings)
 
@@ -268,14 +269,30 @@ def test_compound_targeted_missing_pair_is_unreviewed():
     assert not ZnPFirstAgent._targeted_pair_results(batch, {"links": []})
 
 
-def test_targeted_schedules_all_ranked_pairs_across_batches():
-    from app.requirements.retrieval import plan_targeted_batches
-    rankings = {oid: [{"clause_id": str(i), "similarity_score": 1.0} for i in range(25)]
+def test_targeted_shortlist_has_six_per_gap_without_global_quota():
+    from app.requirements.retrieval import targeted_shortlist
+    rankings = {oid: [{"clause_id": str(i), "similarity_score": 1.0} for i in range(63)]
                 for oid in ("one", "two", "three")}
-    batches = plan_targeted_batches(rankings, 6, 8)
-    pairs = [(oid, row["clause_id"]) for batch in batches for row in batch
-             for oid in row["obligation_ids"]]
-    assert len(pairs) == len(set(pairs)) == 75
-    assert set(pairs) == {(oid, str(i)) for oid in rankings for i in range(25)}
-    assert all(len(batch) <= 6 and sum(len(r["obligation_ids"]) for r in batch) <= 8
-               for batch in batches)
+    selected = targeted_shortlist(rankings)
+    assert len(selected) == 6  # shared fragments occur once, not 18 times
+    pairs = [(oid, row["clause_id"]) for row in selected for oid in row["obligation_ids"]]
+    assert len(pairs) == len(set(pairs)) == 18
+    assert set(pairs) == {(oid, str(i)) for oid in rankings for i in range(6)}
+
+
+def test_large_reverse_search_completes_after_one_ranked_batch():
+    model = NoLinks()
+    ledger = TrackedRequirementsLLM(model, max_calls=100, matching_limit=100)
+    result = ZnPFirstAgent(ai_client=ledger, embedder=EmbeddingService(enabled=False)).verify_all(
+        [requirement(1)], [atom(i) for i in range(1, 64)])
+    details = result.checked_requirements[0].validation_details
+    assert ledger.attempted["targeted"] == 1
+    diag = details["targeted_diagnostics"]
+    assert diag["candidates_total"] == 63
+    assert diag["candidates"] == diag["checked_candidates"] == diag["selected_pairs"] == 6
+    assert diag["checked"] is True
+    assert not diag["skip_reason"]
+    assert not details["targeted_incomplete"]
+    assert not details["candidate_limit_reached"]
+    assert not result.trace_info["targeted_limit_reached"]
+    assert result.trace_info["comparison_stages"]["targeted"]["incomplete_requirements"] == 0
