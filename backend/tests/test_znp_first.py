@@ -1097,3 +1097,21 @@ def test_explicit_audit_pair_decision_cannot_clear_numeric_conflict():
                  "reasoning": "Совпадает"}]}
     assess_conflicts(req, [candidate], Audit())
     assert not candidate.get("audit_explicitly_cleared")
+
+
+def test_coverage_catalog_keeps_evidence_after_thirty_fifth_link():
+    from app.requirements.coverage import build_obligations, coverage_payload
+    req = requirement()
+    obligation = build_obligations(req)[0]
+    links = [{"link_id": f"e{i}", "clause_number": str(i), "tu_quote": req.text,
+              "quote": req.text, "atom_text": req.text} for i in range(50)]
+    payload = coverage_payload(req, obligation, links)
+    assert {row["link_id"] for row in payload["evidence"]} == {f"e{i}" for i in range(50)}
+
+
+def test_ordinary_first_page_is_not_candidate_limit():
+    requirements = [requirement().model_copy(update={"id": f"tu-{i}"}) for i in range(1, 8)]
+    result = ZnPFirstAgent(ai_client=PositiveAI(), embedder=EmbeddingService(enabled=False),
+                           batch_size=6, targeted_enabled=False).verify_all(requirements, [atom(1)])
+    assert result.trace_info["retrieval_limited_atoms"] == 0
+    assert not any(i.validation_details["candidate_limit_reached"] for i in result.checked_requirements)

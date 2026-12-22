@@ -266,3 +266,16 @@ def test_compound_targeted_missing_pair_is_unreviewed():
     assert ZnPFirstAgent._targeted_pair_results(batch, {"links": [], "no_links": [
         {"atom_id": "a", "obligation_id": "one"}]}) == {("one", "a")}
     assert not ZnPFirstAgent._targeted_pair_results(batch, {"links": []})
+
+
+def test_targeted_schedules_all_ranked_pairs_across_batches():
+    from app.requirements.retrieval import plan_targeted_batches
+    rankings = {oid: [{"clause_id": str(i), "similarity_score": 1.0} for i in range(25)]
+                for oid in ("one", "two", "three")}
+    batches = plan_targeted_batches(rankings, 6, 8)
+    pairs = [(oid, row["clause_id"]) for batch in batches for row in batch
+             for oid in row["obligation_ids"]]
+    assert len(pairs) == len(set(pairs)) == 75
+    assert set(pairs) == {(oid, str(i)) for oid in rankings for i in range(25)}
+    assert all(len(batch) <= 6 and sum(len(r["obligation_ids"]) for r in batch) <= 8
+               for batch in batches)

@@ -724,8 +724,8 @@ def analyze_project_requirements(
                            layout_unverified=requires_pdf_layout_review(znp_doc)
                            and not has_local_pdf_layout_markers(znp_doc, znp_fragments)),
     ]
-    recovery_limit = (config.requirements_llm_source_recovery_calls
-                      if config.requirements_source_recovery_enabled else 0)
+    # Review all uncertain sources in full mode, subject to the overall budget.
+    recovery_limit = None if config.requirements_source_recovery_enabled else 0
     override = getattr(agent, "grouped_matching_override", None)
     agent.grouped_matching = (config.requirements_grouped_matching_enabled
                               if override is None else override)
@@ -737,7 +737,7 @@ def analyze_project_requirements(
     agent.review_conditions = bool(agent.grouped_matching and getattr(agent, 'review_conditions', False))
     agent.conflict_first = bool(agent.grouped_matching and getattr(agent, 'conflict_first', False))
     local_roles = local_recovery_roles(candidates)
-    recovery_plan = planned_candidates(candidates, recovery_limit)
+    recovery_plan = planned_candidates(candidates, len(candidates) if recovery_limit is None else 0)
     recovery_batches = (grouped_recovery_batches(recovery_plan, by_section=agent.batch_stages, config=config)
                         if agent.grouped_matching else None)
     llm_ledger = TrackedRequirementsLLM(
@@ -769,6 +769,8 @@ def analyze_project_requirements(
         max_rows = max(1, (config.grouped_output_target - 100) // 200)
         grouped_baseline = sum((len(section) + max_rows - 1) // max_rows
                                for section in section_groups(structural_rows, fragments_by_id))
+    # Full runs may visit every ranked page; explicit preview caps remain unchanged.
+    agent.max_batches = max(agent.max_batches, (len(tu_raw) + agent.batch_size - 1) // agent.batch_size)
     # Check the first-pass budget before either path can make paid requests.
     plan = plan_full_run(
         tu_clauses=tu_raw,
@@ -1018,6 +1020,7 @@ def analyze_project_requirements(
         znp_clauses[atom.id] = clause
         secondary_schemas.append(_znp_schema(atom.id, clause, atom))
 
+    agent.max_batches = max(agent.max_batches, (len(tu_schemas) + agent.batch_size - 1) // agent.batch_size)
     llm_ledger.configure_full_run_limits(
         atom_count=len(znp_schemas),
         obligation_count=sum(len(build_obligations(item)) for item in tu_schemas),

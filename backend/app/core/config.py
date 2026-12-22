@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     requirements_llm_max_calls: int = Field(default=250, ge=1)
     requirements_llm_atomization_calls: int = Field(default=40, ge=0)
     requirements_semantic_atomization_enabled: bool = False
-    requirements_source_recovery_enabled: bool = False
+    requirements_source_recovery_enabled: bool = True
+    # Legacy profile field: full comparison now shares the overall budget.
     requirements_llm_source_recovery_calls: int = Field(default=40, ge=0)
     requirements_llm_parallelism: int = Field(default=1, ge=1, le=100)
     requirements_grouped_matching_enabled: bool = False

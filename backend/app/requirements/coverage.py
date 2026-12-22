@@ -280,7 +280,7 @@ def _semantic_obligation(obligation):
     return row
 
 
-def obligation_evidence(obligation, supports, max_evidence=35):
+def obligation_evidence(obligation, supports, max_evidence=None):
     """Prioritize links whose quoted TU span belongs to this obligation."""
     def rank(entry):
         quote = entry.get("tu_quote", "")
@@ -309,7 +309,7 @@ def obligation_evidence(obligation, supports, max_evidence=35):
     return sorted((entry for entry in supports if applicable(entry)), key=rank, reverse=True)[:max_evidence]
 
 
-def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
+def coverage_payload(requirement, obligation, supports, *, max_evidence=None):
     return {
         "tu_requirement": {"id": requirement.id, "text": requirement.text,
                            "context_sources": requirement.context_sources},
@@ -327,7 +327,7 @@ def coverage_payload(requirement, obligation, supports, *, max_evidence=35):
     }
 
 
-def retry_invalid_coverage(requirement, obligation, supports, response, ai, *, max_evidence=35):
+def retry_invalid_coverage(requirement, obligation, supports, response, ai, *, max_evidence=None):
     """Retry malformed IDs once using the same authorized evidence catalog."""
     result = validate_coverage_response(requirement, obligation, supports, response,
                                         max_evidence=max_evidence)
@@ -350,7 +350,7 @@ def retry_invalid_coverage(requirement, obligation, supports, response, ai, *, m
         if not tool_verify_engineering_params(obligation.text, text)["supports_safe"]:
             return result
         # A partial catalog must never bypass the universal requirement guard.
-        if len(supports) > max_evidence and re.search(r"\b(?:все[хм]?|кажд\w*|люб\w*)\b", obligation.context, re.I):
+        if max_evidence is not None and len(supports) > max_evidence and re.search(r"\b(?:все[хм]?|кажд\w*|люб\w*)\b", obligation.context, re.I):
             return result
     if not catalog or getattr(ai, "exhausted", False) or (
             hasattr(ai, "phase_exhausted") and ai.phase_exhausted("coverage")):
@@ -384,7 +384,7 @@ def assess_coverage(
     supports: list[dict[str, Any]],
     ai: Any,
     *,
-    max_evidence: int = 35,
+    max_evidence: int | None = None,
 ) -> dict[str, Any]:
     """Model checks semantics; Python validates selected link IDs and provenance.
 
@@ -447,7 +447,7 @@ uncovered_parts=[] и checks — список проверенных сущес�
 """
 
 
-def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence=35):
+def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence=None):
     """Reuse the exact evidence and parent requirement of the old per-condition calls."""
     payload = coverage_payload(requirement, obligations[0], supports, max_evidence=max_evidence)
     payload.pop("obligation")
@@ -467,7 +467,7 @@ def grouped_coverage_payload(requirement, obligations, supports, *, max_evidence
     return {**payload, "phase": "coverage", "obligations": rows}
 
 
-def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evidence=35):
+def assess_grouped_coverage(requirement, obligations, supports, ai, *, max_evidence=None):
     """One bounded request per TU (or group of its conditions).
 
     Preserve the old local safety gate for each independent condition. A missing,
@@ -633,7 +633,7 @@ def grounded_semantic_review(obligation, allowed, chosen, response):
     return used == set(chosen)
 
 
-def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=35):
+def validate_coverage_response(requirement, obligation, supports, response, *, max_evidence=None):
     """Pure local gate; also used for exact checkpoint diagnostics."""
     allowed = {entry["link_id"]: entry for entry in obligation_evidence(obligation, supports, max_evidence)}
     selected = response.get("evidence_ids") if isinstance(response, dict) else None
@@ -751,7 +751,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         and response.get("object_consistent") is True
         and safe and not obligation.uncertain_scope
     )
-    if len(supports) > max_evidence and re.search(
+    if max_evidence is not None and len(supports) > max_evidence and re.search(
         r"\b(?:все[хм]?|кажд\w*|люб\w*)\b", obligation.context, re.IGNORECASE
     ):
         # Universal requirements need exhaustive object coverage, not a short
@@ -769,7 +769,7 @@ def validate_coverage_response(requirement, obligation, supports, response, *, m
         "status": "fulfilled" if complete else "needs_review",
         "evidence_ids": chosen, "checked": True,
         "reasoning": str(response.get("reasoning") or "")[:500],
-        "candidates_truncated": len(supports) > max_evidence,
+        "candidates_truncated": max_evidence is not None and len(supports) > max_evidence,
         "model_covered": response.get("covered") is True,
         "model_object_consistent": response.get("object_consistent") is True,
         "selected_blocking_warnings": sorted({warning for key in chosen

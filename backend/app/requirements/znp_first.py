@@ -1164,6 +1164,7 @@ class ZnPFirstAgent:
             for candidate in page["candidates"]:
                 remember_candidate(candidate["requirement_id"], atom.id, candidate["similarity_score"])
             batches = 0
+            requested_more = False
             source_links = []
             review_candidate_ids = set()
             while page["candidates"] and batches < self.max_batches:
@@ -1324,15 +1325,20 @@ class ZnPFirstAgent:
                                        atom_index=number, rejected=structural_rejections)
                 # Do not burn through later candidate pages unless the model
                 # explicitly requests them. An empty links[] is a valid answer.
-                if not page["has_more"] or not reply.get("search_more", False):
+                requested_more = bool(reply.get("search_more", False))
+                if not page["has_more"] or not requested_more:
+                    requested_more = False
                     break
                 page = retriever.search(atom, offset=batches * self.batch_size, ranking=ranking)
             if self.review_conditions and any(row["status"] in {"unreviewed", "uncertain"}
                                               for row in atom_trace.get("condition_review", [])):
                 review_pending_requirements.update(review_candidate_ids)
                 atom_trace["condition_review_incomplete"] = True
-            if page["has_more"] and not matching_limited:
+            if requested_more and page["candidates"] and batches >= self.max_batches:
                 limited_atoms.append(atom.id)
+                matching_limited = True
+                atom_trace["steps"].append({"tool": "matching_budget",
+                    "reason": "Explicit matching page limit reached while more candidates were requested"})
             atom_trace["rejected_links"] = {
                 reason: count - rejected_before[reason]
                 for reason, count in rejected.items()
@@ -1453,7 +1459,7 @@ class ZnPFirstAgent:
                     ranked = merge_rankings(ranked, ranked_query(scoped, False))
                 eligible = [row for row in ranked
                             if compound or (row["clause_id"], requirement.id) not in seen]
-                rankings.append(eligible[:max(8, self.batch_size * 2)])
+                rankings.append(eligible)
                 for suggestion in eligible:
                     aid = suggestion["clause_id"]
                     previous = candidate_by_id.get(aid)
@@ -2325,8 +2331,8 @@ class ZnPFirstAgent:
                 "targeted_diagnostics": targeted_diagnostics[requirement.id],
                 "contradiction_audit": audit,
                 "znp_atoms_processed": len(znp_clauses),
-                "candidate_limit_reached": any(
-                    aid in manual_rankings[requirement.id] for aid in limited_atoms),
+                "candidate_limit_reached": bool(set(local_pending) & set(limited_atoms)),
+                "targeted_incomplete": requirement.id in incomplete_targeted_requirements,
                 "matching_pending_atom_ids": local_pending,
                 "model_error": model_error if local_pending or not complete else None,
                 "ai_model_evaluations": evaluated[requirement.id],

@@ -35,7 +35,7 @@ class TrackedRequirementsLLM:
         matching_limit: int = 120,
         coverage_limit: int = 65,
         contradictions_limit: int = 15,
-        source_recovery_limit: int = 0,
+        source_recovery_limit: int | None = 0,
     ) -> None:
         self._lock = RLock()
         self.model = model
@@ -61,16 +61,10 @@ class TrackedRequirementsLLM:
         self, *, atom_count: int, obligation_count: int,
         requirement_count: int, matching_batches: int,
     ) -> None:
-        # Matching visits each atom up to max_batches times; coverage may run
-        # once before and once after targeted search. Audit size depends on
-        # actual candidates, not the number of requirements. The global cap
-        # and cumulative checkpoint token budget still apply.
-        self.phase_limits["matching"] = min(
-            self.max_calls, max(1, atom_count * matching_batches),
-        )
-        self.phase_limits["coverage"] = min(
-            self.max_calls, max(1, obligation_count * 2),
-        )
+        # Full runs share the explicitly configured overall request/token budget.
+        # Per-phase estimates must not cut off retries or additional search pages.
+        self.phase_limits["matching"] = None
+        self.phase_limits["coverage"] = None
         self.phase_limits["contradictions"] = None
         diagnostics.record("ledger.full_run_limits", phase_caps=self.phase_limits)
 

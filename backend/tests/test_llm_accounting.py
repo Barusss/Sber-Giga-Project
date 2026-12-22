@@ -82,8 +82,8 @@ def test_full_pair_phase_budget_does_not_stop_at_small_document_defaults():
 
     assert ledger.attempted["matching"] == 121
     assert ledger.attempted["coverage"] == 66
-    assert ledger.phase_limits["matching"] == 1600
-    assert ledger.phase_limits["coverage"] == 656
+    assert ledger.phase_limits["matching"] is None
+    assert ledger.phase_limits["coverage"] is None
     assert ledger.phase_limits["contradictions"] is None
     assert ledger.phase_limits["targeted"] is None
     for _ in range(36):

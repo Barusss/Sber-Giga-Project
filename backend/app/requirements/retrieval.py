@@ -261,14 +261,13 @@ def diversify_gap_candidates(rankings, limit):
 
 
 def plan_targeted_batches(rankings_by_obligation, atom_limit, pair_limit):
-    """First candidates for every condition, then a bounded round of extras."""
+    """Round-robin every ranked pair; limits apply per batch, never per search."""
     batches = []
     current = {}
     count = 0
-    extras = 0
     for rank in range(max((len(rows) for rows in rankings_by_obligation.values()), default=0)):
         for oid, rows in rankings_by_obligation.items():
-            if rank >= len(rows) or (rank and extras >= atom_limit):
+            if rank >= len(rows):
                 continue
             row = rows[rank]
             aid = row["clause_id"]
@@ -280,7 +279,6 @@ def plan_targeted_batches(rankings_by_obligation, atom_limit, pair_limit):
             if oid not in entry["obligation_ids"]:
                 entry["obligation_ids"].append(oid)
                 count += 1
-                extras += bool(rank)
     if current:
         batches.append(list(current.values()))
     return batches
