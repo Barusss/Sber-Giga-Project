@@ -4,7 +4,7 @@ import {Document,Finding,Project,request,json} from '../api/client'
 import type {RequirementCheckItem,RequirementStats,AssessmentOutcome} from '../api/client'
 import {RequirementOutcome} from '../components/RequirementOutcome'
 import {SourceText} from '../components/SourceViewer'
-import {requirementProblem, requirementPriority, assessmentOutcomes, assessmentOutcome, assessmentLabels, humanDecided, needsEngineerDecision} from '../components/requirementProblem'
+import {requirementProblem, requirementPriority, assessmentOutcomes, assessmentOutcome, assessmentLabels, humanDecided, needsEngineerDecision, hasSavedQuotePair, reviewSummary} from '../components/requirementProblem'
 
 type Quote={fragment_id:string;page:number|null;pagination_kind?:string;quote:string;context:string|null}
 type Review={id:string;review_status:'pending'|'accepted'|'rejected';severity:string;explanation:string;suggested_action:string|null}
@@ -85,7 +85,7 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  const [error,setError]=useState('')
  const [busy,setBusy]=useState(false)
  const [state,setState]=useState('draft')
- const [requirementFilter,setRequirementFilter]=useState<'all'|'problem'|AssessmentOutcome>('problem')
+ const [requirementFilter,setRequirementFilter]=useState<'all'|'problem'|'with_quotes'|AssessmentOutcome>('problem')
  const [requirementSearch,setRequirementSearch]=useState('')
  const [expandedQuotes,setExpandedQuotes]=useState<Record<string,boolean>>({})
 
@@ -211,9 +211,11 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
  )
  const pending=findings.some(f=>f.review_status==='pending')
  const requirementItems=[...(requirements?.items||[])].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
+ const requirementSummary=reviewSummary(requirementItems)
  const visibleRequirements=requirementItems.filter(item=>{
   if(requirementFilter==='problem'&&!needsEngineerDecision(item))return false
-  if(requirementFilter!=='all'&&requirementFilter!=='problem'&&assessmentOutcome(item)!==requirementFilter)return false
+  if(requirementFilter==='with_quotes'&&!hasSavedQuotePair(item))return false
+  if(requirementFilter!=='all'&&requirementFilter!=='problem'&&requirementFilter!=='with_quotes'&&assessmentOutcome(item)!==requirementFilter)return false
   const p=requirementProblem(item)
   return [item.requirement.clause_number,item.requirement.text,p.title,p.reason].some(value=>
    value.toLocaleLowerCase('ru').includes(requirementSearch.trim().toLocaleLowerCase('ru')))
@@ -276,14 +278,17 @@ export function ReportsPage({projectId}: {projectId?: string} = {}){
      <p>Результат сохранён: {date(requirements.pair.completed_at)}. {requirements.complete?'Результат сверки сохранён.':'Сохранённый результат неполный — требуется проверка.'}</p>
      {requirements.partial_result&&<p className="pilot-caution"><b>Автоматическая проверка завершена не полностью.</b> Не проверено положений ЗнП: {requirements.partial_result.matching_unreviewed}; условий ТУ: {requirements.partial_result.coverage_unreviewed}. Найденные доказательства сохранены. Нужна проверка инженера.</p>}
      <div className="pilot-layer-metrics pilot-report-metrics">
-      {assessmentOutcomes.map(value=><div key={value}><strong>{requirements.items.filter(i=>assessmentOutcome(i)===value).length}</strong><span>{assessmentLabels[value]}</span></div>)}
-      <div><strong>{requirements.items.filter(humanDecided).length}/{requirements.stats.total}</strong><span>Окончательные решения инженера</span><small>Подтверждено: {requirements.items.filter(i=>humanDecided(i)&&i.status==='fulfilled').length} · Несоответствие: {requirements.items.filter(i=>humanDecided(i)&&i.status==='missing').length}</small></div>
+      <div><strong>{requirementSummary.withQuotes}/{requirementSummary.total}</strong><span>Есть пары цитат ТУ и ЗнП</span><small>Выбраны для проверки условий по {requirementSummary.withSelected} требованиям. Наличие цитат само по себе не подтверждает соответствие.</small></div>
+      <div><strong>{requirementSummary.substantiated}/{requirementSummary.total}</strong><span>Соответствие обосновано автоматически</span></div>
+      <div><strong>{requirementSummary.decided}/{requirementSummary.total}</strong><span>Окончательные решения инженера</span><small>Подтверждено: {requirements.items.filter(i=>humanDecided(i)&&i.status==='fulfilled').length} · Несоответствие: {requirements.items.filter(i=>humanDecided(i)&&i.status==='missing').length}</small></div>
      </div>
+     <p className="muted">Автоматические оценки: {assessmentOutcomes.map(value=>assessmentLabels[value]+' — '+requirements.items.filter(i=>assessmentOutcome(i)===value).length).join(' · ')}</p>
      <p className="no-print"><a href={projectId ? `/projects/${projectId}/comparisons` : '/requirements'}>Перейти к решениям инженера</a></p>
      <div className="outcome-filter no-print" aria-label="Фильтр требований">
       <select aria-label="Категория оценки" value={requirementFilter} onChange={e=>setRequirementFilter(e.target.value as typeof requirementFilter)}>
         <option value="problem">Требуют проверки ({requirements.items.filter(needsEngineerDecision).length})</option>
         <option value="all">Все ({requirements.stats.total})</option>
+        <option value="with_quotes">Есть пары цитат ({requirementSummary.withQuotes})</option>
         {assessmentOutcomes.map(value=><option key={value} value={value}>{assessmentLabels[value]}</option>)}
       </select>
       <input type="search" value={requirementSearch} onChange={e=>setRequirementSearch(e.target.value)} placeholder="Номер или текст требования" aria-label="Поиск требований"/>

@@ -1,5 +1,5 @@
 import type {RequirementCheckItem as Item} from '../api/client'
-import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentLabels,assessmentReason} from './requirementProblem'
+import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentLabels,assessmentReason,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceCompare} from './SourceViewer'
@@ -40,22 +40,25 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
   const tuTarget={documentId:tuId,fragmentId:item.requirement.fragment_id,sources:item.requirement.sources,quote:item.requirement.text}
   const d=item.validation_details
   const p=requirementProblem(item)
-  const matches=d?.matches||[]
+  const matches=orderedEvidence(item)
   const confirmed=p.conditions.filter(conditionConfirmed).length
   const primary=p.evidence
+  const selectedIds=selectedEvidenceIds(item)
   const remaining=matches.filter(m=>m!==primary)
   const audit=d?.contradiction_audit
   return <article className={'outcome-card '+p.tone}>
     <div className="outcome-head">
       <span className="outcome-number">ТУ {item.requirement.clause_number}</span>
       <span className={'outcome-status '+p.tone}>{p.title}</span>
+      {hasSavedQuotePair(item)&&<small>Есть пары цитат ТУ и ЗнП</small>}
       {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено автоматически</small>}
     </div>
     <p className="outcome-requirement"><SourceText target={tuTarget}>{compact(item.requirement.text,180)}</SourceText></p>
     {p.human&&<p>Предварительная оценка ИИ: {assessmentLabels[p.outcome]}</p>}
     <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Почему:'}</b> {p.reason}</p>
-    {p.incomplete&&!p.human&&p.tone!=='ok'&&p.title!=='Проверка не завершена'&&<small className="outcome-limit">Есть ограничения проверки — окончательный вывод требует уточнения.</small>}
-    {primary&&p.tone!=='ok'&&!p.human&&<div className="outcome-pair outcome-preview">
+    {!p.human&&p.tone!=='ok'&&p.reasons.filter(r=>r!==p.reason).length>0&&<ul>{p.reasons.filter(r=>r!==p.reason).map(r=><li key={r}>{r}</li>)}</ul>}
+    {primary&&<p className="muted">{primary.relation==='conflicts'?'Цитата возможного противоречия':selectedIds.has(primary.link_id||'')?'Цитата, выбранная для проверки условий':'Дополнительная связь (не выбрана для условий)'}</p>}
+    {primary&&<div className="outcome-pair outcome-preview">
       <Citation title="Требуется по ТУ" text={compact(primary.tu_quote,220)||'Цитата не сохранена'} target={{documentId:tuId,fragmentId:primary.tu_fragment_id,sources:item.requirement.sources,quote:primary.tu_quote||''}}/>
       <Citation title={'Найдено в ЗнП '+primary.clause_number} text={compact(primary.quote,220)||'Цитата не сохранена'} target={{documentId:znpId,fragmentId:primary.fragment_id,quote:primary.quote}}/>
     </div>}
@@ -91,7 +94,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {remaining.length>0&&<details className="outcome-more"><summary>Другие найденные доказательства ({remaining.length})</summary>
         {remaining.map((m,i)=><Evidence key={m.link_id||m.atom_id+'-'+i} match={m} item={item} znpPhysical={znpPhysical} tuId={tuId} znpId={znpId}/>)}
       </details>}
-      {!matches.length&&item.znp_quote&&<Citation title={'ЗнП '+(item.matched_clause?.clause_number||'')} text={item.znp_quote} target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}
+      {!matches.length&&item.znp_quote&&<Citation title={'Ранее сохранённая цитата ЗнП '+(item.matched_clause?.clause_number||'')} text={item.znp_quote} target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}
         location={znpPhysical&&item.znp_page!=null?'Стр. '+item.znp_page:undefined}/>}
       {d?.items?.map(part=><div key={part.item_id} className="outcome-condition">
         <b>{part.text}</b> — {part.status==='fulfilled'?'Подтверждено автоматически':'Нужна проверка инженера'}
@@ -101,7 +104,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
         {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: <SourceText target={{documentId:znpId,fragmentId:a.fragment_id,quote:a.quote}}/></blockquote><p>{a.reasoning}</p></div>)}</>:null}
       {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
       <ManualCandidates item={item} znpId={znpId}/>
-      <h4>Вывод модели и алгоритма</h4><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p>
+      <details className="outcome-more"><summary>Сохранённое пояснение автоматической проверки</summary><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p></details>
       {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
       <h4>Решение инженера</h4>
