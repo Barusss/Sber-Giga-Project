@@ -75,20 +75,27 @@ export function compact(text?:string|null, max=200) {
   return clean.length>max ? clean.slice(0,max-1).trimEnd()+'…' : clean
 }
 
+// Presentation order only — preserve all matches and their original relations.
+export function orderedEvidence(item:Item):Match[] {
+  const ids=selectedEvidenceIds(item)
+  const rank=(m:Match)=>{
+    if(m.relation==='conflicts')return 0
+    if(m.link_id && ids.has(m.link_id))return 1
+    return 2
+  }
+  return [...(item.validation_details?.matches || [])].sort((a,b)=>rank(a)-rank(b))
+}
 export function requirementProblem(item:Item) {
   const d=item.validation_details
   const conditions=d?.obligation_coverage || []
-  const matches=d?.matches || []
+  const matches=orderedEvidence(item)
   const gaps=conditions.filter(c=>!conditionConfirmed(c))
   const conflicts=matches.filter(m=>m.relation==='conflicts')
-  const auditConflict=d?.contradiction_audit?.confirmed?.[0]
   const outcome=assessmentOutcome(item)
   const human=humanDecided(item)
   const incomplete=outcome==='incomplete'
   const codes=item.assessment?.reasons || []
-  const evidence:Match|undefined = conflicts[0] || matches.find(m=>m.atom_id===auditConflict?.atom_id)
-    || matches.find(m=>gaps.some(c=>c.evidence_ids?.includes(m.link_id||'')))
-    || matches.find(m=>m.relation==='supports'||m.relation==='partial')
+  const evidence:Match|undefined = matches.find(m=>m.quote?.trim())
   const reason = human ? item.human_comment || 'Окончательное решение сохранено.' :
     outcome==='substantiated' ? 'Все обязательные условия обоснованы автоматически. Это аналитический результат.' :
     (codes.length ? assessmentReason(codes[0]) : assessmentReason('insufficient_diagnostics'))

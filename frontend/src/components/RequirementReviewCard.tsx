@@ -1,6 +1,6 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
-import {requirementProblem,conditionLabel,conditionConfirmed,assessmentLabels,assessmentReason,needsEngineerDecision} from './requirementProblem'
+import {requirementProblem,conditionLabel,conditionConfirmed,assessmentLabels,assessmentReason,needsEngineerDecision,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
 import {reasonLabel} from './uiLabels'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceOpen,SourceCompare} from './SourceViewer'
@@ -24,7 +24,7 @@ const warningLabels: Record<string,string> = {
 }
 export const warningLabel = (value:string) => warningLabels[value] || 'Нужно уточнить исходные данные (см. технические детали)'
 export const relationLabel = (relation:string) => relation === 'supports'
-  ? 'Подтверждает условие ТУ' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичное подтверждение'
+  ? 'Связь: поддерживает условие ТУ' : relation === 'conflicts' ? 'Возможное противоречие' : 'Частичная связь'
 type Match = NonNullable<NonNullable<Item['validation_details']>['matches']>[number]
 function sourceWarningLabel(value:string, matches:Match[]) {
   if(value !== 'table_structure_unverified') return warningLabel(value)
@@ -57,7 +57,7 @@ function MatchCard({match,item,tuId,znpId,selected,initialOpen=false}: {match:Ma
     <summary className="pilot-line">
       <strong>ЗнП · {match.clause_number}</strong>
       <span className={'workspace-status '+(match.relation === 'supports' ? 'fulfilled' : match.relation === 'conflicts' ? 'missing' : 'needs_review')}>{relationLabel(match.relation)}</span>
-      {selected && <small className="muted">Выбрано при проверке условий</small>}
+      <small className="muted">{selected ? 'Выбрано при проверке условий' : 'Дополнительная связь (не выбрана для условий)'}</small>
     </summary>
     <div className="pilot-quote-grid">
       <div><h4>Требование ТУ · цитата</h4><blockquote>{match.tu_quote?<SourceText target={{documentId:tuId,fragmentId:match.tu_fragment_id,sources:item.requirement.sources,quote:match.tu_quote}}/>:'Цитата не сохранена'}</blockquote></div>
@@ -95,11 +95,11 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
   const d = item.validation_details
   const problem = requirementProblem(item)
   const conditions = d?.obligation_coverage || []
-  const matches = d?.matches || []
+  const matches = orderedEvidence(item)
   const local = conditions.filter(conditionConfirmed).length
-  const selectedIds = new Set(conditions.flatMap(c => c.evidence_ids || []))
+  const selectedIds = selectedEvidenceIds(item)
   const prioritized = matches.filter(m => m.relation === 'conflicts' || selectedIds.has(m.link_id || ''))
-  const primary = prioritized.length ? prioritized : matches.slice(0,1)
+  const primary = prioritized.length ? prioritized : problem.evidence ? [problem.evidence] : []
   const remaining = matches.filter(m => !primary.includes(m))
   const hasSourceBlock = d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete
   const rawTitle = item.requirement.text.replace(/\s+/g,' ').trim()
@@ -118,6 +118,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       </div>
       <div className="pilot-requirement-meta">
         <span className={'workspace-status '+(problem.human?item.status:'assessment-'+problem.outcome)}>{problem.title}</span>
+        {hasSavedQuotePair(item)&&<small>Есть пары цитат ТУ и ЗнП</small>}
         {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий подтверждено автоматически</small>}
         {problem.human ? <small>Решение сохранено</small> : <small>{pending?'Ожидает решения инженера':'Автоматическая оценка'}</small>}
       </div>
@@ -128,6 +129,13 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
         znp={{documentId:znpId,fragmentId:problem.evidence.fragment_id,quote:problem.evidence.quote}}/>}
     </div>
     {expanded && <div className="pilot-requirement-body">
+      {problem.evidence&&<section className="pilot-verdict">
+        <strong>{problem.evidence.relation==='conflicts'?'Цитата возможного противоречия':selectedIds.has(problem.evidence.link_id||'')?'Цитата, выбранная для проверки условий':'Дополнительная связь (не выбрана для условий)'}</strong>
+        <div className="pilot-quote-grid">
+          <div><h4>ТУ</h4><blockquote>{problem.evidence.tu_quote?<SourceText target={{documentId:tuId,fragmentId:problem.evidence.tu_fragment_id,quote:problem.evidence.tu_quote}}/>:'Цитата не сохранена'}</blockquote></div>
+          <div><h4>ЗнП · {problem.evidence.clause_number}</h4><blockquote><SourceText target={{documentId:znpId,fragmentId:problem.evidence.fragment_id,quote:problem.evidence.quote}}/></blockquote></div>
+        </div>
+      </section>}
       <div className="pilot-verdict">
         {item.is_confirmed_by_human && !pending ? <>
           <strong>Решение инженера: {reviewStatusLabels[item.status]}</strong>
@@ -181,7 +189,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       <section>
         <h4>{conditions.length ? '3' : '2'}. Что найдено в ЗнП</h4>
         {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} item={item} tuId={tuId} znpId={znpId} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
-          item.znp_quote ? <blockquote><SourceText target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/></blockquote> :
+          item.znp_quote ? <div><small>Ранее сохранённая цитата; связь с проверенными условиями не установлена.</small><blockquote><SourceText target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/></blockquote></div> :
             <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
         {remaining.length > 0 && <details className="workspace-evidence-details">
           <summary>Другие найденные доказательства ({remaining.length})</summary>
