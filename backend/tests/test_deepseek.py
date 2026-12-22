@@ -222,3 +222,29 @@ def test_ambiguous_request_delivery_never_retried(exception_type, monkeypatch):
                 system_prompt="S", user_prompt="U",
             )
     assert len(seen) == 1
+
+
+def test_json_accepts_observed_extra_closing_delimiters():
+    expected = {"results": [{"job_id": "j1", "links": []}]}
+    content = "  " + json.dumps(expected) + "]}\n"
+    with mock_client(lambda request: httpx.Response(200, json={"choices": [{
+        "message": {"content": content}, "finish_reason": "stop",
+    }]})) as http:
+        assert DeepSeekClient(config=cfg(), http_client=http).complete_json(
+            system_prompt="S", user_prompt="U",
+        ) == expected
+
+
+@pytest.mark.parametrize("content", [
+    '{"results":[]', '{"results":]}', '{"results":[]} trailing',
+    '{"results":[]}{"results":[]}', '{"results":[]}]}{"other":1}',
+    '[{"results":[]}]}',
+])
+def test_json_recovery_does_not_discard_payload_or_invent_missing_content(content):
+    with mock_client(lambda request: httpx.Response(200, json={"choices": [{
+        "message": {"content": content}, "finish_reason": "stop",
+    }]})) as http:
+        with pytest.raises(DeepSeekResponseError, match="invalid JSON"):
+            DeepSeekClient(config=cfg(), http_client=http).complete_json(
+                system_prompt="S", user_prompt="U",
+            )

@@ -355,10 +355,18 @@ class DeepSeekClient:
             value = json.loads(raw)
         except json.JSONDecodeError as exc:
             value = None
+            repair_code = "search_more_outside_object"
             try:
-                links_object, end = json.JSONDecoder().raw_decode(raw)
-                suffix = raw[end:].strip()
-                if (isinstance(links_object, dict)
+                stripped = raw.lstrip()
+                links_object, end = json.JSONDecoder().raw_decode(stripped)
+                suffix = stripped[end:].strip()
+                # Observed provider defect: a complete object followed by ]}.
+                # Never recover incomplete objects, additional content or
+                # arbitrary suffixes. Downstream schema validation still runs.
+                if isinstance(links_object, dict) and suffix == "]}":
+                    value = links_object
+                    repair_code = "extra_closing_delimiters"
+                elif (isinstance(links_object, dict)
                         and set(links_object) == {"links"}
                         and isinstance(links_object["links"], list)
                         and suffix.startswith(",")):
@@ -378,7 +386,7 @@ class DeepSeekClient:
                 )
                 raise DeepSeekResponseError("DeepSeek returned invalid JSON.") from exc
             diagnostics.record(
-                "provider.json.repaired", call_id=getattr(self._request_usage, "call_id", None), code="search_more_outside_object",
+                "provider.json.repaired", call_id=getattr(self._request_usage, "call_id", None), code=repair_code,
                 raw_sha=diagnostics.sha(raw), raw_chars=len(raw),
             )
         if not isinstance(value, dict):
