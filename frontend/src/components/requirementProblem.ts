@@ -6,7 +6,7 @@ type Condition = NonNullable<NonNullable<Item['validation_details']>['obligation
 export const assessmentLabels: Record<AssessmentOutcome,string> = {
   substantiated:'Соответствие обосновано', probable:'Вероятное соответствие',
   partial:'Частичное соответствие', contradiction:'Выявлено противоречие',
-  no_evidence:'Доказательства не найдены', incomplete:'Проверка не завершена',
+  no_evidence:'Нужно найти подтверждение', incomplete:'Нужна дополнительная проверка',
 }
 export const assessmentOutcomes = Object.keys(assessmentLabels) as AssessmentOutcome[]
 export const assessmentOutcome = (item:Item):AssessmentOutcome => item.assessment?.outcome || 'incomplete'
@@ -23,6 +23,36 @@ export const selectedEvidenceIds = (item:Item) =>
 export function hasSavedQuotePair(item:Item) {
   const d=item.validation_details
   return [...(d?.matches || []),...(d?.review_only_matches || [])].some(hasQuotePair)
+}
+// UI-only review categories. Do not change the stored assessment or approval policy.
+export type ReviewOutcome = AssessmentOutcome | 'related' | 'possible_conflict'
+export const reviewLabels:Record<ReviewOutcome,string> = {
+  ...assessmentLabels,
+  related:'Найдены связанные положения',
+  possible_conflict:'Возможное расхождение — проверить',
+}
+export const reviewOutcomes:ReviewOutcome[] = ['substantiated','probable','partial','related','possible_conflict','contradiction','no_evidence','incomplete']
+export function hasUnfinishedChecks(item:Item) {
+  const d=item.validation_details
+  const target=d?.targeted_diagnostics
+  const audit=d?.contradiction_audit
+  return Boolean(d?.model_error || d?.matching_pending_atom_ids?.length || d?.condition_review_incomplete ||
+    d?.obligation_coverage?.some(c=>c.checked!==true) || d?.partial_result ||
+    d?.targeted_incomplete || target?.skip_reason || target?.unchecked_candidates ||
+    target?.pairs?.some(pair=>['failed','invalid_response','deferred','budget_deferred','pending'].includes(pair.status)) ||
+    (audit?.unreviewed_count ?? 0)>0 || (audit?.complete===false && !audit.uncertain_atom_ids?.length))
+}
+export function reviewOutcome(item:Item):ReviewOutcome {
+  const raw=assessmentOutcome(item)
+  if(raw==='substantiated' || raw==='contradiction')return raw
+  if(raw==='incomplete') {
+    if(hasUnfinishedChecks(item))return 'incomplete'
+    if(item.assessment?.reasons?.includes('possible_conflict') || item.validation_details?.contradiction_audit?.uncertain_atom_ids?.length)
+      return 'possible_conflict'
+    if(hasSavedQuotePair(item))return 'related'
+  }
+  if(raw==='no_evidence' && hasSavedQuotePair(item))return 'related'
+  return raw
 }
 export function reviewSummary(items:Item[]) {
   return {
@@ -48,15 +78,15 @@ const reasons:Record<string,string> = {
   approval_party_mismatch:'Различаются согласующие организации — сравните требование ТУ и цитату ЗнП.',
   approval_not_obtained:'Требуемое согласование не получено.',
   conflict_detected:'Обнаружено расхождение — сравните исходные цитаты.',
-  possible_conflict:'Есть непроверенное возможное расхождение.',
-  analysis_incomplete:'Не все этапы или исходные фрагменты проверены.',
+  possible_conflict:'Сопоставьте цитаты и уточните, есть ли действительное расхождение.',
+  analysis_incomplete:'Часть автоматических проверок не выполнена; проверьте оставшиеся условия по документам.',
   insufficient_diagnostics:'Недостаточно сохранённых данных для достоверной оценки.',
   semantic_review_required:'Релевантные цитаты найдены. Проверьте применимость и смысл оставшихся условий.',
   insufficient_coverage:'Доказательства покрывают часть требования. Проверьте оставшиеся условия.',
   no_grounded_evidence:'В проверенном материале не найдено достаточных доказательств. Это не доказывает нарушение.',
-  object_mismatch:'Не подтверждено совпадение объекта проверки.',
+  object_mismatch:'Сверьте объект требования ТУ с объектом в найденной цитате ЗнП.',
   scope_unresolved:'Уточните область действия условия по исходному разделу.',
-  evidence_incomplete:'Не хватает подтверждающих цитат.',
+  evidence_incomplete:'Уточните, достаточно ли найденных цитат для подтверждения условия.',
   model_rejected:'Модель не подтвердила полное выполнение условия.',
   link_scope_or_relation_invalid:'Цитата не подтверждает область действия или смысл требования.',
   invalid_evidence_ids:'Не удалось подтвердить принадлежность доказательств.',
@@ -102,15 +132,20 @@ export function reviewNotes(item:Item):string[] {
     notes.push('Один из этапов проверки завершился ошибкой модели.')
   if(d?.contradiction_audit?.uncertain_atom_ids?.length)
     notes.push('Аудит выявил возможные расхождения, которые требуют уточнения.')
-  if(d?.contradiction_audit?.complete===false)
-    notes.push('Аудит противоречий не завершён.')
+  if(d?.contradiction_audit?.complete===false && (!d.contradiction_audit.uncertain_atom_ids?.length || (d.contradiction_audit.unreviewed_count ?? 0)>0))
+    notes.push('Часть кандидатов на противоречие осталась без автоматической проверки.')
   for(const c of d?.obligation_coverage || []) {
     if(!conditionConfirmed(c)) {
       notes.push(...(c.obligation_param_check?.mismatches || []))
       notes.push(...(c.blocking_reasons || []).map(assessmentReason))
     }
   }
-  notes.push(...(item.assessment?.reasons || []).map(assessmentReason))
+  const presentation=reviewOutcome(item)
+  for(const code of item.assessment?.reasons || []) {
+    if(code==='no_grounded_evidence' && presentation==='related')continue
+    if(code==='analysis_incomplete' && presentation!=='incomplete')continue
+    notes.push(assessmentReason(code))
+  }
   return [...new Set(notes.filter(Boolean))]
 }
 export function requirementProblem(item:Item) {
@@ -121,19 +156,24 @@ export function requirementProblem(item:Item) {
   const conflicts=matches.filter(m=>m.relation==='conflicts')
   const outcome=assessmentOutcome(item)
   const human=humanDecided(item)
-  const incomplete=outcome==='incomplete'
+  const presentation=reviewOutcome(item)
+  const incomplete=presentation==='incomplete'
   const notes=reviewNotes(item)
   const evidence:Match|undefined = matches.find(m=>m.quote?.trim())
   const reason = human ? item.human_comment || 'Окончательное решение сохранено.' :
     outcome==='substantiated' ? 'Все обязательные условия обоснованы автоматически. Это аналитический результат.' :
+    presentation==='related' ? (conditions.some(c=>c.model_covered===true && c.model_object_consistent===true && c.evidence_ids?.some(id=>matches.some(m=>m.link_id===id && hasQuotePair(m))))
+      ? 'Модель нашла соответствие. Сверьте выбранные цитаты, чтобы подтвердить его применимость.'
+      : 'Цитаты из ТУ и ЗнП найдены. Проверьте, достаточно ли их для подтверждения требования.') :
+    presentation==='possible_conflict' ? 'Выделено возможное расхождение. Сравните исходные положения и примите решение.' :
     (notes[0] || assessmentReason('insufficient_diagnostics'))
-  const title = human ? (item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером') : assessmentLabels[outcome]
+  const title = human ? (item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером') : reviewLabels[presentation]
   const tone:'ok'|'warn'|'danger' = human ? (item.status==='fulfilled'?'ok':'danger') :
     outcome==='substantiated'?'ok':outcome==='contradiction'?'danger':'warn'
   return {title,reason:compact(reason),tone,evidence,conditions,gaps,conflicts,incomplete,human,outcome,
-    reasons: notes}
+    presentation, assessmentLabel:reviewLabels[presentation], reasons: notes}
 }
 
 export function requirementPriority(item:Item) {
-  return ({contradiction:0, incomplete:1, partial:2, probable:3, no_evidence:4, substantiated:5})[assessmentOutcome(item)]
+  return ({contradiction:0, possible_conflict:1, related:2, partial:3, probable:4, incomplete:5, no_evidence:6, substantiated:7})[reviewOutcome(item)]
 }

@@ -323,7 +323,7 @@ function OperationRow({job, cancel, pause, resume}: {
         {job.comparison_mode && <span>{job.comparison_mode==='expert'?'Экспертная':'Стандартная'}{(job.use_matching_tools || job.use_targeted_tools)?' · инструменты':''}</span>}
         {description && <span>{description}</span>}
       </div>
-      <p>{job.error || job.message}</p>
+      <p>{job.error || (job.message === 'Сверка не завершена: сохранена диагностика' ? 'Материалы сверки сохранены. Требуется дополнительная проверка инженером; официальный результат не обновлён.' : job.message)}</p>
       {(working || job.status === 'paused') && isComparison && job.stage !== 'budget_paused'
         && <ComparisonProgress job={job}/>}
       {canControl && job.checkpoint && <details className="workspace-evidence-details"><summary>Расход и сохранённые ответы</summary><p className="muted">

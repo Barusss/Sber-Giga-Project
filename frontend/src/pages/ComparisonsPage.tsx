@@ -35,7 +35,7 @@ export type ComparisonPair = {
 
 const statusLabels: Record<ComparisonPair['status'], string> = {
   queued: 'Ожидает запуска',
-  incomplete: 'Сверка не завершена',
+  incomplete: 'Материалы для проверки',
   ready: 'На рассмотрении',
   reviewed: 'Рассмотрено',
 }
@@ -177,7 +177,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
       <span><strong>{pairs.length}</strong> сверок</span>
       <span><strong>{pairs.reduce((total, pair) => total + pair.run_count, 0)}</strong> запусков</span>
       <span><strong>{waiting.length}</strong> ожидают</span>
-      <span><strong>{unfinished.length}</strong> не завершено</span>
+      <span><strong>{unfinished.length}</strong> требуют дополнительной проверки</span>
       <span><strong>{toReview.length}</strong> на рассмотрении</span>
       <span><strong>{reviewed.length}</strong> рассмотрено</span>
     </div>
@@ -196,8 +196,8 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
                 return <td key={znp.id}>
                   {pair ? <Link to={`${base}/${pair.id}${pair.status === 'incomplete' && pair.latest_attempt ? '?run='+pair.latest_attempt.id : ''}`} className={'workspace-matrix-cell '+pair.status}
                     title={`${tu.filename} / ${znp.filename}: ${statusLabels[pair.status]}`}>
-                    <span>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : pair.status === 'incomplete' ? 'Открыть диагностику' : pair.status === 'queued' ? 'Открыть и запустить' : pair.status === 'reviewed' ? 'Открыть решения' : 'Открыть результат'}</span>
-                    {pair.status === 'incomplete' && <small>Итог не опубликован</small>}
+                    <span>{pausedPairs.has(pair.id) ? 'На паузе' : runningPairs.has(pair.id) ? 'Выполняется' : pair.status === 'incomplete' ? 'Открыть материалы проверки' : pair.status === 'queued' ? 'Открыть и запустить' : pair.status === 'reviewed' ? 'Открыть решения' : 'Открыть результат'}</span>
+                    {pair.status === 'incomplete' && <small>Требуется уточнение · только чтение</small>}
                     {pair.status !== 'incomplete' && pair.latest && !pair.latest.test_mode && <small>{pair.latest.assessment_counts ? `Обосновано ИИ: ${pair.latest.assessment_counts.substantiated} · Вероятное: ${pair.latest.assessment_counts.probable} · Частичное: ${pair.latest.assessment_counts.partial}` : 'Категории оценки недоступны'} · Решено инженером: {pair.latest.confirmed}</small>}
                   </Link> : <label className={'workspace-matrix-cell new '+(selected.includes(key) ? 'selected' : '')}>
                     <input type="checkbox" checked={selected.includes(key)} disabled={busy || approved}
@@ -226,7 +226,7 @@ export function ComparisonsPage({projectId, approved}: {projectId: string; appro
         <select aria-label="Фильтр сверок" value={filter} onChange={e => setFilter(e.target.value as typeof filter)}>
           <option value="all">Все статусы</option>
           <option value="queued">Ожидают запуска</option>
-          <option value="incomplete">Не завершено</option>
+          <option value="incomplete">Материалы для проверки</option>
           <option value="ready">На рассмотрении</option>
           <option value="reviewed">Рассмотрено</option>
         </select>

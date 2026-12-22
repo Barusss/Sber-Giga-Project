@@ -125,6 +125,7 @@ export type RequirementCheckItem = {
       skip_reason?: string|null
       checked_candidates?: number; unchecked_candidates?: number
       truncated_responses?: number
+      pairs?: Array<{status: string}>
     }
     source_coverage_incomplete?: boolean
     tu_source_coverage_incomplete?: boolean

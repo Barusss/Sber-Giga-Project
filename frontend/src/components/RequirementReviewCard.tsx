@@ -1,6 +1,6 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
-import {requirementProblem,conditionLabel,conditionConfirmed,assessmentLabels,assessmentReason,needsEngineerDecision,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
+import {requirementProblem,conditionLabel,conditionConfirmed,assessmentReason,needsEngineerDecision,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
 import {reasonLabel} from './uiLabels'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceOpen,SourceCompare} from './SourceViewer'
@@ -116,7 +116,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
         {problem.tone!=='ok'&&<span className={'outcome-inline '+problem.tone}>{problem.reason}</span>}
       </div>
       <div className="pilot-requirement-meta">
-        <span className={'workspace-status '+(problem.human?item.status:'assessment-'+problem.outcome)}>{problem.title}</span>
+        <span className={'workspace-status '+(problem.human?item.status:'assessment-'+problem.presentation)}>{problem.title}</span>
         {hasSavedQuotePair(item)&&<small>Есть пары цитат ТУ и ЗнП</small>}
         {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий подтверждено автоматически</small>}
         {problem.human ? <small>Решение сохранено</small> : <small>{pending?'Ожидает решения инженера':'Автоматическая оценка'}</small>}
@@ -141,7 +141,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           {item.human_comment && <p>{item.human_comment}</p>}
           <details className="workspace-evidence-details">
             <summary>Автоматическая проверка до решения инженера</summary>
-            {item.automatic_status && <p>Результат автоматической проверки: {assessmentLabels[problem.outcome]}.</p>}
+            {item.automatic_status && <p>Результат автоматической проверки: {problem.assessmentLabel}.</p>}
             {item.reasoning && <p>{item.reasoning}</p>}
           </details>
         </> : <>
@@ -238,7 +238,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
         {(d?.targeted_incomplete || d?.targeted_diagnostics?.skip_reason || Boolean(d?.targeted_diagnostics?.unchecked_candidates)) && <p>Дополнительный поиск по этому требованию не завершён.</p>}
         {d?.model_error && <p>{d.model_error}</p>}
         {d?.contradiction_audit && <p>Контроль противоречий: {d.contradiction_audit.skipped_uncovered ? 'не запускался: условия ещё не подтверждены' :
-          d.contradiction_audit.complete ? 'завершён' : 'не завершён'}. Кандидатов проверено: {d.contradiction_audit.candidates_checked}; противоречий: {d.contradiction_audit.confirmed.length}; неоднозначных: {d.contradiction_audit.uncertain_atom_ids.length}; не проверено: {d.contradiction_audit.unreviewed_count ?? 'нет данных'}.</p>}
+          d.contradiction_audit.complete ? 'завершён' : d.contradiction_audit.uncertain_atom_ids?.length && !d.contradiction_audit.unreviewed_count ? 'выявлены возможные расхождения — требуется решение инженера' : 'часть кандидатов требует дополнительной проверки'}. Кандидатов проверено: {d.contradiction_audit.candidates_checked}; противоречий: {d.contradiction_audit.confirmed.length}; неоднозначных: {d.contradiction_audit.uncertain_atom_ids.length}; не проверено: {d.contradiction_audit.unreviewed_count ?? 'нет данных'}.</p>}
       </details>
     </div>}
   </article>

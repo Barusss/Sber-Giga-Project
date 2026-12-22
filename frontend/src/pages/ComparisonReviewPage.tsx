@@ -4,14 +4,15 @@ import {ComparisonModeControl} from '../components/ComparisonModeControl'
 import type {ComparisonMode} from '../components/ComparisonModeControl'
 import {Link, useParams, useSearchParams} from 'react-router-dom'
 import {json, request} from '../api/client'
-import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats, AssessmentOutcome} from '../api/client'
+import type {RequirementStatus as Status, RequirementCheckItem as VerificationItem, RequirementStats} from '../api/client'
 import {ComparisonPair, RunSummary} from './ComparisonsPage'
 import {AnalysisConfidence, AnalysisFallbackNotice, AnalysisScoreExplanation} from '../components/AnalysisQuality'
 import type {AnalysisTrace} from '../components/AnalysisQuality'
 import {RequirementReviewCard, relationLabel} from '../components/RequirementReviewCard'
 import {UnresolvedSources} from '../components/UnresolvedSources'
 import {reasonLabel} from '../components/uiLabels'
-import {compact,conditionLabel,conditionConfirmed,assessmentOutcomes,assessmentLabels,assessmentOutcome,humanDecided,needsEngineerDecision,requirementPriority,hasSavedQuotePair,reviewSummary} from '../components/requirementProblem'
+import {compact,conditionLabel,conditionConfirmed,reviewOutcomes,reviewLabels,reviewOutcome,humanDecided,needsEngineerDecision,requirementPriority,hasSavedQuotePair,reviewSummary} from '../components/requirementProblem'
+import type {ReviewOutcome} from '../components/requirementProblem'
 import {SourceText,SourceOpen} from '../components/SourceViewer'
 
 type AnalysisResult = {
@@ -20,9 +21,9 @@ type AnalysisResult = {
   trace_info?: AnalysisTrace|null
 }
 type RunDetail = {run: RunSummary; result: AnalysisResult}
-type ReviewFilter = 'all' | AssessmentOutcome | 'human_decided' | 'with_quotes'
+type ReviewFilter = 'all' | ReviewOutcome | 'human_decided' | 'with_quotes'
 function matchesReviewFilter(item:VerificationItem, filter:ReviewFilter) {
-  return filter === 'all' || (filter === 'with_quotes' ? hasSavedQuotePair(item) : filter === 'human_decided' ? humanDecided(item) : assessmentOutcome(item) === filter)
+  return filter === 'all' || (filter === 'with_quotes' ? hasSavedQuotePair(item) : filter === 'human_decided' ? humanDecided(item) : reviewOutcome(item) === filter)
 }
 type SourceCoveragePreflight = {
   available: boolean
@@ -228,7 +229,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
   const decided = items.filter(humanDecided)
   const pending = items.filter(needsEngineerDecision)
   const reviewQueue = [...pending].sort((a,b)=>requirementPriority(a)-requirementPriority(b))
-  const count = (outcome:AssessmentOutcome) => items.filter(i=>assessmentOutcome(i)===outcome).length
+  const count = (outcome:ReviewOutcome) => items.filter(i=>reviewOutcome(i)===outcome).length
   const summary = reviewSummary(items)
   const percent = (n:number,total:number) => total ? Math.round(100*n/total) + '%' : '—'
   const showStatus = (value:ReviewFilter) => {
@@ -451,7 +452,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             {runs.map(run => <div key={run.id} className={'workspace-run-row '+(requestedRun === run.id ? 'active' : '')}>
               <button type="button" className="workspace-run-select" onClick={() => setSearchParams({run:run.id})}>
                 <strong>{date(run.created_at)}</strong>
-                <small>{run.assessment_state === 'incomplete' ? 'Незавершённая сверка' : run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
+                <small>{run.assessment_state === 'incomplete' ? 'Материалы для дополнительной проверки' : run.is_current ? 'Текущий результат' : 'Предыдущий результат'} ·
                   {run.test_mode ? 'Тест 10 × 10 · ' : ''}
                   {run.comparison_mode ? (run.comparison_mode==='expert'?'Экспертная · ':'Стандартная · ') : ''}
                   {run.stats.total || 0} требований · {run.confirmed} решений инженера
@@ -474,12 +475,12 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               Тест 10 ТУ × 10 ЗнП · только чтение · основная проверка не изменена
             </span>}
             {!detail.run.is_current && !detail.run.test_mode && <div className="pilot-history-notice">
-              <span className="workspace-status queued">{detail.run.assessment_state === 'incomplete' ? 'Незавершённая сверка · диагностика' : 'Исторический результат · только чтение'}</span>
+              <span className="workspace-status queued">{detail.run.assessment_state === 'incomplete' ? 'Материалы для проверки · только чтение' : 'Исторический результат · только чтение'}</span>
               {pair?.current_run_id && <button className="secondary" type="button" onClick={() => setSearchParams({run:pair.current_run_id!})}>К актуальному результату</button>}
             </div>}
             {detail.run.is_current && !detail.run.test_mode && detail.run.assessment_state !== 'incomplete' && <span className="workspace-status completed">Актуальный результат</span>}
           </div>
-          {detail.run.assessment_state === 'incomplete' && <p role="alert" className="workspace-analysis-note">Автоматическая проверка не завершена. Ниже промежуточные данные, а не итог соответствия. Официальные результаты и решения инженера не заменены.</p>}
+          {detail.run.assessment_state === 'incomplete' && <p className="workspace-analysis-note"><strong>Материалы для инженерной проверки.</strong> Найденные цитаты и автоматические оценки сохранены. Часть проверок требует уточнения; этот запуск доступен для просмотра, но не заменяет официальные результаты и решения инженера.</p>}
           <section className="pilot-overview panel" aria-label="Итог по требованиям">
             <div className="pilot-overview-head">
               <div><h3>Результаты сверки</h3><p className="muted">Найденные цитаты, автоматическая оценка и решение инженера — отдельные этапы.</p></div>
@@ -489,12 +490,12 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
               <button type="button" onClick={()=>showStatus('substantiated')}><strong>{summary.substantiated}/{summary.total}</strong><span>Соответствие обосновано автоматически</span><small>Оценка ИИ и алгоритма</small></button>
               <button type="button" onClick={()=>showStatus('human_decided')}><strong>{summary.decided}/{summary.total}</strong><span>Решены инженером</span><small>Подтверждено: {decided.filter(i=>i.status==='fulfilled').length} · Несоответствие: {decided.filter(i=>i.status==='missing').length}</small></button>
             </div>
-            <h4 className="pilot-stage-heading">Распределение автоматических оценок</h4>
+            <h4 className="pilot-stage-heading">Результаты и вопросы для инженера</h4>
             <div className="pilot-metrics">
-              {assessmentOutcomes.map(value=><button key={value} type="button" className={'assessment-'+value} onClick={()=>showStatus(value)}><strong>{count(value)}</strong><span>{assessmentLabels[value]}</span><small className="pilot-metric-action">Открыть требования →</small></button>)}
+              {reviewOutcomes.map(value=><button key={value} type="button" className={'assessment-'+value} onClick={()=>showStatus(value)}><strong>{count(value)}</strong><span>{reviewLabels[value]}</span><small className="pilot-metric-action">Открыть требования →</small></button>)}
             </div>
-            <div className="pilot-progress" aria-label="Распределение оценок ИИ">
-              {assessmentOutcomes.map(value=><span key={value} className={'assessment-'+value} style={{width:items.length?100*count(value)/items.length+'%':'0%'}}/>)}
+            <div className="pilot-progress" aria-label="Распределение результатов для рассмотрения">
+              {reviewOutcomes.map(value=><span key={value} className={'assessment-'+value} style={{width:items.length?100*count(value)/items.length+'%':'0%'}}/>)}
             </div>
             {obligations.length > 0 && <details className="workspace-evidence-details"><summary>Подробная статистика отдельных условий</summary><div className="pilot-layer-metrics">
               <div><strong>{localCovered}/{obligations.length} · {percent(localCovered,obligations.length)}</strong><span>Условия, подтверждённые моделью и алгоритмом</span><small>Отдельные условия, не целые требования. Итог также зависит от полноты источников и проверки противоречий.</small></div>
@@ -513,8 +514,8 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             })()}
             {pair && detail.result.trace_info && <UnresolvedSources key={detail.run.id} trace={detail.result.trace_info} tuId={pair.tu_document_id} znpId={pair.znp_document_id}/>}
             <div className="pilot-next">
-              <div><strong>{pending.length ? (detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Требования без окончательного решения') : 'Решения по требованиям сохранены'}</strong>
-                <p>{pending.length ? 'Требуют проверки: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Проверяйте только требования с нерешёнными вопросами или противоречиями.' : 'Этот запуск доступен только для чтения.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
+              <div><strong>{pending.length ? (detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Следующий шаг: проверить требования' : 'Следующий шаг: проверить найденные положения') : 'Решения по требованиям сохранены'}</strong>
+                <p>{pending.length ? 'Требуют проверки: '+pending.length+' из '+items.length+'. '+(detail.run.is_current && detail.run.assessment_state !== 'incomplete' && !approved && !detail.run.test_mode ? 'Проверяйте только требования с нерешёнными вопросами или противоречиями.' : 'Сравните исходные цитаты. В этом запуске решения доступны только для просмотра.') : 'Откройте отчёт проекта для итогового рассмотрения.'}</p>
               </div>
               {pending.length ? <button type="button" onClick={() => focusRequirement(reviewQueue[0].requirement.id)}>Перейти к проверке</button> : <Link className="workspace-link" to={`/projects/${projectId}/report`}>Открыть отчёт</Link>}
             </div>
@@ -784,7 +785,7 @@ export function ComparisonReviewPage({projectId, approved}: {projectId: string; 
             <select value={status} aria-label="Фильтр статусов"
               onChange={e => setStatus(e.target.value as typeof status)}>
               <option value="all">Все требования</option>
-              {assessmentOutcomes.map(value=><option key={value} value={value}>{assessmentLabels[value]}</option>)}
+              {reviewOutcomes.map(value=><option key={value} value={value}>{reviewLabels[value]}</option>)}
               <option value="with_quotes">Есть пары цитат ТУ и ЗнП</option>
               <option value="human_decided">Решены инженером</option>
             </select>

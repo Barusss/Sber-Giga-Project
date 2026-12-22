@@ -1,5 +1,5 @@
 import type {RequirementCheckItem as Item} from '../api/client'
-import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentLabels,assessmentReason,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
+import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentReason,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceCompare} from './SourceViewer'
@@ -54,8 +54,8 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено автоматически</small>}
     </div>
     <p className="outcome-requirement"><SourceText target={tuTarget}>{compact(item.requirement.text,180)}</SourceText></p>
-    {p.human&&<p>Предварительная оценка ИИ: {assessmentLabels[p.outcome]}</p>}
-    <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Почему:'}</b> {p.reason}</p>
+    {p.human&&<p>Предварительная оценка ИИ: {p.assessmentLabel}</p>}
+    <p className="outcome-reason"><b>{p.tone==='ok'?'Итог:':'Что проверить:'}</b> {p.reason}</p>
     {!p.human&&p.tone!=='ok'&&p.reasons.filter(r=>r!==p.reason).length>0&&<ul>{p.reasons.filter(r=>r!==p.reason).map(r=><li key={r}>{r}</li>)}</ul>}
     {primary&&<p className="muted">{primary.relation==='conflicts'?'Цитата возможного противоречия':selectedIds.has(primary.link_id||'')?'Цитата, выбранная для проверки условий':'Дополнительная связь (не выбрана для условий)'}</p>}
     {primary&&<div className="outcome-pair outcome-preview">
@@ -105,7 +105,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
       <ManualCandidates item={item} znpId={znpId}/>
       <details className="outcome-more"><summary>Сохранённое пояснение автоматической проверки</summary><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p></details>
-      {p.incomplete&&<p>Проверка имеет ограничения; нельзя считать весь документ проверенным.</p>}
+      {p.incomplete&&<p>Проверьте оставшиеся условия по оригиналам документов. Автоматическое подтверждение этих условий не получено.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}
       <h4>Решение инженера</h4>
       <p>{item.is_confirmed_by_human?item.status==='fulfilled'?'Подтверждено':item.status==='missing'?'Зафиксировано несоответствие':'Оставлено на уточнение':'Ожидается'}{item.human_comment&&' · '+item.human_comment}</p>

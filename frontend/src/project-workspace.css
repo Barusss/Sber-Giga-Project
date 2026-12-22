@@ -714,3 +714,11 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .pilot-stage-metrics button small {color:#587080;line-height:1.45;font-weight:400;}
 .pilot-stage-heading {margin:4px 0 0;font-size:14px;}
 @media(max-width:720px){.pilot-stage-metrics {grid-template-columns:1fr;}}
+
+/* Review categories are deliberately distinct from an automatic confirmation. */
+.pilot-progress span.assessment-related { background:#7e9ba8; }
+.workspace-status.assessment-related { color:#3e6170; background:#edf3f5; }
+.pilot-metrics button.assessment-related { border-left:3px solid #7e9ba8; }
+.pilot-progress span.assessment-possible_conflict { background:#cb934a; }
+.workspace-status.assessment-possible_conflict { color:#80551e; background:#fbf4e8; }
+.pilot-metrics button.assessment-possible_conflict { border-left:3px solid #cb934a; }

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {hasSavedQuotePair,reviewSummary,orderedEvidence,requirementProblem,reviewNotes} from '../src/components/requirementProblem.ts'
+import {hasSavedQuotePair,reviewSummary,orderedEvidence,requirementProblem,reviewNotes,reviewOutcome,hasUnfinishedChecks,needsEngineerDecision} from '../src/components/requirementProblem.ts'
 
 const match=(id,extra={})=>({link_id:id,atom_id:id,clause_number:id,relation:'supports',quote:'ЗнП '+id,tu_quote:'ТУ '+id,...extra})
 const item=(extra={})=>({id:'r',status:'needs_review',is_confirmed_by_human:false,assessment:{outcome:'incomplete',reasons:[]},validation_details:{},...extra})
@@ -39,4 +39,39 @@ test('missing selected ID does not add evidence; concrete diagnostics remain vis
   assert.ok(reviewNotes(row).includes('ТУ 150 кВт, ЗнП 200 кВт'))
   assert.match(requirementProblem(row).reason,/исходных фрагментов/)
   assert.equal(requirementProblem(row).evidence,undefined)
+})
+
+
+test('found source pair remains a review lead even if no evidence accepted',()=>{
+  const row=item({assessment:{outcome:'no_evidence',reasons:['no_grounded_evidence','object_mismatch']},
+    validation_details:{matches:[match('fuel')],obligation_coverage:[{checked:true,status:'needs_review',model_covered:true,model_object_consistent:true,evidence_ids:['fuel'],blocking_reasons:['object_mismatch']}]}})
+  const before=JSON.stringify(row)
+  assert.equal(reviewOutcome(row),'related')
+  assert.equal(requirementProblem(row).title,'Найдены связанные положения')
+  assert.ok(needsEngineerDecision(row))
+  assert.equal(reviewSummary([row]).substantiated,0)
+  assert.equal(JSON.stringify(row),before)
+  assert.ok(!reviewNotes(row).some(note=>note.includes('не найдено достаточных доказательств')))
+})
+test('completed ambiguous audit is an engineering question, not a failed run',()=>{
+  const row=item({assessment:{outcome:'incomplete',reasons:['possible_conflict']},validation_details:{
+    matches:[match('e')],obligation_coverage:[{checked:true,status:'fulfilled',evidence_ids:['e']}],
+    contradiction_audit:{complete:false,uncertain_atom_ids:['a'],unreviewed_count:0}}})
+  assert.equal(reviewOutcome(row),'possible_conflict')
+  assert.equal(requirementProblem(row).incomplete,false)
+  assert.ok(needsEngineerDecision(row))
+  assert.ok(!reviewNotes(row).some(note=>note.includes('не завершён')))
+})
+test('real unfinished targeted work is distinguished from a possible conflict',()=>{
+  const row=item({assessment:{outcome:'incomplete',reasons:['possible_conflict']},validation_details:{
+    matches:[match('e')],targeted_diagnostics:{pairs:[{status:'failed'}]},
+    contradiction_audit:{complete:false,uncertain_atom_ids:['a'],unreviewed_count:0}}})
+  assert.equal(hasUnfinishedChecks(row),true)
+  assert.equal(reviewOutcome(row),'incomplete')
+  assert.equal(requirementProblem(row).incomplete,true)
+})
+test('no saved quote pair is not presented as a discovered match',()=>{
+  const row=item({assessment:{outcome:'no_evidence',reasons:['no_grounded_evidence']},validation_details:{manual_candidates:[{text:'search hit'}]}})
+  assert.equal(reviewOutcome(row),'no_evidence')
+  assert.equal(requirementProblem(row).title,'Нужно найти подтверждение')
 })
