@@ -101,7 +101,6 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
   const prioritized = matches.filter(m => m.relation === 'conflicts' || selectedIds.has(m.link_id || ''))
   const primary = prioritized.length ? prioritized : problem.evidence ? [problem.evidence] : []
   const remaining = matches.filter(m => !primary.includes(m))
-  const hasSourceBlock = d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete
   const rawTitle = item.requirement.text.replace(/\s+/g,' ').trim()
   const isTableRow = /^\d+\s*\|/.test(rawTitle)
   const title = isTableRow ? rawTitle.replace(/^\d+\s*\|\s*/,'').replace(/\s*\|\s*/g,' · ') : rawTitle
@@ -114,7 +113,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       <div className="pilot-requirement-title">
         <strong>{caption}{section && <span className="pilot-section-label"> · {section}</span>}</strong>
         <span className="pilot-title-text">{title}</span>
-        {problem.tone!=='ok'&&<span className={'outcome-inline '+problem.tone}><strong>{problem.title}:</strong> {problem.reason}</span>}
+        {problem.tone!=='ok'&&<span className={'outcome-inline '+problem.tone}>{problem.reason}</span>}
       </div>
       <div className="pilot-requirement-meta">
         <span className={'workspace-status '+(problem.human?item.status:'assessment-'+problem.outcome)}>{problem.title}</span>
@@ -147,11 +146,12 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           </details>
         </> : <>
           <strong>{pending ? 'Что нужно проверить инженеру' : 'Автоматический результат'}</strong>
+          {hasSavedQuotePair(item)&&<p>Пары исходных цитат найдены. Проверьте их смысл и применимость по оригиналам.</p>}
+
           {allCovered && pending && <p>Модель и алгоритм подтвердили отдельные условия. Итог по всему требованию ещё не установлен.</p>}
           <p>{problem.reason}</p>
-          {problem.reasons.length > 1 && <ul>{problem.reasons.map(reason=><li key={reason}>{reason}</li>)}</ul>}
-          {item.reasoning && <p className="muted">{item.reasoning}</p>}
-          {hasSourceBlock && <p>Не подтверждены связанные исходные фрагменты или происхождение доказательств.</p>}
+          {pending && problem.reasons.filter(r=>r!==problem.reason).length>0 && <ul>{problem.reasons.filter(r=>r!==problem.reason).map(reason=><li key={reason}>{reason}</li>)}</ul>}
+          {item.reasoning && <details className="workspace-evidence-details"><summary>Сохранённое пояснение автоматической проверки</summary><p>{item.reasoning}</p></details>}
           {item.is_confirmed_by_human && item.human_comment && <p>Комментарий инженера: {item.human_comment}</p>}
         </>}
         {editable && <a className="workspace-link pilot-decision-jump" href={'#decision-'+item.requirement.id} onClick={event => {event.preventDefault();document.getElementById('decision-'+item.requirement.id)?.scrollIntoView({block:'start',behavior:'smooth'})}}>Перейти к решению ↓</a>}
@@ -165,17 +165,17 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       </section>
       {conditions.length > 0 && <section>
         <h4>2. Проверка доказательств — {local} из {conditions.length} условий</h4>
-        <p className="muted">Подтверждённые условия не нужно проверять с нуля. Разберите неподтверждённые условия и ограничения итоговой сверки.</p>
+        <p className="muted">Проверьте выбранные цитаты, особенно спорные условия и ограничения итоговой сверки.</p>
         {conditions.map(condition => <div className="pilot-condition" key={condition.obligation_id}>
           <div className="pilot-line"><span className={'workspace-status '+(conditionConfirmed(condition) ? 'fulfilled' : 'needs_review')}>{conditionLabel(condition)}</span>
             <small>{condition.evidence_ids?.length || 0} доказательств</small></div>
           <p><SourceText target={{...tuTarget,quote:condition.text}}/></p>
-          {condition.reasoning && <details className="workspace-evidence-details"><summary>Обоснование проверки</summary><p>{condition.reasoning}</p></details>}
+          {condition.reasoning && <details className="workspace-evidence-details" open={!conditionConfirmed(condition)}><summary>Пояснение модели к условию</summary><p>{condition.reasoning}</p></details>}
           {typeof condition.model_covered === 'boolean' && <small>Модель: {condition.model_covered && condition.model_object_consistent ? 'нашла подтверждение условия' : 'не подтвердила условие или совпадение объекта'}.</small>}
           {!!condition.blocking_reasons?.length && <ul>{Array.from(new Set(condition.blocking_reasons.map(assessmentReason))).map(reason=><li key={reason}>{reason}</li>)}</ul>}
           {!!condition.selected_blocking_warnings?.length && <p className="pilot-caution">{condition.selected_blocking_warnings.map(w => sourceWarningLabel(w, matches.filter(m => condition.evidence_ids?.includes(m.link_id || '')))).join(' · ')}</p>}
           {!!condition.obligation_param_check?.mismatches?.length && <p className="pilot-caution">{condition.obligation_param_check.mismatches.join('; ')}</p>}
-          {condition.scope_resolved_by_model && <small>Применимость условия проверена по контексту.</small>}
+          {condition.scope_resolved_by_model && <small>Модель считает применимость условия установленной по контексту.</small>}
           {condition.obligation_scope_uncertain && !condition.selected_blocking_warnings?.length && <p className="pilot-caution">Недостаточно проверенных исходных данных об области действия условия.</p>}
           {!!condition.evidence_ids?.length && <details className="workspace-evidence-details">
             <summary>Цитаты к этому условию</summary>

@@ -65,6 +65,8 @@ const reasons:Record<string,string> = {
   technical_action_target_mismatch:'Проверьте назначение технического мероприятия.',
 }
 export function assessmentReason(code:string):string {
+  if(code==='parameter:mismatch') return 'Обнаружено расхождение параметров — сравните значения и единицы в оригиналах.'
+  if(code==='parameter:missing') return 'В выбранных цитатах недостаточно данных о требуемом параметре.'
   if(code.startsWith('parameter:')) return 'Уточните числовой параметр, единицу измерения или условия сравнения.'
   if(code.startsWith('missing_required_facet:')) return 'Не подтверждена одна из обязательных частей условия.'
   return reasons[code] || 'Уточните исходные данные и сохранённую диагностику.'
@@ -85,6 +87,32 @@ export function orderedEvidence(item:Item):Match[] {
   }
   return [...(item.validation_details?.matches || [])].sort((a,b)=>rank(a)-rank(b))
 }
+export function reviewNotes(item:Item):string[] {
+  const d=item.validation_details
+  const notes:string[]=[]
+  if(d?.source_coverage_incomplete || d?.tu_source_coverage_incomplete)
+    notes.push('Уточните полноту или происхождение связанных исходных фрагментов.')
+  if(d?.matching_pending_atom_ids?.length)
+    notes.push('Часть положений ЗнП ещё не проверена на соответствие.')
+  if(d?.condition_review_incomplete || d?.obligation_coverage?.some(c=>c.checked!==true))
+    notes.push('Проверка отдельных обязательных условий не завершена.')
+  if(d?.candidate_limit_reached)
+    notes.push('Достигнут лимит поиска кандидатов.')
+  if(d?.model_error)
+    notes.push('Один из этапов проверки завершился ошибкой модели.')
+  if(d?.contradiction_audit?.uncertain_atom_ids?.length)
+    notes.push('Аудит выявил возможные расхождения, которые требуют уточнения.')
+  if(d?.contradiction_audit?.complete===false)
+    notes.push('Аудит противоречий не завершён.')
+  for(const c of d?.obligation_coverage || []) {
+    if(!conditionConfirmed(c)) {
+      notes.push(...(c.obligation_param_check?.mismatches || []))
+      notes.push(...(c.blocking_reasons || []).map(assessmentReason))
+    }
+  }
+  notes.push(...(item.assessment?.reasons || []).map(assessmentReason))
+  return [...new Set(notes.filter(Boolean))]
+}
 export function requirementProblem(item:Item) {
   const d=item.validation_details
   const conditions=d?.obligation_coverage || []
@@ -94,16 +122,16 @@ export function requirementProblem(item:Item) {
   const outcome=assessmentOutcome(item)
   const human=humanDecided(item)
   const incomplete=outcome==='incomplete'
-  const codes=item.assessment?.reasons || []
+  const notes=reviewNotes(item)
   const evidence:Match|undefined = matches.find(m=>m.quote?.trim())
   const reason = human ? item.human_comment || 'Окончательное решение сохранено.' :
     outcome==='substantiated' ? 'Все обязательные условия обоснованы автоматически. Это аналитический результат.' :
-    (codes.length ? assessmentReason(codes[0]) : assessmentReason('insufficient_diagnostics'))
+    (notes[0] || assessmentReason('insufficient_diagnostics'))
   const title = human ? (item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером') : assessmentLabels[outcome]
   const tone:'ok'|'warn'|'danger' = human ? (item.status==='fulfilled'?'ok':'danger') :
     outcome==='substantiated'?'ok':outcome==='contradiction'?'danger':'warn'
   return {title,reason:compact(reason),tone,evidence,conditions,gaps,conflicts,incomplete,human,outcome,
-    reasons: Array.from(new Set(codes.map(assessmentReason)))}
+    reasons: notes}
 }
 
 export function requirementPriority(item:Item) {
