@@ -130,6 +130,7 @@ export type RequirementCheckItem = {
     tu_source_coverage_incomplete?: boolean
     local_obligations_covered?: boolean
     candidate_limit_reached?: boolean
+    targeted_incomplete?: boolean
     model_error?: string|null
     model_status?: string; model_reasoning?: string; items?: Array<{
     item_id: number; text: string; status: string

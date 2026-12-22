@@ -51,14 +51,19 @@ def classify_assessment(item, *, run_incomplete=False):
     suspected = bool(audit.get("uncertain_atom_ids")) or any(
         m.get("proposed_relation") == "conflicts" and m.get("relation") != "conflicts"
         for m in matches)
-    incomplete = (run_incomplete or not auto or bool(d.get("model_error"))
+    # Modern snapshots have local stage diagnostics. An unrelated unfinished
+    # request or ordinary retrieval pagination must not hide verified evidence.
+    local_diagnostics = ("matching_pending_atom_ids" in d and "targeted_diagnostics" in d
+                         and "contradiction_audit" in d and "obligation_coverage" in d)
+    incomplete = ((run_incomplete and not local_diagnostics) or not auto or bool(d.get("model_error"))
                   or bool(d.get("matching_pending_atom_ids"))
                   or bool(d.get("condition_review_incomplete"))
-                  or (auto != "fulfilled" and not selected and bool(d.get("candidate_limit_reached")))
                   or bool(d.get("source_coverage_incomplete") or d.get("tu_source_coverage_incomplete"))
-                  or bool(d.get("partial_result") or d.get("comparison_partial_result"))
-                  or (auto != "fulfilled" and (bool(targeted.get("unchecked_candidates")) or any(
-                      p.get("status") in {"failed", "invalid_response", "deferred"} for p in targeted.get("pairs", []))))
+                  or bool(d.get("partial_result"))
+                  or (not local_diagnostics and bool(d.get("comparison_partial_result")))
+                  or (auto != "fulfilled" and (bool(d.get("targeted_incomplete"))
+                      or bool(targeted.get("skip_reason")) or bool(targeted.get("unchecked_candidates")) or any(
+                      p.get("status") in {"failed", "invalid_response", "deferred", "budget_deferred", "pending"} for p in targeted.get("pairs", []))))
                   or audit.get("complete") is False
                   or any(c.get("checked") is not True for c in conditions))
     # Do not call a failed/missing execution a clean search. A legacy record

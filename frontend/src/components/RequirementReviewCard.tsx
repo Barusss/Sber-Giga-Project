@@ -235,7 +235,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
         {!!item.requirement.warnings?.length && <p>{item.requirement.warnings.map(warningLabel).join(' · ')}</p>}
         <p>Основной поиск: {d?.primary_candidate_evaluations ?? 'нет данных'} проверок кандидатов. Дополнительный поиск: {d?.targeted_diagnostics?.checked ? 'выполнен' : 'нет завершённой проверки'}.</p>
         {d?.targeted_diagnostics?.skip_reason && <p>Причина: {reasonLabel(d.targeted_diagnostics.skip_reason)}</p>}
-        {d?.candidate_limit_reached && <p>Достигнут лимит поиска кандидатов.</p>}
+        {(d?.targeted_incomplete || d?.targeted_diagnostics?.skip_reason || Boolean(d?.targeted_diagnostics?.unchecked_candidates)) && <p>Дополнительный поиск по этому требованию не завершён.</p>}
         {d?.model_error && <p>{d.model_error}</p>}
         {d?.contradiction_audit && <p>Контроль противоречий: {d.contradiction_audit.skipped_uncovered ? 'не запускался: условия ещё не подтверждены' :
           d.contradiction_audit.complete ? 'завершён' : 'не завершён'}. Кандидатов проверено: {d.contradiction_audit.candidates_checked}; противоречий: {d.contradiction_audit.confirmed.length}; неоднозначных: {d.contradiction_audit.uncertain_atom_ids.length}; не проверено: {d.contradiction_audit.unreviewed_count ?? 'нет данных'}.</p>}

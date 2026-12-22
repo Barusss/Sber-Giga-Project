@@ -74,3 +74,24 @@ def test_metrics_need_independent_labels_and_evidence():
     assert right["task_success"] == 1
     assert right["false_confirmation_rate"] == 0
     assert assisted_review_metrics(r, {"missing": {"outcome": "no_evidence"}})["task_success"] is None
+
+
+def test_unrelated_partial_run_does_not_hide_locally_complete_requirements():
+    good = item()
+    bad = item("needs_review", checked=False)
+    empty = item("needs_review", status="uncovered", model_covered=False, evidence_ids=[])
+    for row in (good, bad, empty):
+        row["validation_details"].update(matching_pending_atom_ids=[], targeted_diagnostics={},
+                                         comparison_partial_result={"targeted_unreviewed": 1},
+                                         candidate_limit_reached=True)
+    bad["validation_details"]["targeted_incomplete"] = True
+    result = with_assessments({"checked_requirements": [good, bad, empty],
+                               "trace_info": {"assessment_state": "incomplete"}})
+    assert [r["assessment"]["outcome"] for r in result["checked_requirements"]] == [
+        "substantiated", "incomplete", "no_evidence"]
+
+
+def test_actual_failed_targeted_is_local_incomplete():
+    row = item("needs_review", status="uncovered", model_covered=False, evidence_ids=[])
+    row["validation_details"]["targeted_diagnostics"] = {"pairs": [{"status": "budget_deferred"}]}
+    assert classify_assessment(row)["outcome"] == "incomplete"

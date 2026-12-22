@@ -937,8 +937,8 @@ export function RequirementsPage() {
                         <p>{match.param_check.mismatches.join('; ')}</p> : null}
                     </div>
                   ))}
-                  {item.validation_details.candidate_limit_reached &&
-                    <p>Поисковый лимит достигнут, результат требует ручной проверки.</p>}
+                  {(item.validation_details.targeted_incomplete || item.validation_details.targeted_diagnostics?.skip_reason || Boolean(item.validation_details.targeted_diagnostics?.unchecked_candidates)) &&
+                    <p>Дополнительный поиск по этому требованию не завершён.</p>}
                 </details>
               )}
               {item.validation_details?.items?.map(element => (
