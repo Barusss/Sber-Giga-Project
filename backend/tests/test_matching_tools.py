@@ -407,3 +407,27 @@ def test_textual_tool_markup_in_first_response_is_not_executed(packet):
         run_tool_round(packet, Model(), context_bytes=512000, trace=trace)
     assert trace["requested_tool_calls"] == 0
     assert trace["tool_reports"] == []
+
+
+def test_numeric_tool_output_is_stable_across_python_hash_seeds():
+    import os
+    import subprocess
+    import sys
+
+    script = """
+import json
+from app.requirements.tools import tool_verify_engineering_params
+result = tool_verify_engineering_params(
+    "Напряжение 10 кВ, 35 кВ, 110 кВ; мощность 20 МВт и 30 МВт; I категория, II категория.",
+    "Напряжение 6 кВ, 20 кВ; мощность 40 МВт и 50 МВт; III категория.",
+)
+print(json.dumps(result, ensure_ascii=False, sort_keys=True))
+"""
+    outputs = [subprocess.check_output(
+        [sys.executable, "-c", script],
+        env={**os.environ, "PYTHONHASHSEED": str(seed)},
+    ) for seed in (1, 2, 3)]
+    assert outputs[0] == outputs[1] == outputs[2]
+    result = json.loads(outputs[0])
+    assert len(result["extracted"]["tu"]["voltage"]) == 3
+    assert result["comparison_status"] != "match"

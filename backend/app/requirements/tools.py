@@ -1961,6 +1961,11 @@ def _compare_scoped_scalars(required, stated, families):
     return results
 
 
+def _stable_set_repr(values: set) -> str:
+    """Preserve set notation while making model-visible diagnostics stable."""
+    return "{" + ", ".join(sorted(map(repr, values))) + "}" if values else "set()"
+
+
 def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any]:
     """Сверяет числовые, единичные и нормативные параметры между ТУ и ЗнП."""
     znp_text = _project_equipment_rows(tu_text, znp_text)
@@ -2070,14 +2075,14 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if converted == "match":
             scoped_families.update({"active_power", "apparent_power"})
         else:
-            mismatches.append(f"Несовпадение мощности: ТУ={tu_power}, ЗнП={znp_power}")
+            mismatches.append(f"Несовпадение мощности: ТУ={_stable_set_repr(tu_power)}, ЗнП={_stable_set_repr(znp_power)}")
             power_range = any(r["unit"] in {"квт", "мвт", "ква", "мва"} for r in tu_ranges)
             mismatch_types.append("range_scope_unknown" if power_range else
                                   "object_scope_unknown" if converted == "unknown" else "mismatch")
             if converted == "mismatch":
                 scoped_families.update({"active_power", "apparent_power"})
     elif tu_power and not znp_power:
-        mismatches.append(f"В ЗнП не указано значение мощности из ТУ ({tu_power})")
+        mismatches.append(f"В ЗнП не указано значение мощности из ТУ ({_stable_set_repr(tu_power)})")
         mismatch_types.append("missing")
 
     # 2. Класс напряжения: кВ регистронезависимо, а одиночная 'В' — только заглавная (не предлог 'в')
@@ -2086,7 +2091,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
     if compare_family({"voltage"}, tu_volt, znp_volt):
         pass
     elif tu_volt and not znp_volt:
-        mismatches.append(f"В ЗнП не указано значение напряжения из ТУ ({tu_volt})")
+        mismatches.append(f"В ЗнП не указано значение напряжения из ТУ ({_stable_set_repr(tu_volt)})")
         mismatch_types.append("missing")
     elif tu_volt and znp_volt and tu_volt != znp_volt:
         converted = _converted_rating_status(tu_quantities, znp_quantities,
@@ -2094,7 +2099,7 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         if converted == "match":
             scoped_families.add("voltage")
         else:
-            mismatches.append(f"Несовпадение напряжения: ТУ={tu_volt}, ЗнП={znp_volt}")
+            mismatches.append(f"Несовпадение напряжения: ТУ={_stable_set_repr(tu_volt)}, ЗнП={_stable_set_repr(znp_volt)}")
             mismatch_types.append("object_scope_unknown" if converted == "unknown" else "mismatch")
             if converted == "mismatch":
                 scoped_families.add("voltage")
@@ -2113,20 +2118,20 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
                 for c in re.findall(pattern, text, re.I)}
     tu_cat, znp_cat = categories(tu_text), categories(znp_text)
     if tu_cat and not znp_cat:
-        mismatches.append(f"В ЗнП не указана категория надёжности из ТУ ({tu_cat})")
+        mismatches.append(f"В ЗнП не указана категория надёжности из ТУ ({_stable_set_repr(tu_cat)})")
         mismatch_types.append("missing")
     elif tu_cat and znp_cat and tu_cat != znp_cat:
-        mismatches.append(f"Несовпадение категории надёжности: ТУ={tu_cat}, ЗнП={znp_cat}")
+        mismatches.append(f"Несовпадение категории надёжности: ТУ={_stable_set_repr(tu_cat)}, ЗнП={_stable_set_repr(znp_cat)}")
         mismatch_types.append("mismatch")
 
     # 4. Класс точности: значения берутся из окна после фразы, включая списки ТТ/ТН.
     tu_acc = _extract_accuracy_classes(tu_text)
     znp_acc = _extract_accuracy_classes(znp_text)
     if tu_acc and not znp_acc:
-        mismatches.append(f"В ЗнП не указан класс точности из ТУ ({tu_acc})")
+        mismatches.append(f"В ЗнП не указан класс точности из ТУ ({_stable_set_repr(tu_acc)})")
         mismatch_types.append("missing")
     elif tu_acc and znp_acc and tu_acc != znp_acc:
-        mismatches.append(f"Несовпадение класса точности: ТУ={tu_acc}, ЗнП={znp_acc}")
+        mismatches.append(f"Несовпадение класса точности: ТУ={_stable_set_repr(tu_acc)}, ЗнП={_stable_set_repr(znp_acc)}")
         mismatch_types.append("mismatch")
 
     # 5. Прочие сравнения с единицами (время, проценты, сопротивление, расход и т.п.).
@@ -2345,9 +2350,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
         "extracted": {
             "tu": {
                 "protection_codes": sorted(tu_ip),
-                "power": list(tu_power),
-                "voltage": list(tu_volt),
-                "category": list(tu_cat),
+                "power": sorted(tu_power),
+                "voltage": sorted(tu_volt),
+                "category": sorted(tu_cat),
                 "accuracy": sorted(tu_acc),
                 "constraints": [
                     _public_constraint(item) for item in tu_constraints
@@ -2360,9 +2365,9 @@ def tool_verify_engineering_params(tu_text: str, znp_text: str) -> dict[str, Any
             },
             "znp": {
                 "protection_codes": sorted(znp_ip),
-                "power": list(znp_power),
-                "voltage": list(znp_volt),
-                "category": list(znp_cat),
+                "power": sorted(znp_power),
+                "voltage": sorted(znp_volt),
+                "category": sorted(znp_cat),
                 "accuracy": sorted(znp_acc),
                 "constraints": [
                     _public_constraint(item) for item in znp_constraints
