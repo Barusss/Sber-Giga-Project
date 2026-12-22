@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {hasSavedQuotePair,reviewSummary,orderedEvidence,requirementProblem,reviewNotes,reviewOutcome,hasUnfinishedChecks,needsEngineerDecision} from '../src/components/requirementProblem.ts'
+import {hasSavedQuotePair,reviewSummary,orderedEvidence,requirementProblem,reviewNotes,reviewOutcome,hasUnfinishedChecks,needsEngineerDecision,manualCandidateSummary} from '../src/components/requirementProblem.ts'
 
 const match=(id,extra={})=>({link_id:id,atom_id:id,clause_number:id,relation:'supports',quote:'ЗнП '+id,tu_quote:'ТУ '+id,...extra})
 const item=(extra={})=>({id:'r',status:'needs_review',is_confirmed_by_human:false,assessment:{outcome:'incomplete',reasons:[]},validation_details:{},...extra})
@@ -70,8 +70,22 @@ test('real unfinished targeted work is distinguished from a possible conflict',(
   assert.equal(reviewOutcome(row),'incomplete')
   assert.equal(requirementProblem(row).incomplete,true)
 })
-test('no saved quote pair is not presented as a discovered match',()=>{
-  const row=item({assessment:{outcome:'no_evidence',reasons:['no_grounded_evidence']},validation_details:{manual_candidates:[{text:'search hit'}]}})
+test('a search candidate is visible but is not accepted evidence',()=>{
+  const row=item({assessment:{outcome:'no_evidence',reasons:['no_grounded_evidence']},validation_details:{manual_candidates:[{atom_id:'a',text:'search hit'}],manual_candidates_total:28}})
+  const before=JSON.stringify(row)
+  assert.equal(reviewOutcome(row),'candidates')
+  assert.equal(requirementProblem(row).title,'Найдены потенциально связанные положения')
+  assert.deepEqual(manualCandidateSummary(row),{shown:1,total:28})
+  assert.equal(hasSavedQuotePair(row),false)
+  assert.equal(requirementProblem(row).evidence,undefined)
+  assert.equal(reviewSummary([row]).substantiated,0)
+  assert.ok(needsEngineerDecision(row))
+  assert.equal(JSON.stringify(row),before)
+})
+
+
+test('no stored candidate text does not create a positive search result',()=>{
+  const row=item({assessment:{outcome:'no_evidence',reasons:['no_grounded_evidence']},validation_details:{manual_candidates:[{atom_id:'a',text:' '}],manual_candidates_total:28}})
   assert.equal(reviewOutcome(row),'no_evidence')
-  assert.equal(requirementProblem(row).title,'Нужно найти подтверждение')
+  assert.equal(manualCandidateSummary(row).shown,0)
 })

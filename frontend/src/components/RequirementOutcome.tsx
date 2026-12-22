@@ -1,5 +1,5 @@
 import type {RequirementCheckItem as Item} from '../api/client'
-import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentReason,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
+import {compact,conditionConfirmed,conditionLabel,requirementProblem,assessmentReason,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair,manualCandidateSummary} from './requirementProblem'
 import {warningLabel} from './RequirementReviewCard'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceCompare} from './SourceViewer'
@@ -46,11 +46,13 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
   const selectedIds=selectedEvidenceIds(item)
   const remaining=matches.filter(m=>m!==primary)
   const audit=d?.contradiction_audit
+  const candidateCount=manualCandidateSummary(item).shown
   return <article className={'outcome-card '+p.tone}>
     <div className="outcome-head">
       <span className="outcome-number">ТУ {item.requirement.clause_number}</span>
       <span className={'outcome-status '+p.tone}>{p.title}</span>
       {hasSavedQuotePair(item)&&<small>Есть пары цитат ТУ и ЗнП</small>}
+      {candidateCount>0&&<small>Кандидатов для проверки: {candidateCount}</small>}
       {p.conditions.length>0&&<small>{confirmed}/{p.conditions.length} условий подтверждено автоматически</small>}
     </div>
     <p className="outcome-requirement"><SourceText target={tuTarget}>{compact(item.requirement.text,180)}</SourceText></p>
@@ -64,6 +66,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
     </div>}
     {primary&&<SourceCompare tu={{documentId:tuId,fragmentId:primary.tu_fragment_id,quote:primary.tu_quote||''}}
       znp={{documentId:znpId,fragmentId:primary.fragment_id,quote:primary.quote}}/>}
+    {p.presentation==='candidates'&&<ManualCandidates item={item} tuId={tuId} znpId={znpId} initialOpen/>}
     <details className="pilot-report-entry outcome-more">
       <summary>Условия, исходные цитаты и решение {p.gaps.length>0?' · не подтверждено '+p.gaps.length:''}</summary>
       <h4>Полное требование ТУ</h4><p><SourceText target={tuTarget}/></p>
@@ -103,7 +106,7 @@ export function RequirementOutcome({item,tuPhysical,znpPhysical,tuId,znpId}:{ite
       {audit?.confirmed?.length&&!p.conflicts.length?<><h4>Возможные противоречия по результатам аудита</h4>
         {audit.confirmed.map((a,i)=><div key={a.atom_id+'-'+i}><blockquote>ЗнП {a.clause_number}: <SourceText target={{documentId:znpId,fragmentId:a.fragment_id,quote:a.quote}}/></blockquote><p>{a.reasoning}</p></div>)}</>:null}
       {!matches.length&&!d?.review_only_matches?.length&&!item.znp_quote&&!d?.items?.some(part=>part.evidence.length)&&<p className="muted">Сохранённых подтверждающих цитат нет. Это не доказывает отсутствие требования в документе.</p>}
-      <ManualCandidates item={item} znpId={znpId}/>
+      {p.presentation!=='candidates'&&<ManualCandidates item={item} tuId={tuId} znpId={znpId}/>}
       <details className="outcome-more"><summary>Сохранённое пояснение автоматической проверки</summary><p>{item.reasoning||'Подробное объяснение не сохранено.'}</p></details>
       {p.incomplete&&<p>Проверьте оставшиеся условия по оригиналам документов. Автоматическое подтверждение этих условий не получено.</p>}
       {item.historical_reasoning&&<details className="outcome-more"><summary>Исходное пояснение прежней проверки</summary><p>{item.historical_reasoning}</p></details>}

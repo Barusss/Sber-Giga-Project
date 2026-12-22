@@ -24,14 +24,23 @@ export function hasSavedQuotePair(item:Item) {
   const d=item.validation_details
   return [...(d?.matches || []),...(d?.review_only_matches || [])].some(hasQuotePair)
 }
+// These are lexical/semantic search suggestions, not validated evidence pairs.
+export function savedManualCandidates(item:Item) {
+  return (item.validation_details?.manual_candidates || []).filter(c=>c.text?.trim())
+}
+export function manualCandidateSummary(item:Item) {
+  const shown=savedManualCandidates(item).length
+  return {shown,total:Math.max(shown,item.validation_details?.manual_candidates_total ?? shown)}
+}
 // UI-only review categories. Do not change the stored assessment or approval policy.
-export type ReviewOutcome = AssessmentOutcome | 'related' | 'possible_conflict'
+export type ReviewOutcome = AssessmentOutcome | 'related' | 'possible_conflict' | 'candidates'
 export const reviewLabels:Record<ReviewOutcome,string> = {
   ...assessmentLabels,
   related:'Найдены связанные положения',
+  candidates:'Найдены потенциально связанные положения',
   possible_conflict:'Возможное расхождение — проверить',
 }
-export const reviewOutcomes:ReviewOutcome[] = ['substantiated','probable','partial','related','possible_conflict','contradiction','no_evidence','incomplete']
+export const reviewOutcomes:ReviewOutcome[] = ['substantiated','probable','partial','related','candidates','possible_conflict','contradiction','no_evidence','incomplete']
 export function hasUnfinishedChecks(item:Item) {
   const d=item.validation_details
   const target=d?.targeted_diagnostics
@@ -51,7 +60,10 @@ export function reviewOutcome(item:Item):ReviewOutcome {
       return 'possible_conflict'
     if(hasSavedQuotePair(item))return 'related'
   }
-  if(raw==='no_evidence' && hasSavedQuotePair(item))return 'related'
+  if(raw==='no_evidence') {
+    if(hasSavedQuotePair(item))return 'related'
+    if(savedManualCandidates(item).length)return 'candidates'
+  }
   return raw
 }
 export function reviewSummary(items:Item[]) {
@@ -142,7 +154,7 @@ export function reviewNotes(item:Item):string[] {
   }
   const presentation=reviewOutcome(item)
   for(const code of item.assessment?.reasons || []) {
-    if(code==='no_grounded_evidence' && presentation==='related')continue
+    if(code==='no_grounded_evidence' && (presentation==='related' || presentation==='candidates'))continue
     if(code==='analysis_incomplete' && presentation!=='incomplete')continue
     notes.push(assessmentReason(code))
   }
@@ -165,6 +177,7 @@ export function requirementProblem(item:Item) {
     presentation==='related' ? (conditions.some(c=>c.model_covered===true && c.model_object_consistent===true && c.evidence_ids?.some(id=>matches.some(m=>m.link_id===id && hasQuotePair(m))))
       ? 'Модель нашла соответствие. Сверьте выбранные цитаты, чтобы подтвердить его применимость.'
       : 'Цитаты из ТУ и ЗнП найдены. Проверьте, достаточно ли их для подтверждения требования.') :
+    presentation==='candidates' ? 'Поиск подобрал возможные положения ЗнП. Сравните их с ТУ: подтверждённых доказательств пока нет.' :
     presentation==='possible_conflict' ? 'Выделено возможное расхождение. Сравните исходные положения и примите решение.' :
     (notes[0] || assessmentReason('insufficient_diagnostics'))
   const title = human ? (item.status==='fulfilled'?'Подтверждено инженером':'Несоответствие зафиксировано инженером') : reviewLabels[presentation]
@@ -175,5 +188,5 @@ export function requirementProblem(item:Item) {
 }
 
 export function requirementPriority(item:Item) {
-  return ({contradiction:0, possible_conflict:1, related:2, partial:3, probable:4, incomplete:5, no_evidence:6, substantiated:7})[reviewOutcome(item)]
+  return ({contradiction:0, possible_conflict:1, related:2, partial:3, probable:4, candidates:5, incomplete:6, no_evidence:7, substantiated:8})[reviewOutcome(item)]
 }

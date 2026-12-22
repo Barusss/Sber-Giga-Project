@@ -1,6 +1,6 @@
 import type {RequirementCheckItem as Item, RequirementStatus as Status, SourceExcerpt} from '../api/client'
 import {AnalysisConfidence} from './AnalysisQuality'
-import {requirementProblem,conditionLabel,conditionConfirmed,assessmentReason,needsEngineerDecision,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair} from './requirementProblem'
+import {requirementProblem,conditionLabel,conditionConfirmed,assessmentReason,needsEngineerDecision,orderedEvidence,selectedEvidenceIds,hasSavedQuotePair,manualCandidateSummary} from './requirementProblem'
 import {reasonLabel} from './uiLabels'
 import {ManualCandidates} from './ManualCandidates'
 import {SourceText,SourceOpen,SourceCompare} from './SourceViewer'
@@ -107,6 +107,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
   const section = item.requirement.section_path?.split(' / ').at(-1)
   const caption = isTableRow ? 'ТУ · строка '+item.requirement.clause_number : 'ТУ · '+item.requirement.clause_number
   const pending = needsEngineerDecision(item)
+  const candidateCount=manualCandidateSummary(item).shown
   const allCovered = conditions.length > 0 && local === conditions.length
   return <article className={'panel pilot-requirement '+(expanded ? 'expanded' : '')} id={'req-'+item.requirement.id}>
     <button className="pilot-requirement-toggle" type="button" onClick={onToggle} aria-expanded={expanded}>
@@ -118,6 +119,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
       <div className="pilot-requirement-meta">
         <span className={'workspace-status '+(problem.human?item.status:'assessment-'+problem.presentation)}>{problem.title}</span>
         {hasSavedQuotePair(item)&&<small>Есть пары цитат ТУ и ЗнП</small>}
+        {pending&&candidateCount>0&&<small>Кандидатов для проверки: {candidateCount}</small>}
         {conditions.length > 0 && <small className={allCovered ? 'pilot-coverage-complete' : ''}>{local}/{conditions.length} условий подтверждено автоматически</small>}
         {problem.human ? <small>Решение сохранено</small> : <small>{pending?'Ожидает решения инженера':'Автоматическая оценка'}</small>}
       </div>
@@ -190,7 +192,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
         <h4>{conditions.length ? '3' : '2'}. Что найдено в ЗнП</h4>
         {primary.length ? primary.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} item={item} tuId={tuId} znpId={znpId} selected={selectedIds.has(match.link_id || '')} initialOpen={index === 0}/> ) :
           item.znp_quote ? <div><small>Ранее сохранённая цитата; связь с проверенными условиями не установлена.</small><blockquote><SourceText target={{documentId:znpId,fragmentId:item.znp_fragment_id||item.matched_clause?.fragment_id,sources:item.matched_clause?.sources,quote:item.znp_quote}}/></blockquote></div> :
-            <p className="muted">Проверенных доказательств нет. Это не доказательство отсутствия требования в ЗнП.</p>}
+            <p className="muted">Проверенных доказательств: 0. {candidateCount>0 ? `Подобрано положений для ручной проверки: ${candidateCount}.` : "Это не доказательство отсутствия требования в ЗнП."}</p>}
         {remaining.length > 0 && <details className="workspace-evidence-details">
           <summary>Другие найденные доказательства ({remaining.length})</summary>
           {remaining.map((match,index) => <MatchCard key={match.atom_id+'-'+index} match={match} item={item} tuId={tuId} znpId={znpId} selected={false}/>)}
@@ -213,7 +215,7 @@ export function RequirementReviewCard({item,tuId,znpId,expanded,onToggle,editabl
           <small>{m.review_reason==='structural_metadata_not_obligation'?'Автоматическая проверка предполагает служебный контекст.':'Автоматическая проверка сочла доказательства недостаточными.'}</small>
         </div>)}
       </section>}
-      <ManualCandidates item={item} znpId={znpId}/>
+      <ManualCandidates item={item} tuId={tuId} znpId={znpId} initialOpen={!hasSavedQuotePair(item)}/>
       <section className="workspace-engineer pilot-decision" id={'decision-'+item.requirement.id}>
         <h4>Решение инженера</h4>
         {editable ? <>

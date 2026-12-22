@@ -722,3 +722,8 @@ button.operation-dismiss:hover:not(:disabled) { background:#edf3f6; border:0; co
 .pilot-progress span.assessment-possible_conflict { background:#cb934a; }
 .workspace-status.assessment-possible_conflict { color:#80551e; background:#fbf4e8; }
 .pilot-metrics button.assessment-possible_conflict { border-left:3px solid #cb934a; }
+
+/* Search suggestions are not accepted evidence. */
+.pilot-progress span.assessment-candidates { background:#a3b8c2; }
+.workspace-status.assessment-candidates { color:#405c6a; background:#edf3f5; }
+.pilot-metrics button.assessment-candidates { border-left:3px solid #a3b8c2; }
