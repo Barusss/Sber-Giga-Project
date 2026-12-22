@@ -500,6 +500,80 @@ def _split_native_numbered_blocks(page, native):
 _FLOW_MARKER = re.compile(r"(?:[-—–•●▪◦]|\d{1,3}(?:\.\d{1,3})*[.)]|[а-яa-z][.)])\s+", re.I)
 
 
+def _join_native_numbered_continuations(page, native, furniture):
+    """Join proven same-paragraph PDF lines before inferring headings.
+
+    Only plain, single-column text with continuous geometry and matching font
+    is eligible. Keep explicit list boundaries, separate paragraphs, page
+    furniture and structural uncertainty intact.
+    """
+    if page.get_images() or any(not _margin_rule(d, page) for d in page.get_drawings()):
+        return native
+
+    styles = {}
+    for block in page.get_text("dict", sort=True)["blocks"]:
+        if block.get("type") != 0:
+            continue
+        spans = [span for line in block["lines"] for span in line["spans"] if span["text"].strip()]
+        style = {(span["font"], round(span["size"], 2), span["flags"]) for span in spans}
+        if len(style) == 1:
+            styles[tuple(round(float(x), 2) for x in block["bbox"])] = next(iter(style))
+
+    boxes = [box for _, box in native]
+    words = page.get_text("words")
+
+    def wrapped_at_margin(previous, current, style):
+        # A capitalized continuation is less certain. Require evidence that
+        # its first word would not fit on the preceding line in this column.
+        aligned = [b[2] for b in boxes if abs(b[0] - previous[0]) <= 4
+                   and styles.get(tuple(b)) == style]
+        if len(aligned) < 3:
+            return False
+        right = max(aligned)
+        first = min((w for w in words if current[0] - .1 <= w[0] <= current[2]
+                     and current[1] - .1 <= w[1] <= current[3]
+                     and w[3] <= current[3] + .1),
+                    key=lambda w: (w[1], w[0]), default=None)
+        return bool(first and previous[2] < right
+                    and previous[2] + first[2] - first[0] > right + 1)
+
+    def isolated(box):
+        return not any(other is not box and min(box[3], other[3]) >
+                       max(box[1], other[1]) + 1 for other in boxes)
+
+    result = []
+    previous_box = None
+    for text, box in native:
+        if result and previous_box is not None:
+            prefix, bounds = result[-1]
+            gap = box[1] - previous_box[3]
+            height = min(previous_box[3] - previous_box[1], box[3] - box[1])
+            style = styles.get(tuple(previous_box))
+            # A bare number followed by units may be the continuation of
+            # a threshold. Only explicit list markers prove a new item.
+            continued = (
+                _NUMBERED_LINE.match(prefix) and _FLOW_MARKER.match(prefix)
+                and not prefix.rstrip().endswith((".", ";", "!", "?", ":"))
+                and text and (text[0].islower() or text[0].isdigit()
+                              or (style is not None and wrapped_at_margin(previous_box, box, style)))
+                and not _FLOW_MARKER.match(text)
+                and not furniture(prefix, bounds) and not furniture(text, box)
+                and style is not None and style == styles.get(tuple(box))
+                and abs(previous_box[0] - box[0]) <= 4
+                and 0 <= gap <= height * .8
+                and isolated(previous_box) and isolated(box)
+            )
+            if continued:
+                result[-1] = (prefix + "\n" + text,
+                              [min(bounds[0], box[0]), min(bounds[1], box[1]),
+                               max(bounds[2], box[2]), max(bounds[3], box[3])])
+                previous_box = box
+                continue
+        result.append((text, box))
+        previous_box = box
+    return result
+
+
 def _indented_native_flow(lines):
     """Prove common paragraph/list indentation using actual word positions.
 
@@ -683,6 +757,7 @@ def extract_blocks(data: bytes, extension: str) -> list[ExtractedBlock]:
                                 (re.sub(r"\d+", "#", text), round(box[1] / 2)) in footers))
 
                 native = list(_split_native_numbered_blocks(page, native))
+                native = _join_native_numbered_continuations(page, native, furniture)
                 body = [(text, box) for text, box in native if not furniture(text, box)]
                 boxes = sorted((box for _, box in body), key=lambda box: box[1])
                 drawings = [d["rect"] for d in page.get_drawings()
