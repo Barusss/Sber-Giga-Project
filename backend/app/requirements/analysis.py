@@ -1,5 +1,5 @@
 """Shared project comparison pipeline, independent of the HTTP entry point."""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Callable
 import logging
 import re
@@ -50,6 +50,7 @@ from app.requirements.extraction import (
     Clause,
     extract_clauses,
     is_service_clause,
+    _with_suffix,
 )
 from app.requirements.schemas import (
     requirement_stats,
@@ -399,6 +400,35 @@ def _clause_from_atom(atom) -> Clause:
     )
 
 
+def _disambiguate_tu_numbers(document_id, items, *, existing=()):
+    """Preserve distinct source occurrences when their persisted keys collide.
+
+    Keep the first occurrence and all non-colliding keys unchanged. Reserve
+    original keys before assigning suffixes so an existing label is not stolen.
+    Source atom IDs, text, offsets and warnings remain untouched.
+    """
+    def key(item):
+        return _requirement_key(document_id, item.clause_number, item.text)
+
+    used = {key(item) for item in existing}
+    reserved = used | {key(item) for item in items}
+    result = []
+    for item in items:
+        original = item
+        suffix = 2
+        if key(item) in used:
+            while True:
+                item = replace(original, clause_number=_with_suffix(
+                    original.clause_number, f"#{suffix}",
+                ))
+                if key(item) not in reserved and key(item) not in used:
+                    break
+                suffix += 1
+        used.add(key(item))
+        result.append(item)
+    return result
+
+
 def prepare_tu_sources(db: Session, document: Document):
     clauses = [clause for clause in _extract_clauses_from_doc(db, document)
                if not is_service_clause(clause.text)]
@@ -406,12 +436,15 @@ def prepare_tu_sources(db: Session, document: Document):
         Fragment.document_id == document.id
     ).order_by(Fragment.page, Fragment.position)).all()
     if not fragments:
-        return clauses, {}, None
+        return _disambiguate_tu_numbers(document.id, clauses), {}, None
     structural = atomize_document(document, fragments,
                                   merge_numbered_children=not requires_pdf_layout_review(document))
     if requires_pdf_layout_review(document) and structural:
+        structural = _disambiguate_tu_numbers(document.id, structural)
         clauses = [_clause_from_atom(atom) for atom in structural
                    if not is_service_clause(atom.text)]
+    else:
+        clauses = _disambiguate_tu_numbers(document.id, clauses)
     atoms, ledger = tu_clause_sources(document, fragments, clauses, structural)
     return clauses, atoms, ledger
 
@@ -808,23 +841,25 @@ def analyze_project_requirements(
     reviewed = {"tu": set(), "znp": set()}
     secondary_atoms = []
     recovered_znp = []
-    recovered_tu_count = 0
+    recovered_tu = []
     for candidate in candidates:
         role = roles.get(candidate.fragment_id, "uncertain")
         if role in ("technical", "metadata"):
             reviewed[candidate.side].add(candidate.fragment_id)
         if role == "technical":
             if candidate.side == "tu":
-                clause = _clause_from_atom(candidate.atom)
-                tu_raw.append(clause)
-                tu_atoms[(clause.clause_number, clause.text)] = candidate.atom
-                recovered_tu_count += 1
+                recovered_tu.append(candidate.atom)
             else:
                 recovered_znp.append(candidate.atom)
         elif candidate.side == "znp":
             # Even a model-classified metadata fragment stays in reverse
             # retrieval and independent contradiction search.
             secondary_atoms.append(candidate.atom)
+    for atom in _disambiguate_tu_numbers(tu_doc.id, recovered_tu, existing=tu_raw):
+        clause = _clause_from_atom(atom)
+        tu_raw.append(clause)
+        tu_atoms[(clause.clause_number, clause.text)] = atom
+    recovered_tu_count = len(recovered_tu)
     recovery_trace = {
         "enabled": config.requirements_source_recovery_enabled,
         "planned": len(recovery_plan),
