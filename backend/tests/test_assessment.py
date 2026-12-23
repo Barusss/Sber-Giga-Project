@@ -95,3 +95,33 @@ def test_actual_failed_targeted_is_local_incomplete():
     row = item("needs_review", status="uncovered", model_covered=False, evidence_ids=[])
     row["validation_details"]["targeted_diagnostics"] = {"pairs": [{"status": "budget_deferred"}]}
     assert classify_assessment(row)["outcome"] == "incomplete"
+
+
+def test_selected_partial_evidence_is_not_absence():
+    row = item("needs_review", status="needs_review", model_covered=False,
+               blocking_reasons=["model_rejected"])
+    row["validation_details"]["matches"][0]["relation"] = "partial"
+    assessment = classify_assessment(row)
+    assert assessment["outcome"] == "partial"
+    assert assessment["relevant_evidence_count"] == 1
+    assert assessment["covered_conditions"] == 0
+    assert row["automatic_status"] == "needs_review"
+
+
+@pytest.mark.parametrize("condition, link_change, outcome", [
+    ({"model_object_consistent": False}, {}, "no_evidence"),
+    ({"blocking_reasons": ["object_mismatch"]}, {}, "no_evidence"),
+    ({"evidence_ids": []}, {}, "no_evidence"),
+    ({"evidence_ids": ["unknown"]}, {}, "no_evidence"),
+    ({}, {"coverage_scope_consistent": False}, "no_evidence"),
+    ({}, {"proposed_relation": "conflicts"}, "incomplete"),
+    ({}, {"tu_fragment_id": None}, "no_evidence"),
+    ({"checked": False}, {}, "incomplete"),
+])
+def test_partial_evidence_does_not_override_invalid_or_unchecked_evidence(condition, link_change, outcome):
+    row = item("needs_review", **{"status": "needs_review", "model_covered": False,
+                                 "blocking_reasons": ["model_rejected"], **condition})
+    row["validation_details"]["matches"][0].update(relation="partial", **link_change)
+    assessment = classify_assessment(row)
+    assert assessment["outcome"] == outcome
+    assert assessment["covered_conditions"] == 0

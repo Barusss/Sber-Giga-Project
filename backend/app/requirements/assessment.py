@@ -30,11 +30,19 @@ def classify_assessment(item, *, run_incomplete=False):
     audit = d.get("contradiction_audit") or {}
     targeted = d.get("targeted_diagnostics") or {}
     valid_ids = {m["link_id"] for m in matches if _grounded(m)}
+    partial_ids = {m["link_id"] for m in matches if _grounded(m) and m["relation"] == "partial"}
     selected = {i for c in conditions
                 if c.get("checked") is True and (c.get("status") == "fulfilled" or
                     (c.get("model_covered") is True and c.get("model_object_consistent") is True))
                 and _condition_relevant(c)
                 for i in c.get("evidence_ids", []) if i in valid_ids}
+    # Coverage rejects full satisfaction, not necessarily every selected
+    # citation. A grounded partial link explicitly selected for the same
+    # object remains relevant, without covering an entire obligation.
+    selected.update(i for c in conditions
+                    if c.get("checked") is True and c.get("model_covered") is False
+                    and c.get("model_object_consistent") is True and _condition_relevant(c)
+                    for i in c.get("evidence_ids", []) if i in partial_ids)
     covered = sum(c.get("checked") is True and c.get("status") == "fulfilled"
                   and _condition_relevant(c) and not c.get("blocking_reasons")
                   and bool(c.get("evidence_ids"))
