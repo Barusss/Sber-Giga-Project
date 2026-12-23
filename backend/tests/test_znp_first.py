@@ -1115,3 +1115,38 @@ def test_ordinary_first_page_is_not_candidate_limit():
                            batch_size=6, targeted_enabled=False).verify_all(requirements, [atom(1)])
     assert result.trace_info["retrieval_limited_atoms"] == 0
     assert not any(i.validation_details["candidate_limit_reached"] for i in result.checked_requirements)
+
+
+def test_reconcile_only_same_confirmed_conflict_evidence():
+    from app.requirements.znp_first import reconcile_conflict_links
+
+    base = dict(atom_id="atom", tu_fragment_id="tu-fragment", fragment_id="znp-fragment",
+                tu_quote="1.1. Давление не более 5 бар.", quote="2.1. Давление 7 бар.")
+    demoted = dict(base, link_id="demoted", relation="partial", proposed_relation="conflicts")
+    conflict = dict(base, link_id="conflict", relation="conflicts")
+    audit = dict(base, obligation_id="obligation", relation="conflicts",
+                 tu_quote="Давление не более 5 бар.", quote="Давление 7 бар.")
+    independent = dict(demoted, link_id="independent", quote="Температура 20 °C.")
+    other_source = dict(demoted, link_id="other-source", fragment_id="other-fragment")
+    partial = dict(demoted, link_id="partial", proposed_relation="partial")
+    other_obligation = dict(demoted, link_id="other-obligation", obligation_id="other")
+    unknown_source = dict(demoted, link_id="unknown-source", fragment_id=None)
+    matches = [demoted, conflict, independent, other_source, partial, other_obligation, unknown_source]
+    assert reconcile_conflict_links(matches, [audit, dict(audit)]) == [
+        independent, other_source, partial, other_obligation, unknown_source, audit
+    ]
+    assert reconcile_conflict_links(matches, []) == matches
+    assert demoted["relation"] == "partial"  # raw diagnostics unchanged
+
+
+def test_reconcile_does_not_merge_disjoint_occurrences_in_one_fragment():
+    from app.requirements.znp_first import reconcile_conflict_links
+
+    def span(side, start):
+        return dict(side=side, fragment_id=side, start_offset=start, end_offset=start + 10)
+    base = dict(atom_id="a", tu_fragment_id="tu", fragment_id="znp",
+                tu_quote="Давление 5 бар.", quote="Давление 7 бар.")
+    demoted = dict(base, relation="partial", proposed_relation="conflicts",
+                   evidence_ranges=[span("tu", 0), span("znp", 0)])
+    audit = dict(base, relation="conflicts", evidence_ranges=[span("tu", 0), span("znp", 20)])
+    assert reconcile_conflict_links([demoted], [audit]) == [demoted, audit]

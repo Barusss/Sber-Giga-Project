@@ -147,9 +147,51 @@ def _proposal_id(requirement_id, atom_id, proposal, distinct):
     return base + ":" + sha256(signature.encode("utf-8")).hexdigest()[:24]
 
 
+def reconcile_conflict_links(matches, confirmed):
+    """Publish a confirmed opposition once; retain independent evidence."""
+    from app.requirements.tools import _normalize_quote_text, _strip_clause_number
+
+    def same_pair(left, right):
+        if left.get("atom_id") != right.get("atom_id"):
+            return False
+        if (left.get("obligation_id") and right.get("obligation_id")
+                and left["obligation_id"] != right["obligation_id"]):
+            return False
+        for fragment, quote in (("tu_fragment_id", "tu_quote"), ("fragment_id", "quote")):
+            if not left.get(fragment) or left[fragment] != right.get(fragment):
+                return False
+            a, b = (_normalize_quote_text(_strip_clause_number(row.get(quote) or ""))
+                    for row in (left, right))
+            if not a or a != b:
+                return False
+        # Identical text can occur twice in one fragment. Where exact ranges
+        # exist, require the same occurrence on both document sides.
+        a, b = ({r["side"]: r for r in row.get("evidence_ranges", [])}
+                for row in (left, right))
+        if a or b:
+            if set(a) != {"tu", "znp"} or set(b) != {"tu", "znp"}:
+                return False
+            for side in a:
+                x, y = a[side], b[side]
+                if (x["fragment_id"] != y["fragment_id"]
+                        or max(x["start_offset"], y["start_offset"])
+                        >= min(x["end_offset"], y["end_offset"])):
+                    return False
+        return True
+
+    audited = []
+    for entry in confirmed:
+        if not any(same_pair(entry, other) for other in audited):
+            audited.append(entry)
+    return [entry for entry in matches
+            if not ((entry["relation"] == "conflicts"
+                     or (entry["relation"] == "partial" and entry.get("proposed_relation") == "conflicts"))
+                    and any(same_pair(entry, other) for other in audited))] + audited
+
+
 def select_display_evidence(matches, approved_ids):
     """Show an actual coverage-selected citation whenever one exists."""
-    candidates = [m for m in matches if m["link_id"] in approved_ids
+    candidates = [m for m in matches if m.get("link_id") in approved_ids
                   and m["relation"] in {"supports", "partial"}]
     if not candidates:
         candidates = matches
@@ -2116,10 +2158,12 @@ class ZnPFirstAgent:
                     requirement.clause_number,
                 )
 
+        published_links = {r.id: reconcile_conflict_links(links[r.id], audits[r.id]["confirmed"])
+                           for r in tu_requirements}
         atom_links: dict[str, list[dict[str, Any]]] = defaultdict(list)
         audit_link_counts: Counter[str] = Counter()
         for requirement in tu_requirements:
-            for link in [*links[requirement.id], *audits[requirement.id]["confirmed"]]:
+            for link in published_links[requirement.id]:
                 atom_links[link["atom_id"]].append({
                     "tu_requirement_id": requirement.id,
                     "tu_clause_number": requirement.clause_number,
@@ -2204,16 +2248,16 @@ class ZnPFirstAgent:
             matches = links.get(requirement.id, [])
             supported = [link for link in matches if link["relation"] == "supports"]
             partial = [link for link in matches if link["relation"] == "partial"]
-            conflicts = [link for link in matches if link["relation"] == "conflicts"]
+            published = published_links[requirement.id]
+            conflicts = [link for link in published if link["relation"] == "conflicts"]
             audit = audits[requirement.id]
-            conflicts.extend(audit["confirmed"])
             obligation_checks = coverage_results[requirement.id]
             approved_evidence_ids = {
                 evidence_id
                 for row in obligation_checks if row["status"] == "fulfilled"
                 for evidence_id in row["evidence_ids"]
             }
-            matched = select_display_evidence(matches, approved_evidence_ids)
+            matched = select_display_evidence(published, approved_evidence_ids)
             evidence_text = "\n".join(
                 znp_by_id[entry["atom_id"]].text
                 for entry in matches if entry["link_id"] in approved_evidence_ids
@@ -2304,12 +2348,14 @@ class ZnPFirstAgent:
                     actual = obligation_checks[0] if obligation_checks else {}
                     shadow.append({**probe, "coverage_status": actual.get("status"),
                                    "coverage_checked": bool(actual.get("checked"))})
+            superseded = [entry for entry in matches if entry not in published]
             details = {
                 "version": 3,
                 **({"matching_shadow": shadow} if self.evidence_version == 2 else {}),
                 "pipeline": "znp_first_conservative",
-                "matches": matches + audit["confirmed"],
-                "display_link_id": matched["link_id"] if matched else None,
+                "matches": published,
+                **({"superseded_matches": superseded} if superseded else {}),
+                "display_link_id": matched.get("link_id") if matched else None,
                 "review_only_matches": manual_evidence[requirement.id],
                 "manual_candidates": unresolved_leads[:6],
                 "manual_candidates_total": len(unresolved_leads),
@@ -2329,11 +2375,11 @@ class ZnPFirstAgent:
                 "ai_model_evaluations": evaluated[requirement.id],
                 "primary_candidate_evaluations": primary_evaluated[requirement.id],
                 "validated_links": len(matches),
-                "unmatched": not bool(matches),
+                "unmatched": not bool(published),
                 **({"condition_review_incomplete": requirement.id in review_pending_requirements}
                    if self.review_conditions else {}),
             }
-            result_clause = znp_by_id.get(matched["clause_id"]) if matched else None
+            result_clause = znp_by_id.get(matched.get("clause_id", matched["atom_id"])) if matched else None
             checked.append(RequirementCheckItem(
                 id=str(uuid4()),
                 requirement=requirement,
