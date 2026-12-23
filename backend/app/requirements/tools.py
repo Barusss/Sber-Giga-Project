@@ -34,7 +34,9 @@ _IDENTIFIER_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(r"№\s*\d[\w/-]*(?:\.[\w/-]+)*", re.IGNORECASE),
-    re.compile(r"\b[а-яё]{2,6}[-–]?\d{1,4}(?:[.,/]\d+)?\b", re.IGNORECASE),
+    # A single-letter designation needs a delimiter: К-21 is an object
+    # identifier, whereas ordinary one-letter quantity units are not tags.
+    re.compile(r"\b(?:[а-яё]{2,6}[-–]?|[а-яё][-–])\d{1,4}(?:[.,/]\d+)?\b", re.IGNORECASE),
     re.compile(
         r"\b\d+(?:[.,]\d+)?\s*(?:квт|мвт|ква|мва|кв|в|а|мм2|мм²|м|шт|%|"
         r"гц|ом|мвар|квар)\b",

@@ -1150,3 +1150,33 @@ def test_reconcile_does_not_merge_disjoint_occurrences_in_one_fragment():
                    evidence_ranges=[span("tu", 0), span("znp", 0)])
     audit = dict(base, relation="conflicts", evidence_ranges=[span("tu", 0), span("znp", 20)])
     assert reconcile_conflict_links([demoted], [audit]) == [demoted, audit]
+
+
+@pytest.mark.parametrize("required, stated, distinct", [
+    ("К-21", "К-22", True),
+    ("Л–9", "Л-9", False),
+    ("КУ-21", "КУ-22", True),
+    ("20 В", "24 В", False),
+])
+def test_explicit_object_identity_recognizes_single_letter_tags(required, stated, distinct):
+    from app.requirements.coverage import explicit_object_ids_disjoint
+    assert explicit_object_ids_disjoint(required, stated) is distinct
+
+
+@pytest.mark.parametrize("stated, expected", [("К-21", "fulfilled"), ("К-22", "needs_review")])
+def test_coverage_cannot_approve_a_different_explicit_object(stated, expected):
+    from app.requirements.coverage import build_obligations, validate_coverage_response
+    req = requirement("Для блока К-21 предусмотреть съёмную крышку.")
+    zn = atom(1, f"Для блока {stated} предусмотрена съёмная крышка.")
+    proposal = {"relation": "partial", "tu_quote": req.text, "znp_quote": zn.text,
+                "confidence": 0.9}
+    link = ZnPFirstAgent._validated_link(zn, req, proposal, 1.0)
+    assert link is not None
+    # Even if the model's positive decision contradicts actual object IDs, the
+    # local gate must reject it; no prediction or reasoning text is needed.
+    response = {"covered": True, "object_consistent": True, "evidence_ids": [link["link_id"]]}
+    check = validate_coverage_response(req, build_obligations(req)[0], [link], response)
+    assert check["status"] == expected
+    if expected == "needs_review":
+        assert not link["coverage_scope_consistent"]
+        assert "object_mismatch" in check["blocking_reasons"]
