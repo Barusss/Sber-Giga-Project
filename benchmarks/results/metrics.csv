@@ -1,0 +1,52 @@
+Эксперимент,Метрика,Числитель или значение,Знаменатель,Процент,Единица,Источник
+Standard,Техническое завершение,10,10,100.0,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Строгий итог,61,188,32.447,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Строгая связь,66,188,35.106,%,sber-final-control-benchmark-3c245d0.zip
+Standard,HITL,72,188,38.298,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Объединённая полезность,86,188,45.745,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Evidence Recall,132,152,86.842,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Полнота извлечения,182,188,96.809,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Противоречия,25,36,69.444,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Ложные автоподтверждения,2,112,1.786,%,sber-final-control-benchmark-3c245d0.zip
+Standard,Дословность,183,183,100.0,%,sber-final-control-benchmark-3c245d0.zip
+Общие 176 · before,strict_final_correct,16,176,9.091,%,Сопоставление по документу и пункту
+Общие 176 · after,strict_final_correct,55,176,31.25,%,Сопоставление по документу и пункту
+Общие 176 · before,strict_relation_correct,46,176,26.136,%,Сопоставление по документу и пункту
+Общие 176 · after,strict_relation_correct,60,176,34.091,%,Сопоставление по документу и пункту
+Общие 176 · before,useful_hitl,56,176,31.818,%,Сопоставление по документу и пункту
+Общие 176 · after,useful_hitl,67,176,38.068,%,Сопоставление по документу и пункту
+Общие 176 · before,evidence_relevant,123,142,86.62,%,Сопоставление по документу и пункту
+Общие 176 · after,evidence_relevant,123,142,86.62,%,Сопоставление по документу и пункту
+Общие 176 · before,conflict_detected,19,34,55.882,%,Сопоставление по документу и пункту
+Общие 176 · after,conflict_detected,23,34,67.647,%,Сопоставление по документу и пункту
+Общие 176 · before,extraction_complete,170,176,96.591,%,Сопоставление по документу и пункту
+Общие 176 · after,extraction_complete,170,176,96.591,%,Сопоставление по документу и пункту
+Общие 176 · before,engineer_union,71,176,40.341,%,Сопоставление по документу и пункту
+Общие 176 · after,engineer_union,80,176,45.455,%,Сопоставление по документу и пункту
+standard,http,145,,,запросы,ledger-final.json
+standard,input,696597,,,токены,ledger-final.json
+standard,output,77653,,,токены,ledger-final.json
+standard,cached,462848,,,токены,ledger-final.json
+standard,total,774250,,,токены,ledger-final.json
+standard,p50,4.0993,,,секунды,ledger-final.json
+standard,p95,16.4215,,,секунды,ledger-final.json
+expert,http,1,,,запросы,ledger-final.json
+expert,input,3803,,,токены,ledger-final.json
+expert,output,780,,,токены,ledger-final.json
+expert,cached,1536,,,токены,ledger-final.json
+expert,total,4583,,,токены,ledger-final.json
+expert,p50,7.3397,,,секунды,ledger-final.json
+expert,p95,7.3397,,,секунды,ledger-final.json
+Standard / Expert,Tool Calling Success Rate,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Tool Argument Accuracy,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Tool Execution Success Rate,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Tool Task Success Rate,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Precision связей,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Recall связей,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,F1 связей,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Стоимость,N/A,,,,Нет полной независимой разметки или биллинга
+Standard / Expert,Cost per Success,N/A,,,,Нет полной независимой разметки или биллинга
+Подготовленный Tool Calling контроль,Tool Calling Success Rate,0,0,N/A,%,Не выполнен; новые HTTP=0
+Подготовленный Tool Calling контроль,Tool Argument Accuracy,N/A,0,N/A,%,Не выполнен; новые HTTP=0
+Подготовленный Tool Calling контроль,Tool Execution Success Rate,N/A,0,N/A,%,Не выполнен; новые HTTP=0
+Подготовленный Tool Calling контроль,Task Success Rate,N/A,0,N/A,%,Не выполнен; новые HTTP=0
